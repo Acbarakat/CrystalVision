@@ -1,0 +1,13 @@
+## Card Text
+
+{% if text %}
+{{ text
+    | fftcg_md
+    | replace('<p>', '')
+    | replace('</p>', '')
+    | replace('《~》', '[Discard a card named *' ~ name ~ '*]')
+    | replace('《ダル》', '[*Dull* this *Activate* card]')
+}}
+{% else %}
+*This card has no rules text.*
+{% endif %}

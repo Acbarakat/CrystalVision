@@ -1,0 +1,6 @@
+## Set & Artwork Information
+
+- **Set:** {{ set | replace("(", "") | replace(")", "") | replace("'", "") }}
+{% if illustrator and illustrator != "None" %}
+- **Illustrator:** {{ illustrator }}
+{% endif %}

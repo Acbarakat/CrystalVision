@@ -31,7 +31,10 @@ def make_database(clear_extras: bool = False) -> pd.DataFrame:
     df["multicard"] = (
         df["multicard"].apply(lambda i: i == "\u25cb" or i == "1").astype(bool)
     )
+    # TODO: Detect Damage # -- abilities, Warp, Priming
     df["limit_break"] = df["text_en"].str.contains("Limit Break --")
+    df["sability"] = df["text_en"].str.contains("《S》")
+    df["crystal_effect"] = df["text_en"].str.contains("《C》")
 
     icon_labels = ["multicard", "ex_burst", "limit_break"]
 
@@ -68,5 +71,7 @@ def make_database(clear_extras: bool = False) -> pd.DataFrame:
     # Bugfixes:
     df.loc[df["code"] == "7-132S", "ex_burst"] = True
     df.loc[df["code"] == "7-132S", "icons"] = "ex_burst"
+    df.loc[df["code"] == "2-036R", "category_1"] = "VII"
+    df.loc[df["code"] == "16-025C", "category_1"] = "XI"
 
     return df
