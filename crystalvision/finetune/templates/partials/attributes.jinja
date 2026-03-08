@@ -1,33 +1,27 @@
 ## Card Attributes
 
 {% if job %}
-- **Job(s):** {{ job | replace("/", " & ") }}  
+**Job(s):** {{ job | replace("/", " & ") }}  
 {% endif %}
-
 {% if category_1 %}
-- **{{ 'Categories' if '&middot;' in category_1 else 'Category' }}:** {{ category_1 | replace('&middot;', ' & ') }}
+**{{ 'Categories' if '&middot;' in category_1 else 'Category' }}:** {{ category_1 | replace('&middot;', ' & ') }}  
 {% endif %}
-
 {% if type == "Forward" or power or power_v2 %}
-- **Power:** {{ power or power_v2 }}
+**Power:** {{ power or power_v2 }}  
 {% endif %}
 
 {% if limit_break %}
 - This is a special **Limit Break** card that starts in the LB Deck.
 {% endif %}
-
 {% if ex_burst %}
 - This card has an **EX Burst** that triggers when put in the *Damage Zone*.
 {% endif %}
-
 {% if multicard %}
 - This is a **Multi-card**, which lets you have cards of the same name as itself on the field.
 {% endif %}
-
 {% if sability or "《S》" in text %}
 - This card has a **Special** (or S-Abiltiy) which requires you discard a card of the exact same name as part of the cost to activate it.
 {% endif %}
-
 {% if crystal_effect or "《C》" in text %}
 - This card gains or uses the **Crystal** resource.
 {% endif %}

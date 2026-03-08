@@ -34,7 +34,7 @@ ELEMENT_MAP = {
 }
 
 # https://fftcg.square-enix-games.com/na/play-article/keywords
-KEYWORD_ACTIONS = [
+KEYWORD_ACTIONS = (
     "Activate",
     "Dull",
     "Break",
@@ -44,8 +44,8 @@ KEYWORD_ACTIONS = [
     "Cast",
     "Search",
     "Party",
-]
-KEYWORD_ABILITIES = [
+)
+KEYWORD_ABILITIES = (
     "Brave",
     "Haste",
     "First Strike",
@@ -54,8 +54,9 @@ KEYWORD_ABILITIES = [
     # "Warp",
     # "Limite Break",
     # "Priming",
-]
-KEYWORDS = KEYWORD_ACTIONS + KEYWORD_ABILITIES
+)
+KEY_ZONES = ("Hand", "Break Zone", "Deck", "Field", "Damage Zone")
+KEYWORDS = KEYWORD_ACTIONS + KEYWORD_ABILITIES + KEY_ZONES
 
 
 def strip_leading_ws(match: re.Match) -> str:
@@ -115,7 +116,12 @@ def fftcg_markdown(text: str) -> str:
     # Bold keywords (word-boundary aware)
     for kw in sorted(KEYWORDS, key=len, reverse=True):
         pattern = rf"\b{re.escape(kw)}\b"
-        text = re.sub(pattern, rf"**{kw}**", text, flags=re.IGNORECASE)
+        text = re.sub(
+            pattern,
+            rf"**{kw}**" if kw not in KEY_ZONES else rf"*{kw}*",
+            text,
+            flags=re.IGNORECASE,
+        )
 
     return text
 

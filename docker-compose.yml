@@ -16,6 +16,8 @@ services:
           - driver: nvidia
             count: 1
             capabilities: [gpu]
+    profiles:
+      - discordbot
   cache:
     # image: valkey/valkey:latest
     image: redis:latest
@@ -23,6 +25,8 @@ services:
     ports:
       - 6379:6379
     restart: unless-stopped
+    profiles:
+      - discordbot
   vectordb:
     image: qdrant/qdrant:gpu-nvidia-latest
     pull_policy: always
@@ -39,6 +43,8 @@ services:
           - driver: nvidia
             count: 1
             capabilities: [gpu]
+    profiles:
+      - discordbot
   watchdog:
     build:
       dockerfile: docker/Dockerfile.watchdog
@@ -64,6 +70,8 @@ services:
           - driver: nvidia
             count: 1
             capabilities: [gpu]
+    profiles:
+      - discordbot
   discord-bot:
     build:
       dockerfile: docker/Dockerfile.discordbot
@@ -103,6 +111,27 @@ services:
       - vectordb
       - cache
       - watchdog
+    profiles:
+      - discordbot
+  unsloth:
+    image: unsloth/unsloth:latest
+    pull_policy: always
+    ports:
+      - 8888:8888
+    volumes:
+      - unsloth_cache:/workspace/.cache/
+      - ./crystalvision/:/workspace/work/crystalvision/
+      - ./fftcg_data/:/workspace/work/fftcg_data/
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+    profiles:
+      - finetune
 
 volumes:
   ollama:
@@ -110,4 +139,6 @@ volumes:
   ffdata:
     external: true
   vectordb:
+    external: true
+  unsloth_cache:
     external: true

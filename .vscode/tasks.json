@@ -209,7 +209,28 @@
             "args": [
                 "compose",
                 "-f", "docker-compose.yml",
+                "--profile", "discordbot",
                 "up", "-d", "--build", "--remove-orphans"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true,
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Compose Fine-tuning",
+            "type": "shell",
+            "command": "docker",
+            "args": [
+                "compose",
+                "-f", "docker-compose.yml",
+                "--profile", "finetune",
+                "up", "-d", "--build", "--remove-orphans",
             ],
             "group": {
                 "kind": "build",
