@@ -123,7 +123,12 @@ def fftcg_markdown(text: str) -> str:
             flags=re.IGNORECASE,
         )
 
-    return text
+    return (
+        text.replace("***Break** Zone*", "*Break Zone*")
+        .replace("***Break** Zone:*", "*Break Zone:*")
+        .replace("***Break** Zone:*", "*Break Zone,*")
+        .replace("***Break** Zone:*", "*Break Zone.*")
+    )
 
 
 env = Environment(
