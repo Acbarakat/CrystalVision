@@ -146,3 +146,5 @@ jp_cards.csv
 /crystalvision/lora_model
 /crystalvision/training_checkpoints
 /crystalvision/vision_*_lora/
+/crystalvision/text_*_lora/
+/crystalvision/*_*_lora_training_checkpoints/
