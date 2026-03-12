@@ -8,7 +8,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 # -----------------------------
 ELEMENT_MAP = {
     "火": "Fire",
-    "火_氷'": "Fire & Ice",
+    "火_氷": "Fire & Ice",
     "火_風'": "Fire & Wind",
     "火_土'": "Fire & Earth",
     "氷": "Ice",
