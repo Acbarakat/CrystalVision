@@ -1,9 +1,9 @@
 from typing import Dict, Any
 
 try:
-    from . import CARD_TEMPLATE
+    from . import CARD_TEMPLATE, ELEMENT_MAP, RARITY_MAP
 except ImportError:
-    from crystalvision.finetune import CARD_TEMPLATE
+    from crystalvision.finetune import CARD_TEMPLATE, ELEMENT_MAP, RARITY_MAP
 
 
 def card_to_vision_conversation(card: Dict[str, Any]) -> Dict[str, dict]:
@@ -55,8 +55,8 @@ def card_to_conversation(card: Dict[str, Any]) -> Dict[str, dict]:
                 {
                     "type": "text",
                     "text": (
-                        "Please tell me everything you know about the FFTCG "
-                        f"(Final Fantasy Trading Card Game) card {card['code']} in markdown."
+                        "Please tell me everything you know about "
+                        f"{card['code']} in markdown."
                     ),
                 }
             ],
@@ -68,6 +68,98 @@ def card_to_conversation(card: Dict[str, Any]) -> Dict[str, dict]:
     ]
 
     return {"messages": {"messages": conversation}}
+
+
+def card_to_eval_conversations(card: Dict[str, Any]) -> Dict[str, dict]:
+    # TODO: Consider the reversal, e.g. "What codes are CARD NAME?"
+    conversations = [
+        [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Complete:\n{card['code']} is named **_____**.",
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        # "text": card['name']
+                        "text": f"{card['code']} is named **{card['name']}**.",
+                    }
+                ],
+            },
+        ],
+        [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Complete:\n{card['code']} has a rarity of **_____**.",
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        # "text": RARITY_MAP[card['rarity']],
+                        "text": f"The rarity of {card['code']} is **{RARITY_MAP[card['rarity']]}**.",
+                    }
+                ],
+            },
+        ],
+        [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Complete:\n{card['code']}'s element(s) is/are **_____**.",
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        # "text": ELEMENT_MAP[card['element']],
+                        "text": f"{card['code']}'s element(s) is/are **{ELEMENT_MAP[card['element']]}**.",
+                    }
+                ],
+            },
+        ],
+        [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Complete:\n{card['code']} costs **_____** CP.",
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        # "text": str(card['cost'])
+                        "text": f"{card['code']} costs **{card['cost']} CP**.",
+                    }
+                ],
+            },
+        ],
+    ]
+
+    return {"messages": {"messages": conversations}}
 
 
 GAME_INFO_CONVERSATIONS = [

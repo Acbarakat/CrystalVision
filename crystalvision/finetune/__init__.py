@@ -3,6 +3,15 @@ import re
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+RARITY_MAP = {
+    "C": "Common",
+    "R": "Rare",
+    "H": "Hero",
+    "L": "Legend",
+    "S": "Starter",
+    "PR": "Promo",
+}
+
 # -----------------------------
 # Element translation map
 # -----------------------------
@@ -138,6 +147,7 @@ env = Environment(
     lstrip_blocks=True,
 )
 env.globals["element_map"] = ELEMENT_MAP
+env.globals["rarity_map"] = RARITY_MAP
 env.filters["fftcg_md"] = fftcg_markdown
 
 

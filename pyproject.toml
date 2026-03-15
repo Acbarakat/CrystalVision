@@ -5,7 +5,7 @@ license = "MIT"
 dynamic = ["version"]
 readme = "README.md"
 authors = [{name = "Allonte", email = "angelosheltie@gmail.com"}]
-requires-python = '>=3.11,<3.12'
+requires-python = '>=3.12,<3.13'
 dependencies = []
 
 [tool.poetry]
@@ -47,8 +47,17 @@ accimage = [
     # {path = "./data/accimage-0.2.0-cp310-cp310-win_amd64.whl", platform="win32", python = "3.10.*"},
     # {path = "./data/accimage-0.2.0-cp310-cp310-linux_x86_64.whl", platform="linux", python = "3.10.*,<3.11"},
     {path = "./data/accimage-0.2.0-cp311-cp311-linux_x86_64.whl", platform="linux", python = "3.11.*,<3.12"},
-    # {path = "./data/accimage-0.2.0-cp312-cp312-linux_x86_64.whl", platform="linux", python = "3.12.*"}
+    {path = "./data/accimage-0.2.0-cp312-cp312-linux_x86_64.whl", platform="linux", python = "3.12.*,<3.13"}
 ]
+
+[tool.poetry.group.simulation]
+# optional = true
+
+[tool.poetry.group.simulation.dependencies]
+gymnasium = ">=1.2.3"
+pettingzoo = ">=1.25.0"
+pygame = ">=2.6.1"
+rlcard = ">=1.0.7"
 
 [tool.poetry.group.dev]
 optional = true
