@@ -188,10 +188,13 @@ def imagine_database(
 
     df.reset_index(drop=True, inplace=True)
 
+    def normalize_set_item(x, **kwargs):
+        if isinstance(x, list):
+            return tuple(x)
+        return (x,)
+
     df["set"] = (
-        df["set"]
-        .swifter.progress_bar(desc="Finding Set")
-        .apply(lambda x: tuple(x) if isinstance(x, list) else (x,))
+        df["set"].swifter.progress_bar(desc="Finding Set").apply(normalize_set_item)
     )
 
     if simplify_lang:
