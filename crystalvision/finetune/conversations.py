@@ -1,4 +1,6 @@
-from typing import Dict, Any
+from typing import Dict
+
+from datasets.formatting.formatting import LazyBatch, LazyRow
 
 try:
     from . import CARD_TEMPLATE, ELEMENT_MAP, RARITY_MAP
@@ -6,160 +8,287 @@ except ImportError:
     from crystalvision.finetune import CARD_TEMPLATE, ELEMENT_MAP, RARITY_MAP
 
 
-def card_to_vision_conversation(card: Dict[str, Any]) -> Dict[str, dict]:
-    conversation = [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "What card(s) are in this image?"},
-                {"type": "image", "image": card["image"]},
-            ],
-        },
-        {
-            "role": "assistant",
-            "content": [
+def ensure_batched(column_name=None):
+    def decorator(fn):
+        def wrapper(cards):
+            # Detect batched input
+            try:
+                first_val = next(iter(cards.values()))
+                is_batched = isinstance(first_val, list)
+            except Exception:
+                is_batched = False
+
+            if not is_batched:
+                cards = {k: [v] for k, v in cards.items()}
+
+            result = fn(cards, is_batched)
+
+            if column_name:
+                result = {column_name: result}
+
+            return result
+
+        return wrapper
+
+    return decorator
+
+
+@ensure_batched(column_name="messages")
+def card_to_vision_conversation(
+    cards: LazyBatch | LazyRow, is_batched: bool = True
+) -> Dict[str, dict]:
+    messages = []
+    keys = cards.keys()
+
+    system_prompt = {
+        "role": "system",
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    "You are an expert player and rules judge of the Final Fantasy Trading Card Game (FFTCG)."
+                ),
+            },
+        ],
+    }
+
+    for values in zip(*cards.values()):
+        row = dict(zip(keys, values))
+
+        convo = [
+            system_prompt,
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "What card(s) are in this image?"},
+                    {"type": "image", "image": row["image"]},
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "This image is of the non-foil FFTCG "
+                            f"(Final Fantasy Trading Card Game) card, {row['code']}."
+                        ),
+                    }
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            f"Please tell me everything you know about {row['code']} in markdown."
+                        ),
+                    }
+                ],
+            },
+            {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": CARD_TEMPLATE.render(**row),
+                    }
+                ],
+            },
+        ]
+
+        messages.append(convo)
+
+    # Return shape must match input mode
+    if is_batched:
+        return messages
+
+    return messages[0]
+
+
+@ensure_batched(column_name="messages")
+def card_to_conversation(
+    cards: LazyBatch | LazyRow, is_batched: bool = True
+) -> Dict[str, dict]:
+    messages = []
+    keys = cards.keys()
+
+    for values in zip(*cards.values()):
+        card = dict(zip(keys, values))
+        messages.append(
+            [
                 {
-                    "type": "text",
-                    "text": (
-                        "This image is of the non-foil FFTCG "
-                        f"(Final Fantasy Trading Card Game) card, {card['code']}."
-                    ),
-                }
-            ],
-        },
-        {
-            "role": "user",
-            "content": [
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "Please tell me everything you know about "
+                                f"{card['code']} in markdown."
+                            ),
+                        }
+                    ],
+                },
                 {
-                    "type": "text",
-                    "text": (
-                        f"Please tell me everything you know about {card['code']} in markdown."
-                    ),
-                }
-            ],
-        },
-        {
-            "role": "assistant",
-            "content": [{"type": "text", "text": CARD_TEMPLATE.render(**card)}],
-        },
-    ]
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": CARD_TEMPLATE.render(**card)}],
+                },
+            ]
+        )
 
-    return {"messages": {"messages": conversation}}
+    # Return shape must match input mode
+    if is_batched:
+        return messages
+
+    return messages[0]
 
 
-def card_to_conversation(card: Dict[str, Any]) -> Dict[str, dict]:
-    conversation = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "type": "text",
-                    "text": (
-                        "Please tell me everything you know about "
-                        f"{card['code']} in markdown."
-                    ),
-                }
-            ],
-        },
-        {
-            "role": "assistant",
-            "content": [{"type": "text", "text": CARD_TEMPLATE.render(**card)}],
-        },
-    ]
+@ensure_batched()
+def card_to_eval_conversations(
+    cards: LazyBatch | LazyRow, is_batched: bool = True
+) -> Dict[str, dict]:
+    keys = cards.keys()
 
-    return {"messages": {"messages": conversation}}
+    system_prompt = {
+        "role": "system",
+        "content": [
+            {
+                "type": "text",
+                "text": (
+                    "You are an expert player and rules judge of the Final Fantasy Trading Card Game (FFTCG).\n\n"
+                    "Task:\n"
+                    "Fill in the blank with the correct card information. "
+                    "Only reply with the what fills in the blank.\n\n"
+                    "Rules:\n"
+                    "- Do not include the card code\n"
+                    "- Only provide the information in the blank\n"
+                    # "- Do not include punctuation\n"
+                    "- Do not use markdown\n"
+                    "- Do not include explanations\n"
+                    "- If unknown, output UNKNOWN\n"
+                ),
+            },
+        ],
+    }
 
+    conversations = {
+        "name": [],
+        "rarity": [],
+        "element": [],
+        "cost": [],
+    }
 
-def card_to_eval_conversations(card: Dict[str, Any]) -> Dict[str, dict]:
     # TODO: Consider the reversal, e.g. "What codes are CARD NAME?"
-    conversations = [
-        [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Complete:\n{card['code']} is named **_____**.",
-                    }
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "text",
-                        # "text": card['name']
-                        "text": f"{card['code']} is named **{card['name']}**.",
-                    }
-                ],
-            },
-        ],
-        [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Complete:\n{card['code']} has a rarity of **_____**.",
-                    }
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "text",
-                        # "text": RARITY_MAP[card['rarity']],
-                        "text": f"The rarity of {card['code']} is **{RARITY_MAP[card['rarity']]}**.",
-                    }
-                ],
-            },
-        ],
-        [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Complete:\n{card['code']}'s element(s) is/are **_____**.",
-                    }
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "text",
-                        # "text": ELEMENT_MAP[card['element']],
-                        "text": f"{card['code']}'s element(s) is/are **{ELEMENT_MAP[card['element']]}**.",
-                    }
-                ],
-            },
-        ],
-        [
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Complete:\n{card['code']} costs **_____** CP.",
-                    }
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "text",
-                        # "text": str(card['cost'])
-                        "text": f"{card['code']} costs **{card['cost']} CP**.",
-                    }
-                ],
-            },
-        ],
-    ]
 
-    return {"messages": {"messages": conversations}}
+    for values in zip(*cards.values()):
+        card = dict(zip(keys, values))
+
+        conversations["name"].append(
+            [
+                system_prompt,
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"Complete:\n{card['code']} is named **_____**.",
+                        }
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": card["name"],
+                            # "text": f"{card['code']} is named **{card['name']}**.",
+                        }
+                    ],
+                },
+            ]
+        )
+
+        conversations["rarity"].append(
+            [
+                system_prompt,
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"Complete:\n{card['code']} has a rarity of **_____**.",
+                        }
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": RARITY_MAP[card["rarity"]],
+                            # "text": f"The rarity of {card['code']} is **{RARITY_MAP[card['rarity']]}**.",
+                        }
+                    ],
+                },
+            ]
+        )
+
+        conversations["element"].append(
+            [
+                system_prompt,
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"Complete:\n{card['code']}'s element(s) is/are **_____**.",
+                        }
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": ELEMENT_MAP[card["element"]],
+                            # "text": f"{card['code']}'s element(s) is/are **{ELEMENT_MAP[card['element']]}**.",
+                        }
+                    ],
+                },
+            ]
+        )
+
+        conversations["cost"].append(
+            [
+                system_prompt,
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"Complete:\n{card['code']} costs **_____** CP.",
+                        }
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": str(card["cost"]),
+                            # "text": f"{card['code']} costs **{card['cost']} CP**.",
+                        }
+                    ],
+                },
+            ]
+        )
+
+    if is_batched:
+        return conversations
+
+    conversations = {k: v[0] for k, v in cards.items()}
+    return conversations
 
 
 GAME_INFO_CONVERSATIONS = [
