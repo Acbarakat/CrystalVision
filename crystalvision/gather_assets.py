@@ -180,6 +180,32 @@ async def download_image(
     return dst
 
 
+def read_jp_card_table(data: str) -> pd.DataFrame:
+    df = BytesIO(data.encode())
+
+    df = pd.read_table(
+        df,
+        header=None,
+        true_values=["◯", "○"],
+        on_bad_lines="warn",
+        # on_bad_lines=lambda x: print(x)
+    )
+    df.rename(
+        {
+            0: "code",
+            1: "element",
+            2: "name_ja",
+            3: "opus",
+            7: "image",
+            9: "is_promo",
+            11: "image_meta",
+        },
+        axis=1,
+        inplace=True,
+    )
+    return df
+
+
 async def main(pargs) -> None:
     """Download FFTCG API data and download any missing card images."""
     data = download_and_save()
@@ -216,65 +242,72 @@ async def main(pargs) -> None:
         with open(f"{fpath}/../data/list_card.txt", "w+") as f:
             f.write(df)
 
-    df = re.sub(
-        r'(?:\t"&copy;[^"]*"|\t&copy;[^\r\n]*)',
-        "\tplaceholder",
-        df,
-        flags=re.IGNORECASE | re.MULTILINE,
-    )
-    df = re.sub(
-        r"\tplaceholder\t+$", "\tplacholder", df, flags=re.IGNORECASE | re.MULTILINE
-    )
+    df = re.sub(r"\t{14}", "", df)
 
-    df = BytesIO(df.encode())
+    df = read_jp_card_table(df)
 
-    df = pd.read_table(
-        df,
-        header=None,
-        true_values=["◯", "○"],
-        on_bad_lines="warn",
-        # on_bad_lines=lambda x: print(x)
-    )
-    df.rename(
-        {
-            0: "code",
-            1: "element",
-            2: "name_ja",
-            7: "image",
-            9: "is_promo",
-            11: "illustrator",
-        },
-        axis=1,
-        inplace=True,
-    )
-    df["illustrator"] = df[4].str.extract(r"ILLUSTRATION:\s*([^\n]+)")
-    df["illustrator"] = df["illustrator"].str.replace(
-        ".*YOSHITAKA AMANO", "Yoshitaka Amano", regex=True
-    )
-    df[6] = df[6].astype(str)
-
-    def find_illustrator(row: pd.Series) -> str | None:
-        if row[6].startswith("AkaneSaito|"):
-            return "Akane Saito"
-
-        if "|" in row[6]:
-            return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", row[6].split("|")[1]).strip()
-
-        if "YuyaIshihata" == row[6]:
-            return "Yuya Ishihata"
-
-        if not isinstance(row["illustrator"], float) and (
-            stripped_text := row["illustrator"].strip()
-        ):
-            return stripped_text
-
-        return None
+    if pargs.debug:
+        print(df.iloc[-1])
 
     df["illustrator"] = (
-        df.swifter.progress_bar(desc="Finding Illustrator")
-        .apply(find_illustrator, axis=1)
+        df[4]
         .astype(str)
+        .str.extract(
+            r"(?i)(?:character illustration|image illustration)\s*:\s*([^\n\|/]+)",
+            flags=re.IGNORECASE,
+        )
+        .iloc[:, 0]
+        .str.strip()
     )
+    illustrators = (
+        df[df["illustrator"].isna()]["image_meta"]
+        .str.extract(
+            r"(?i)(?:character illustration|image illustration)\s*:\s*([^\n\|/]+)",
+            flags=re.IGNORECASE,
+        )
+        .iloc[:, 0]
+        .str.strip()
+    )
+    df.fillna({"illustrator": illustrators}, inplace=True)
+
+    illustrators = (
+        df[df["illustrator"].isna()][6]
+        .str.extract(r"\w+\|(\w+)|(Rubi\w+)|(Toshi\w+)|(Kumi\w+)", flags=re.IGNORECASE)
+        .bfill(axis=1)
+        .iloc[:, 0]
+        .str.strip()
+        .replace(r"(?<!^)(?=[A-Z])", " ", regex=True)
+    )
+    df.fillna({"illustrator": illustrators}, inplace=True)
+
+    del illustrators
+
+    df["illustrator"] = df["illustrator"].replace(
+        {
+            r"^\s*$": pd.NA,
+            r".*YOSHITAKA AMANO": "Yoshitaka Amano",
+            "LISA FUJISE": "Lisa Fujise",
+            "ShuichiWada": "Shuichi Wada",
+            "tsudajiro": "Jiro Tsuda",
+            "hayama kouhei": "Kouhei Hayama",
+            "KINSHAcreations": pd.NA,
+            "KINSHA creations": pd.NA,
+            "VisualWorks": pd.NA,
+            "Visual Works": pd.NA,
+            "akanesaito": "Akane Saito",
+            "yuyaishihata": "Yuya Ishihata",
+            "lisafujise": "Lisa Fujise",
+            "toshitakamatsuda": "Toshitaka Matsuda",
+            "toshiyukiitahana": "Toshiyuki Itahana",
+            "rubiasami": "RubiAsami",
+            "nurikabe": "Nurikabe",
+            "k-suwabe": "K-SUWABE",
+        },
+        regex=True,
+    )
+
+    if pargs.debug:
+        print(df["illustrator"].unique().tolist())
 
     # Special case flip
     df.replace({"code": "PR-051/11-083R"}, {"code": "11-083R/PR-051"}, inplace=True)
@@ -393,14 +426,13 @@ async def main(pargs) -> None:
             # "set": "category",
             "image_type": "category",
         },
-        copy=False,
     ).convert_dtypes()
 
     ddf = dd.from_pandas(df, npartitions=(os.cpu_count() or 4) * 2)
     ddf["image"] = ddf["filename"].map_partitions(
         map_load_images, meta=("image", "bytes")
     )
-    ddf = ddf.drop(columns=["filename"])
+    ddf = ddf.drop(columns=["index", "filename"], errors="ignore")
 
     if pargs.debug:
         print(ddf.dtypes)
@@ -408,10 +440,11 @@ async def main(pargs) -> None:
     with progress.ProgressBar():
         ddf.to_parquet(
             "fftcg_data",
-            compression="gzip",
+            compression="snappy",
+            # compression="gzip",
             write_index=False,
             overwrite=True,
-            partition_on=["language", "image_type", "is_fullart"],
+            partition_on=["language", "image_type"],
         )
 
 
