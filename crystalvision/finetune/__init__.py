@@ -86,22 +86,24 @@ def strip_leading_ws(match: re.Match) -> str:
 card_text_markdown = re.compile(r"\[\[(b|i|s)\]\](.*?)\[\[\/\]\]", flags=re.DOTALL)
 
 
-def fftcg_markdown(text: str) -> str:
+def fftcg_markdown(text: str, card_name: str | None = None) -> str:
     if not text:
         return text
+
+    assert card_name, "No card name provided"
 
     text = text.replace("[[br]]", "\n\n")
     text = card_text_markdown.sub(strip_leading_ws, text)
 
     text = re.sub(r"《S》(.*?:)", r"《~》\1", text)
-
-    text = re.sub(r"《S》", r"[Discard a card with the exact same name]", text)
-
+    text = re.sub(r"《~》", f"[Discard a card named exactly *'{card_name}'*]", text)
+    text = re.sub(r"《１》", r"《1》", text)
     text = re.sub(r"《([0-9])》", r"[Pay *\1 CP* (of any Element(s))]", text)
-
+    text = re.sub(r"《X》", r"[Pay any number of CP of any Element(s)]", text)
     text = re.sub(r"《C》(.*?:)", r"[Pay A *Crystal*]\1", text)
-
     text = re.sub(r"《C》", r"[*Crystal*]", text)
+    text = re.sub(r"《ダル》", "[*Dull* this *Activate* card]", text)
+    text = re.sub(r"《一般》", "**Multi-card**", text)
 
     # Regex to find any Japanese element in 《…》
     pattern = r"《([火氷風土雷水光闇])》"
@@ -131,6 +133,9 @@ def fftcg_markdown(text: str) -> str:
             text,
             flags=re.IGNORECASE,
         )
+
+    if "《" in text:
+        raise ValueError(f"There is issue with the card:\n{text}")
 
     return (
         text.replace("***Break** Zone*", "*Break Zone*")
