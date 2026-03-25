@@ -39,7 +39,7 @@ ELEMENT_MAP = {
     "水_火": "Water & Fire",
     "光": "Light",
     "闇": "Dark",
-    "火_風_土_水": "Fire, Wind, Earth, & Water",
+    "火_風_土_水": "Fire & Wind & Earth & Water",
 }
 
 # https://fftcg.square-enix-games.com/na/play-article/keywords
@@ -95,15 +95,17 @@ def fftcg_markdown(text: str, card_name: str | None = None) -> str:
     text = text.replace("[[br]]", "\n\n")
     text = card_text_markdown.sub(strip_leading_ws, text)
 
-    text = re.sub(r"《S》(.*?:)", r"《~》\1", text)
-    text = re.sub(r"《~》", f"[Discard a card named exactly *'{card_name}'*]", text)
+    # text = re.sub(r"《S》(.*?:)", r"《~》\1", text)
+    # text = re.sub(r"《~》", f"[Discard a card named exactly *'{card_name}'*]", text)
     text = re.sub(r"《１》", r"《1》", text)
     text = re.sub(r"《([0-9])》", r"[Pay *\1 CP* (of any Element(s))]", text)
     text = re.sub(r"《X》", r"[Pay any number of CP of any Element(s)]", text)
     text = re.sub(r"《C》(.*?:)", r"[Pay A *Crystal*]\1", text)
     text = re.sub(r"《C》", r"[*Crystal*]", text)
+    text = re.sub(r"《S》", r"[*Special*]", text)
     text = re.sub(r"《ダル》", "[*Dull* this *Activate* card]", text)
     text = re.sub(r"《一般》", "**Multi-card**", text)
+    text = re.sub(r"《LB》", "**Limit Break**", text)
 
     # Regex to find any Japanese element in 《…》
     pattern = r"《([火氷風土雷水光闇])》"
@@ -142,6 +144,7 @@ def fftcg_markdown(text: str, card_name: str | None = None) -> str:
         .replace("***Break** Zone:*", "*Break Zone:*")
         .replace("***Break** Zone:*", "*Break Zone,*")
         .replace("***Break** Zone:*", "*Break Zone.*")
+        .replace("*Limit **Break**", "*Limit Break")
     )
 
 
