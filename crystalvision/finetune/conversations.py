@@ -1,30 +1,49 @@
 from typing import Dict
 
+import numpy as np
+from datasets import Dataset
 from datasets.formatting.formatting import LazyBatch, LazyRow
 
 try:
-    from . import CARD_TEMPLATE, ELEMENT_MAP, RARITY_MAP
+    from . import (
+        CARD_TEMPLATE,
+        CARD_XML_TEMPLATE,
+        ELEMENT_MAP,
+        RARITY_MAP,
+        fftcg_markdown,
+    )
 except ImportError:
-    from crystalvision.finetune import CARD_TEMPLATE, ELEMENT_MAP, RARITY_MAP
+    from crystalvision.finetune import (
+        CARD_TEMPLATE,
+        CARD_XML_TEMPLATE,
+        ELEMENT_MAP,
+        RARITY_MAP,
+        fftcg_markdown,
+    )
 
 
 def ensure_batched(column_name=None):
     def decorator(fn):
-        def wrapper(cards):
+        def wrapper(cards, seed: int = 23):
             # Detect batched input
             try:
                 first_val = next(iter(cards.values()))
                 is_batched = isinstance(first_val, list)
             except Exception:
-                is_batched = False
+                is_batched = isinstance(cards, Dataset)
 
             if not is_batched:
                 cards = {k: [v] for k, v in cards.items()}
 
-            result = fn(cards, is_batched)
+            result = fn(cards, is_batched, seed=seed)
 
             if column_name:
-                result = {column_name: result}
+                if isinstance(cards, Dataset):
+                    result = [{column_name: r} for r in result]
+                else:
+                    result = {column_name: result}
+                # cards[column_name] = result
+                # return cards
 
             return result
 
@@ -33,34 +52,111 @@ def ensure_batched(column_name=None):
     return decorator
 
 
+GENERIC_SYSTEM_PROMPT = {
+    "role": "system",
+    "content": [
+        {
+            "type": "text",
+            "text": (
+                "You are an expert player and rules judge of the Final Fantasy Trading Card Game (FFTCG)."
+            ),
+        },
+    ],
+}
+
+
+class CrystalVisionConversation:
+    def __init__(self, seed: int = 23):
+        np.random.seed(seed)
+
+
 @ensure_batched(column_name="messages")
 def card_to_vision_conversation(
-    cards: LazyBatch | LazyRow, is_batched: bool = True
+    cards: LazyBatch | LazyRow | Dataset, is_batched: bool = True, seed: int = 23
 ) -> Dict[str, dict]:
     messages = []
-    keys = cards.keys()
+    keys = cards.features if hasattr(cards, "features") else cards.keys()
 
-    system_prompt = {
-        "role": "system",
-        "content": [
-            {
-                "type": "text",
-                "text": (
-                    "You are an expert player and rules judge of the Final Fantasy Trading Card Game (FFTCG)."
-                ),
-            },
-        ],
-    }
+    card_iter = zip(*cards.values()) if hasattr(cards, "values") else cards
 
-    for values in zip(*cards.values()):
-        row = dict(zip(keys, values))
+    np.random.seed(seed)
+    styles = np.random.choice(
+        ["markdown", "xml", "qa"], size=len(cards), p=[0.4, 0.4, 0.2]
+    )
+
+    for style, values in zip(styles, card_iter):
+        if isinstance(values, dict):
+            row = values
+        else:
+            row = dict(zip(keys, values))
+
+        match style:
+            case "markdown":
+                user_prompt = (
+                    "What card(s) are in this image? "
+                    "Please tell me everything you know about it in markdown."
+                )
+                assistant_response = (
+                    "<think>This image is of the non-foil FFTCG "
+                    f"(Final Fantasy Trading Card Game) card, {row['code']}.</think>\n"
+                    f"{CARD_TEMPLATE.render(**row)}"
+                )
+            case "xml":
+                user_prompt = "Return this card's data in XML format."
+                assistant_response = (
+                    "<think>This image is of the non-foil FFTCG "
+                    f"(Final Fantasy Trading Card Game) card, {row['code']}.</think>\n"
+                    f"{CARD_XML_TEMPLATE.render(**row)}"
+                )
+            case "qa":
+                user_prompt = (
+                    "Answer the following about this FFTCG card.\n\n"
+                    "Rules:"
+                    "- Keep answers short"
+                    "- No extra text"
+                    "- Follow the numbering format exactly\n\n"
+                    "Questions:\n"
+                    "1) Whats this card's code?\n"
+                    "2) What is the name of the card?\n"
+                    "3) What is this card's type (Forward, Backup, Monster, or Summon)?\n"
+                    "4) What elements (Fire, Ice, Wind, Water, Earth, Lightning, Light, or Dark) are this card?\n"
+                    "5) How much CP does this card cost to play?\n"
+                    "6) Is this card's rarity a Common, Uncommon, Hero, Legend, Starter, or Promo?\n"
+                    "7) What job(s) does this card have (if any)? Say None if it has no jobs.\n"
+                    "8) What categories does this card belong to?\n"
+                    "9) What is the base power on this card (if any)? Say None if it has no base power.\n"
+                    "10) Does this hard have any particular icons (EX Burst, Limit Break, Multicard)? Say None if it has no special icons.\n"
+                    "11) What is the card's text?"
+                )
+
+                card_text = row["text"] if row["text"] else "(This card has no text)"
+                card_text = card_text.replace("<p>", "").replace("</p>", "")
+                card_text = fftcg_markdown(card_text, card_name=row["name"])
+
+                assistant_response = (
+                    "<think>This image is of the non-foil FFTCG "
+                    f"(Final Fantasy Trading Card Game) card, {row['code']}.</think>\n"
+                    f"1) {row['code']}\n"
+                    f"2) {row['name']}\n"
+                    f"3) {row['type']}\n"
+                    f"4) {ELEMENT_MAP[row['element']]}\n"
+                    f"5) {row['cost']}\n"
+                    f"6) {RARITY_MAP[row['rarity']]}\n"
+                    f"7) {row['job'] if row['job'] else 'None'}\n"
+                    f"8) {row['category_1']}\n"
+                    f"9) {row['power'] or row['power_v2'] if row['power'] or row['power_v2'] else 'None'}\n"
+                    f"10) {row['icons'] if row['icons'] else 'None'}\n"
+                    f"11) {card_text}"
+                )
+            case _:
+                raise ValueError(f"Unknown style: {style}")
 
         convo = [
-            system_prompt,
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": "What card(s) are in this image?"},
+                    {"type": "text", "text": user_prompt},
                     {"type": "image", "image": row["image"]},
                 ],
             },
@@ -69,30 +165,7 @@ def card_to_vision_conversation(
                 "content": [
                     {
                         "type": "text",
-                        "text": (
-                            "This image is of the non-foil FFTCG "
-                            f"(Final Fantasy Trading Card Game) card, {row['code']}."
-                        ),
-                    }
-                ],
-            },
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": (
-                            f"Please tell me everything you know about {row['code']} in markdown."
-                        ),
-                    }
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": CARD_TEMPLATE.render(**row),
+                        "text": assistant_response,
                     }
                 ],
             },
@@ -109,13 +182,19 @@ def card_to_vision_conversation(
 
 @ensure_batched(column_name="messages")
 def card_to_conversation(
-    cards: LazyBatch | LazyRow, is_batched: bool = True
+    cards: LazyBatch | LazyRow, is_batched: bool = True, seed: int = 23
 ) -> Dict[str, dict]:
     messages = []
-    keys = cards.keys()
+    keys = cards.features if hasattr(cards, "features") else cards.keys()
 
-    for values in zip(*cards.values()):
-        card = dict(zip(keys, values))
+    card_iter = zip(*cards.values()) if hasattr(cards, "values") else cards
+
+    for values in card_iter:
+        if isinstance(values, dict):
+            card = values
+        else:
+            card = dict(zip(keys, values))
+
         messages.append(
             [
                 {
@@ -146,9 +225,9 @@ def card_to_conversation(
 
 @ensure_batched()
 def card_to_eval_conversations(
-    cards: LazyBatch | LazyRow, is_batched: bool = True
+    cards: LazyBatch | LazyRow, is_batched: bool = True, seed: int = 23
 ) -> Dict[str, dict]:
-    keys = cards.keys()
+    keys = cards.features if hasattr(cards, "features") else cards.keys()
 
     system_prompt = {
         "role": "system",
@@ -181,8 +260,13 @@ def card_to_eval_conversations(
 
     # TODO: Consider the reversal, e.g. "What codes are CARD NAME?"
 
-    for values in zip(*cards.values()):
-        card = dict(zip(keys, values))
+    card_iter = zip(*cards.values()) if hasattr(cards, "values") else cards
+
+    for values in card_iter:
+        if isinstance(values, dict):
+            card = values
+        else:
+            card = dict(zip(keys, values))
 
         conversations["name"].append(
             [
@@ -294,6 +378,7 @@ def card_to_eval_conversations(
 GAME_INFO_CONVERSATIONS = [
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [{"type": "text", "text": "How do you play FFTCG?"}],
@@ -320,6 +405,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -351,6 +437,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -383,6 +470,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -421,6 +509,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -458,6 +547,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -500,6 +590,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -557,6 +648,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -605,6 +697,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -656,6 +749,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -705,6 +799,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -748,6 +843,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -795,6 +891,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -848,6 +945,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -899,6 +997,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -960,6 +1059,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1021,6 +1121,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1092,6 +1193,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1163,6 +1265,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1232,6 +1335,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1303,6 +1407,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1393,6 +1498,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1477,6 +1583,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1565,6 +1672,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1670,6 +1778,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1756,6 +1865,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1864,6 +1974,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -1985,6 +2096,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -2063,6 +2175,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -2162,6 +2275,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -2271,6 +2385,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -2374,6 +2489,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [
@@ -2484,6 +2600,7 @@ GAME_INFO_CONVERSATIONS = [
     },
     {
         "messages": [
+            GENERIC_SYSTEM_PROMPT,
             {
                 "role": "user",
                 "content": [

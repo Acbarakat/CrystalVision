@@ -149,3 +149,4 @@ jp_cards.csv
 /crystalvision/text_*_lora/
 /crystalvision/*_*_lora_training_checkpoints/
 crystalvision/list_card.txt
+crystalvision/compute_metrics.csv

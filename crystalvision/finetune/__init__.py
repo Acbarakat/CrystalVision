@@ -160,6 +160,7 @@ env.filters["fftcg_md"] = fftcg_markdown
 
 
 CARD_TEMPLATE = env.get_template("card.jinja")
+CARD_XML_TEMPLATE = env.get_template("card_xml.jinja")
 
 VISION_INSTRUCTION = (
     "You are an expert player of the Final Fantasy Trading Card Game (FFTCG). "
