@@ -2,8 +2,6 @@
 
 {% if text %}
 {{ text
-    | replace('<p>', '')
-    | replace('</p>', '')
     | fftcg_md(card_name=name)
 }}
 {% else %}
