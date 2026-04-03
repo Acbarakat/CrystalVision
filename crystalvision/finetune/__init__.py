@@ -86,14 +86,20 @@ def strip_leading_ws(match: re.Match) -> str:
 card_text_markdown = re.compile(r"\[\[(b|i|s)\]\](.*?)\[\[\/\]\]", flags=re.DOTALL)
 
 
-def fftcg_markdown(text: str, card_name: str | None = None) -> str:
+def fftcg_markdown(
+    text: str, card_name: str | None = None, format: str = "markdown"
+) -> str:
     if not text:
         return text
 
     assert card_name, "No card name provided"
 
+    text = text.replace("<p>", "").replace("</p>", "")
     text = text.replace("[[br]]", "\n\n")
     text = card_text_markdown.sub(strip_leading_ws, text)
+
+    if format != "markdown":
+        return text
 
     # text = re.sub(r"《S》(.*?:)", r"《~》\1", text)
     # text = re.sub(r"《~》", f"[Discard a card named exactly *'{card_name}'*]", text)
