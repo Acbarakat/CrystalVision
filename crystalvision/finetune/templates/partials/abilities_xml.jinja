@@ -1,6 +1,6 @@
 <texts>
 {% if text %}
-{% set card_text = text|replace('<p>', '')|replace('</p>', '')|fftcg_md(card_name=name) %}
+{% set card_text = text|fftcg_md(card_name=name, format='xml') %}
 {% for item in card_text.split("\n") %}
     {% if item.strip() %}
     <text>{{ item.strip() }}</text>
