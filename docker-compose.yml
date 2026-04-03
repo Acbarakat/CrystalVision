@@ -118,6 +118,8 @@ services:
     pull_policy: always
     ports:
       - 8888:8888
+      - 8000:8000
+      - 2222:22
     volumes:
       - unsloth_cache:/workspace/.cache/
       - ./crystalvision/:/workspace/work/crystalvision/
