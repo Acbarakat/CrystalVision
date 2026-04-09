@@ -44,6 +44,23 @@ services:
             count: 1
             capabilities: [gpu]
     profiles:
+      - finetune
+      - discordbot
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.58.0
+    init: true
+    ipc: host
+    ports:
+      - 3000:3000
+    command: /bin/sh -c "npx -y playwright@1.58.0 run-server --port 3000 --host 0.0.0.0"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/json/version"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    profiles:
+      - finetune
       - discordbot
   watchdog:
     build:
@@ -53,6 +70,7 @@ services:
       FASTEMBED_TEXT_MODEL: ${FASTEMBED_TEXT_MODEL}
       PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
       QDRANT_HOST: http://vectordb
+      PLAYWRIGHT_HOST: ws://playwright:3000
     volumes:
       - ffdata:/app/data/
       - vectordb:/tmp/fastembed_cache/
@@ -70,7 +88,13 @@ services:
           - driver: nvidia
             count: 1
             capabilities: [gpu]
+    depends_on:
+      playwright:
+        condition: service_healthy
+      vectordb:
+        condition: service_started
     profiles:
+      - finetune
       - discordbot
   discord-bot:
     build:
@@ -122,6 +146,7 @@ services:
       - 2222:22
     volumes:
       - unsloth_cache:/workspace/.cache/
+      - unsloth_cache:/workspace/work/crystalvision/unsloth_compiled_cache/
       - ./crystalvision/:/workspace/work/crystalvision/
       - ./fftcg_data/:/workspace/work/fftcg_data/
     restart: unless-stopped

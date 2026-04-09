@@ -155,7 +155,10 @@ class CorpusHandler(FileSystemEventHandler):
                 log.debug("Skipping %s", corpus["uri"])
                 continue
 
-            if (loader := LOADER_MAP.get(corpus["loader"], None)) is None:
+            # check if loader is an object/class
+            if not isinstance((loader := corpus["loader"]), str):
+                log.info("Found loader object for %s: %s", corpus["uri"], loader)
+            elif (loader := LOADER_MAP.get(corpus["loader"], None)) is None:
                 log.error(
                     "No loader found (%s) for %s", corpus["loader"], corpus["uri"]
                 )

@@ -24,6 +24,9 @@ swifter = {extras = ["groupby"], version = ">=1.4.0"}
 redis = ">=5.2.1"
 # valkey = ">=6.0.2"
 
+[tool.poetry.group.ml]
+optional = true
+
 [tool.poetry.group.ml.dependencies]
 keras = ">3.4.0"
 keras-tuner = ">=1.4.5"
@@ -34,6 +37,9 @@ Pillow = ">=10.3.0"
 mlxtend = ">=0.23.0"
 opencv-contrib-python-headless = ">=4.9.0.80"
 
+[tool.poetry.group.torch]
+optional = true
+
 [tool.poetry.group.torch.dependencies]
 nvidia-cublas-cu12 = {version=">=12.1.3.1", source="nvidia"}
 nvidia-cuda-nvrtc-cu12 = {version=">=12.1.105", source="nvidia"}
@@ -41,17 +47,17 @@ nvidia-cuda-runtime-cu12 = {version=">=12.1.105", source="nvidia"}
 # nvidia-cudnn-cu12 = {version=">=9.1.1.17", source="nvidia"}
 nvidia-cudnn-cu12 = {version=">=9.1.0.70", source="pytorch"}
 nvidia-nvjitlink-cu12 = {version=">=12.3.101", source="nvidia"}
-torch = {version=">=2.5.1+cu128", source="pytorch"}
-torchvision = {version=">=0.20.1+cu128", source="pytorch"}
+torch = {version="2.11.0+cu128", source="pytorch"}
+torchvision = {version="0.26.0+cu128", source="pytorch"}
 accimage = [
     # {path = "./data/accimage-0.2.0-cp310-cp310-win_amd64.whl", platform="win32", python = "3.10.*"},
     # {path = "./data/accimage-0.2.0-cp310-cp310-linux_x86_64.whl", platform="linux", python = "3.10.*,<3.11"},
-    {path = "./data/accimage-0.2.0-cp311-cp311-linux_x86_64.whl", platform="linux", python = "3.11.*,<3.12"},
+    # {path = "./data/accimage-0.2.0-cp311-cp311-linux_x86_64.whl", platform="linux", python = "3.11.*,<3.12"},
     {path = "./data/accimage-0.2.0-cp312-cp312-linux_x86_64.whl", platform="linux", python = "3.12.*,<3.13"}
 ]
 
 [tool.poetry.group.simulation]
-# optional = true
+optional = true
 
 [tool.poetry.group.simulation.dependencies]
 gymnasium = ">=1.2.3"
@@ -88,16 +94,25 @@ pyqt5 = "^5.15.10"
 labelme = ">=5.4.1"
 labelme2yolo = ">=0.1.4"
 
+[tool.poetry.group.detection]
+optional = true
+
 [tool.poetry.group.detection.dependencies]
 ultralytics = ">=8.4.23"
 lapx = ">=0.5.2"
 # ray = {extras = ["tune"], version = ">=2.9.2"}
+
+[tool.poetry.group.onnx]
+optional = true
 
 [tool.poetry.group.onnx.dependencies]
 onnxsim = ">=0.4.33"
 onnxslim = ">=0.1.31"
 onnxruntime-gpu = ">=1.20.0"
 onnx-graphsurgeon = {version=">=0.5.2", source="nvidia"}
+
+[tool.poetry.group.lang]
+optional = true
 
 [tool.poetry.group.lang.dependencies]
 langchain = ">=0.3.1"
@@ -112,8 +127,12 @@ langchain-experimental = ">=0.3.2"
 fastembed-gpu = ">=0.4.2"
 xattr = ">=1.1.0"
 
+[tool.poetry.group.finetune]
+optional = true
+
 [tool.poetry.group.finetune.dependencies]
 datasets = ">=4.8.2"
+transformers = ">=5.4.0"
 
 [tool.poetry.group.discord]
 optional = true
@@ -126,18 +145,13 @@ optional = true
 
 [tool.poetry.group.watchdog.dependencies]
 watchdog = ">=6.0.0"
-playwright = "1.49.1"
+playwright = "1.58.0"
 
 
 [[tool.poetry.source]]
 name = "pytorch"
 url = "https://download.pytorch.org/whl/cu128"
 priority = "explicit"
-
-# [[tool.poetry.source]]
-# name = "pytorch-nightly"
-# url = "https://download.pytorch.org/whl/nightly/cu128"
-# priority = "supplemental"
 
 # [[tool.poetry.source]]
 # name = "pytorch-base"
@@ -153,6 +167,10 @@ priority = "explicit"
 # name = "onnx-gpu"
 # url = "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple/"
 # priority = "supplemental"
+
+
+[tool.poetry.scripts]
+watchdog = "crystalvision.corpus_watchdog:main"
 
 
 [build-system]
@@ -174,3 +192,4 @@ line-ending = "lf"
 select = ["E", "F"]
 ignore = ["E501"]
 per-file-ignores = {"tests/*.py" = ["F811"]}
+

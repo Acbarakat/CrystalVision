@@ -1,0 +1,10 @@
+FROM cuda-base:latest
+
+WORKDIR /app
+
+COPY pyproject.toml poetry.lock ./
+RUN --mount=type=cache,target=/poetry-cache/artifacts poetry env use python3.12
+RUN --mount=type=cache,target=/poetry-cache/artifacts poetry install --compile --with base --no-root
+RUN --mount=type=cache,target=/poetry-cache/artifacts poetry install --compile --with torch --no-root
+RUN --mount=type=cache,target=/poetry-cache/artifacts poetry install --compile --with onnx --no-root
+RUN --mount=type=cache,target=/poetry-cache/artifacts poetry install --compile --with lang --no-root

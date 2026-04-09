@@ -1,3 +1,4 @@
+import os
 import re
 import json
 import asyncio
@@ -202,7 +203,8 @@ class ChromiumJsonLoader(AsyncChromiumLoader):
         log.info("Starting scraping...")
         results = ""
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=self.headless)
+            # TODO: Use environment variable to determine whether to launch a local browser or connect to a remote one
+            browser = await p.chromium.connect(os.getenv("PLAYWRIGHT_HOST"))
             try:
                 page = await browser.new_page(
                     user_agent=self.user_agent,

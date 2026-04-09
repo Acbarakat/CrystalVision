@@ -228,9 +228,11 @@
             "command": "docker",
             "args": [
                 "compose",
+                "--env-file", ".env",
                 "-f", "docker-compose.yml",
                 "--profile", "finetune",
                 "up", "-d", "--build", "--remove-orphans",
+                // "--force-recreate"
             ],
             "group": {
                 "kind": "build",
@@ -241,6 +243,48 @@
                 "reveal": "always",
                 "panel": "new"
             }
-        }
+        },
+        {
+            "label": "Build Cuda-Base Image",
+            "type": "shell",
+            "command": "docker",
+            "args": [
+                "build",
+                "-f", "docker/Dockerfile.base",
+                "-t", "cuda-base:latest",
+                ".",
+                // "--no-cache"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Build Crystalvision-Prep Image",
+            "type": "shell",
+            "command": "docker",
+            "args": [
+                "build",
+                "-f", "docker/Dockerfile.prepared",
+                "-t", "crystalvision-prep:latest",
+                ".",
+                // "--no-cache"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
     ]
 }
