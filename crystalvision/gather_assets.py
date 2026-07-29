@@ -299,7 +299,7 @@ async def main(pargs) -> None:
             "lisafujise": "Lisa Fujise",
             "toshitakamatsuda": "Toshitaka Matsuda",
             "toshiyukiitahana": "Toshiyuki Itahana",
-            "rubiasami": "RubiAsami",
+            "rubiasami": "Rubi Asami",
             "nurikabe": "Nurikabe",
             "k-suwabe": "K-SUWABE",
         },

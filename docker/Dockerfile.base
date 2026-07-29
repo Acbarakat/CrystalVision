@@ -1,4 +1,4 @@
-FROM nvcr.io/nvidia/cuda:13.2.0-cudnn-devel-ubuntu24.04
+FROM nvcr.io/nvidia/cuda:13.3.0-cudnn-devel-ubuntu24.04
 
 RUN apt-get update && apt-get upgrade -yqq
 

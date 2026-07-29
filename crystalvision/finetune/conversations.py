@@ -1,7 +1,10 @@
-from typing import Dict
+from copy import deepcopy
+from itertools import product
+from functools import wraps
+from typing import Dict, Tuple, Callable
 
 import numpy as np
-from datasets import Dataset
+from datasets import Dataset, DatasetDict
 from datasets.formatting.formatting import LazyBatch, LazyRow
 
 try:
@@ -22,9 +25,21 @@ except ImportError:
     )
 
 
-def ensure_batched(column_name=None):
-    def decorator(fn):
-        def wrapper(cards, seed: int = 23):
+def ensure_batched(column_name: str | None = None):
+    def decorator(func: Callable):
+        is_classmethod = isinstance(func, classmethod)
+        func = func.__func__ if is_classmethod else func
+
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            # args = (cls, cards, ...) for classmethods
+            if len(args) < 2:
+                cls_or_self = None
+                cards, *rest = args
+            else:
+                cls_or_self, cards, *rest = args
+            assert isinstance(cards, (Dataset, dict)), "Input must be a Dataset or dict"
+
             # Detect batched input
             try:
                 first_val = next(iter(cards.values()))
@@ -35,19 +50,19 @@ def ensure_batched(column_name=None):
             if not is_batched:
                 cards = {k: [v] for k, v in cards.items()}
 
-            result = fn(cards, is_batched, seed=seed)
+            kwargs["is_batched"] = is_batched
+
+            if cls_or_self is not None:
+                result = func(cls_or_self, cards, *rest, **kwargs)
+            else:
+                result = func(cards, *rest, **kwargs)
 
             if column_name:
-                if isinstance(cards, Dataset):
-                    result = [{column_name: r} for r in result]
-                else:
-                    result = {column_name: result}
-                # cards[column_name] = result
-                # return cards
+                result = {column_name: result}
 
             return result
 
-        return wrapper
+        return classmethod(wrapper) if is_classmethod else wrapper
 
     return decorator
 
@@ -66,118 +81,265 @@ GENERIC_SYSTEM_PROMPT = {
 
 
 class CrystalVisionConversation:
-    def __init__(self, seed: int = 23):
+    CARD_TRAIN_STYLES: Dict[str, float] = {
+        "markdown": 0.25,
+        "xml": 0.15,
+        "qa": 0.60,
+    }
+
+    def __init__(
+        self,
+        tokenizer,
+        ds: DatasetDict,
+        seed: int = 23,
+        max_seq_length: int | None = None,
+    ):
         np.random.seed(seed)
 
+        if max_seq_length:
+            self.check_styles(tokenizer, ds, max_seq_length)
 
-@ensure_batched(column_name="messages")
-def card_to_vision_conversation(
-    cards: LazyBatch | LazyRow | Dataset, is_batched: bool = True, seed: int = 23
-) -> Dict[str, dict]:
-    messages = []
-    keys = cards.features if hasattr(cards, "features") else cards.keys()
+    @classmethod
+    def check_styles(cls, tokenizer, ds: DatasetDict, max_seq_length: int):
+        def add_text_count(d):
+            d["text_count"] = len(d["text"])
+            return d
 
-    card_iter = zip(*cards.values()) if hasattr(cards, "values") else cards
+        conversation_styles = product(cls.CARD_TRAIN_STYLES.keys(), [True, False])
 
-    np.random.seed(seed)
-    styles = np.random.choice(
-        ["markdown", "xml", "qa"], size=len(cards), p=[0.4, 0.4, 0.2]
-    )
+        for ds_key in ds.keys():
+            cards = ds[ds_key].map(add_text_count).sort("text_count", True).take(10)
 
-    for style, values in zip(styles, card_iter):
-        if isinstance(values, dict):
-            row = values
+            for style, include_image in conversation_styles:
+                card_messages = cls.create_messages(
+                    cards, {style: 1.0}, include_image=include_image
+                )["messages"]
+
+                for card, message in zip(cards, card_messages):
+                    input_text, tokens = cls.get_seq_len(
+                        tokenizer, message, card["image"]
+                    )
+
+                    if not (0 < tokens <= max_seq_length):
+                        raise ValueError(
+                            f"Max is {max_seq_length} but tokens used are {tokens}:\n"
+                            f"{input_text}\n{ds_key} {card}"
+                        )
+
+    @classmethod
+    def create_message_batch(
+        cls, cards: Dataset | Dict, styles: Dict[str, float] | None = None
+    ):
+        result = []
+        result += cls.create_messages(cards, styles, include_image=True)["messages"]
+        result += cls.create_messages(cards, styles, include_image=False)["messages"]
+        return result
+
+    @ensure_batched(column_name="messages")
+    @classmethod
+    def create_messages(
+        cls,
+        cards: Dataset | Dict,
+        styles: Dict[str, float] | None = None,
+        include_image: bool = True,
+        is_batched: bool = True,
+    ):
+        messages = []
+        keys = cards.features if hasattr(cards, "features") else cards.keys()
+
+        card_iter = zip(*cards.values()) if hasattr(cards, "values") else cards
+
+        if styles is None:
+            message_styles = np.random.choice(
+                list(cls.CARD_TRAIN_STYLES.keys()),
+                size=len(cards),
+                p=list(cls.CARD_TRAIN_STYLES.values()),
+            )
         else:
-            row = dict(zip(keys, values))
+            message_styles = np.random.choice(
+                list(styles.keys()),
+                size=len(cards),
+                p=list(styles.values()),
+            )
 
-        match style:
-            case "markdown":
-                user_prompt = (
-                    "What card(s) are in this image? "
-                    "Please tell me everything you know about it in markdown."
-                )
+        for style, values in zip(message_styles, card_iter):
+            if isinstance(values, dict):
+                card = values
+            else:
+                card = dict(zip(keys, values))
+
+            match style:
+                case "markdown":
+                    user_prompt, assistant_response = cls.create_markdown(
+                        card, include_image=include_image
+                    )
+                case "xml":
+                    user_prompt, assistant_response = cls.create_xml(
+                        card, include_image=include_image
+                    )
+                case "qa":
+                    user_prompt, assistant_response = cls.create_qa(
+                        card, include_image=include_image
+                    )
+                case _:
+                    raise ValueError(f"Unknown style: {style}")
+
+            convo = [
+                GENERIC_SYSTEM_PROMPT,
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": user_prompt},
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": assistant_response,
+                        }
+                    ],
+                },
+            ]
+
+            if include_image:
+                convo[1]["content"].append({"type": "image", "image": card["image"]})
+
+            messages.append(convo)
+
+        # Return shape must match input mode
+        if is_batched:
+            return messages
+
+        return messages[0]
+
+    @staticmethod
+    def get_seq_len(tokenizer, example, image=None) -> Tuple[str, int]:
+        # Apply chat template (text formatting)
+        text = tokenizer.apply_chat_template(
+            example["messages"] if hasattr(example, "messages") else example,
+            tokenize=False,
+            add_generation_prompt=False,
+        )
+
+        # Process full multimodal input
+        model_inputs = tokenizer(
+            text=[text],
+            images=image,
+            return_tensors="pt",
+        )
+
+        # Sequence length
+        return text, model_inputs["input_ids"].shape[1]
+
+    @staticmethod
+    def create_markdown(
+        card, include_image: bool = True, with_reasoning: bool = True
+    ) -> Tuple[str, str]:
+        assistant_response = ""
+        if include_image:
+            user_prompt = (
+                "What card(s) are in this image? "
+                "Please tell me everything you know about it in markdown."
+            )
+            if with_reasoning:
                 assistant_response = (
                     "<think>This image is of the non-foil FFTCG "
-                    f"(Final Fantasy Trading Card Game) card, {row['code']}.</think>\n"
-                    f"{CARD_TEMPLATE.render(**row)}"
+                    f"(Final Fantasy Trading Card Game) card, {card['code']}.</think>\n"
                 )
-            case "xml":
-                user_prompt = "Return this card's data in XML format."
+        else:
+            user_prompt = (
+                f"Please tell me everything you know {card['code']} in markdown."
+            )
+            if with_reasoning:
+                assistant_response = (
+                    f"<think>{card['code']} is a FFTCG "
+                    "(Final Fantasy Trading Card Game) card.</think>\n"
+                )
+        assistant_response += f"{CARD_TEMPLATE.render(**card)}"
+        return user_prompt, assistant_response
+
+    @staticmethod
+    def create_xml(
+        card, include_image: bool = True, with_reasoning: bool = True
+    ) -> Tuple[str, str]:
+        assistant_response = ""
+        if include_image:
+            user_prompt = "Return this card's data in XML format."
+            if with_reasoning:
                 assistant_response = (
                     "<think>This image is of the non-foil FFTCG "
-                    f"(Final Fantasy Trading Card Game) card, {row['code']}.</think>\n"
-                    f"{CARD_XML_TEMPLATE.render(**row)}"
+                    f"(Final Fantasy Trading Card Game) card, {card['code']}.</think>\n"
                 )
-            case "qa":
-                user_prompt = (
-                    "Answer the following about this FFTCG card.\n\n"
-                    "Rules:"
-                    "- Keep answers short"
-                    "- No extra text"
-                    "- Follow the numbering format exactly\n\n"
-                    "Questions:\n"
-                    "1) Whats this card's code?\n"
-                    "2) What is the name of the card?\n"
-                    "3) What is this card's type (Forward, Backup, Monster, or Summon)?\n"
-                    "4) What elements (Fire, Ice, Wind, Water, Earth, Lightning, Light, or Dark) are this card?\n"
-                    "5) How much CP does this card cost to play?\n"
-                    "6) Is this card's rarity a Common, Uncommon, Hero, Legend, Starter, or Promo?\n"
-                    "7) What job(s) does this card have (if any)? Say None if it has no jobs.\n"
-                    "8) What categories does this card belong to?\n"
-                    "9) What is the base power on this card (if any)? Say None if it has no base power.\n"
-                    "10) Does this hard have any particular icons (EX Burst, Limit Break, Multicard)? Say None if it has no special icons.\n"
-                    "11) What is the card's text?"
+        else:
+            user_prompt = (
+                f"Return everything you know about {card['code']} in XML format."
+            )
+            if with_reasoning:
+                assistant_response = (
+                    f"<think> {card['code']} is a FFTCG "
+                    "(Final Fantasy Trading Card Game) card.</think>\n"
                 )
+        assistant_response += f"{CARD_XML_TEMPLATE.render(**card)}"
+        return user_prompt, assistant_response
 
-                card_text = row["text"] if row["text"] else "(This card has no text)"
-                card_text = card_text.replace("<p>", "").replace("</p>", "")
-                card_text = fftcg_markdown(card_text, card_name=row["name"])
-
+    @staticmethod
+    def create_qa(
+        card, include_image: bool = True, with_reasoning: bool = True
+    ) -> Tuple[str, str]:
+        assistant_response = ""
+        if include_image:
+            user_prompt = "Answer the following about this FFTCG card.\n\n"
+            if with_reasoning:
                 assistant_response = (
                     "<think>This image is of the non-foil FFTCG "
-                    f"(Final Fantasy Trading Card Game) card, {row['code']}.</think>\n"
-                    f"1) {row['code']}\n"
-                    f"2) {row['name']}\n"
-                    f"3) {row['type']}\n"
-                    f"4) {ELEMENT_MAP[row['element']]}\n"
-                    f"5) {row['cost']}\n"
-                    f"6) {RARITY_MAP[row['rarity']]}\n"
-                    f"7) {row['job'] if row['job'] else 'None'}\n"
-                    f"8) {row['category_1']}\n"
-                    f"9) {row['power'] or row['power_v2'] if row['power'] or row['power_v2'] else 'None'}\n"
-                    f"10) {row['icons'] if row['icons'] else 'None'}\n"
-                    f"11) {card_text}"
+                    f"(Final Fantasy Trading Card Game) card, {card['code']}.</think>\n"
                 )
-            case _:
-                raise ValueError(f"Unknown style: {style}")
+        else:
+            user_prompt = f"Answer the following about {card['code']}.\n\n"
+            if with_reasoning:
+                assistant_response = (
+                    f"<think> {card['code']} is a FFTCG "
+                    "(Final Fantasy Trading Card Game) card.</think>\n"
+                )
 
-        convo = [
-            GENERIC_SYSTEM_PROMPT,
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": user_prompt},
-                    {"type": "image", "image": row["image"]},
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": assistant_response,
-                    }
-                ],
-            },
-        ]
+        user_prompt += (
+            "Rules:"
+            "- Keep answers short"
+            "- No extra text"
+            "- Follow the numbering format exactly\n\n"
+            "Questions:\n"
+            "1) Whats this card's code?\n"
+            "2) What is the name of the card?\n"
+            "3) What is this card's type (Forward, Backup, Monster, or Summon)?\n"
+            "4) What elements (Fire, Ice, Wind, Water, Earth, Lightning, Light, or Dark) are this card?\n"
+            "5) How much CP does this card cost to play?\n"
+            "6) Is this card's rarity a Common, Uncommon, Hero, Legend, Starter, or Promo?\n"
+            "7) What job(s) does this card have (if any)? Say None if it has no jobs.\n"
+            "8) What categories does this card belong to?\n"
+            "9) What is the base power on this card (if any)? Say None if it has no base power.\n"
+            "10) Does this hard have any particular icons (EX Burst, Limit Break, Multicard)? Say None if it has no special icons.\n"
+            "11) What is the card's text?"
+        )
 
-        messages.append(convo)
+        card_text = card["text"] if card["text"] else "(This card has no text)"
+        card_text = fftcg_markdown(card_text, card_name=card["name"], format="qa")
 
-    # Return shape must match input mode
-    if is_batched:
-        return messages
-
-    return messages[0]
+        assistant_response += (
+            f"1) {card['code']}\n"
+            f"2) {card['name']}\n"
+            f"3) {card['type']}\n"
+            f"4) {ELEMENT_MAP[card['element']]}\n"
+            f"5) {card['cost']}\n"
+            f"6) {RARITY_MAP[card['rarity']]}\n"
+            f"7) {card['job'] if card['job'] else 'None'}\n"
+            f"8) {card['category_1']}\n"
+            f"9) {card['power'] or card['power_v2'] if card['power'] or card['power_v2'] else 'None'}\n"
+            f"10) {card['icons'] if card['icons'] else 'None'}\n"
+            f"11) {card_text}"
+        )
+        return user_prompt, assistant_response
 
 
 @ensure_batched(column_name="messages")
@@ -252,10 +414,15 @@ def card_to_eval_conversations(
     }
 
     conversations = {
+        "code_by_image": [],
         "name": [],
+        "name_by_image": [],
         "rarity": [],
+        "rarity_by_image": [],
         "element": [],
+        "element_by_image": [],
         "cost": [],
+        "cost_by_image": [],
     }
 
     # TODO: Consider the reversal, e.g. "What codes are CARD NAME?"
@@ -267,6 +434,31 @@ def card_to_eval_conversations(
             card = values
         else:
             card = dict(zip(keys, values))
+
+        conversations["code_by_image"].append(
+            [
+                system_prompt,
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "Complete:\nThe image shows a card with the code **_____**.",
+                        },
+                        {"type": "image", "image": card["image"]},
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": card["code"],
+                        }
+                    ],
+                },
+            ]
+        )
 
         conversations["name"].append(
             [
@@ -286,12 +478,18 @@ def card_to_eval_conversations(
                         {
                             "type": "text",
                             "text": card["name"],
-                            # "text": f"{card['code']} is named **{card['name']}**.",
                         }
                     ],
                 },
             ]
         )
+
+        temp_prompt = deepcopy(conversations["name"][-1])
+        temp_prompt[1]["content"][0][
+            "text"
+        ] = "Complete:\nThe image shows a card named **_____**."
+        temp_prompt[2]["content"].append({"type": "image", "image": card["image"]})
+        conversations["name_by_image"].append(temp_prompt)
 
         conversations["rarity"].append(
             [
@@ -311,12 +509,18 @@ def card_to_eval_conversations(
                         {
                             "type": "text",
                             "text": RARITY_MAP[card["rarity"]],
-                            # "text": f"The rarity of {card['code']} is **{RARITY_MAP[card['rarity']]}**.",
                         }
                     ],
                 },
             ]
         )
+
+        temp_prompt = deepcopy(conversations["rarity"][-1])
+        temp_prompt[1]["content"][0][
+            "text"
+        ] = "Complete:\nThe rarity of the image shown is **_____**."
+        temp_prompt[2]["content"].append({"type": "image", "image": card["image"]})
+        conversations["rarity_by_image"].append(temp_prompt)
 
         conversations["element"].append(
             [
@@ -336,12 +540,18 @@ def card_to_eval_conversations(
                         {
                             "type": "text",
                             "text": ELEMENT_MAP[card["element"]],
-                            # "text": f"{card['code']}'s element(s) is/are **{ELEMENT_MAP[card['element']]}**.",
                         }
                     ],
                 },
             ]
         )
+
+        temp_prompt = deepcopy(conversations["element"][-1])
+        temp_prompt[1]["content"][0][
+            "text"
+        ] = "Complete:\nThe image's element(s) is/are **_____**."
+        temp_prompt[2]["content"].append({"type": "image", "image": card["image"]})
+        conversations["element_by_image"].append(temp_prompt)
 
         conversations["cost"].append(
             [
@@ -367,6 +577,13 @@ def card_to_eval_conversations(
                 },
             ]
         )
+
+        temp_prompt = deepcopy(conversations["cost"][-1])
+        temp_prompt[1]["content"][0][
+            "text"
+        ] = "Complete:\nThe CP cost of the image shown is **_____**."
+        temp_prompt[2]["content"].append({"type": "image", "image": card["image"]})
+        conversations["cost_by_image"].append(temp_prompt)
 
     if is_batched:
         return conversations

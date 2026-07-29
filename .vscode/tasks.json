@@ -18,7 +18,7 @@
             ],
             "options": {
                 "env": {
-                    "KERAS_BACKEND": "torch",
+                    "KERAS_BACKEND": "torch"
                 }
             },
             "problemMatcher": []
@@ -56,14 +56,17 @@
                 "0.0",
                 "--val_size",
                 "0.1",
-                "${config:crystalvision.flags}",
+                "${config:crystalvision.flags}"
             ],
             "problemMatcher": []
         },
         {
             "label": "Build Model",
             "dependsOrder": "sequence",
-            "dependsOn": ["LabelMe2YOLO", "Train Model"],
+            "dependsOn": [
+                "LabelMe2YOLO",
+                "Train Model"
+            ],
             "group": {
                 "kind": "build",
                 "isDefault": true
@@ -72,7 +75,10 @@
         {
             "label": "Tune Model",
             "dependsOrder": "sequence",
-            "dependsOn": ["LabelMe2YOLO", "Train Model: tune"],
+            "dependsOn": [
+                "LabelMe2YOLO",
+                "Train Model: tune"
+            ],
             "group": {
                 "kind": "build",
                 "isDefault": true
@@ -89,7 +95,7 @@
                 "--task",
                 "tune-${config:crystalvision.task}",
                 "--batch=12",
-                "--patience=25",
+                "--patience=25"
             ],
             "problemMatcher": []
         },
@@ -106,7 +112,7 @@
                 "--hyperparams",
                 "./runs/${config:crystalvision.task}/tune/best_hyperparameters.yaml",
                 "--batch=12",
-                "--patience=100",
+                "--patience=100"
             ],
             "problemMatcher": []
         },
@@ -144,7 +150,6 @@
                 "./crystalvision/detection/detect.py",
                 "--model",
                 "runs/${config:crystalvision.task}/train/weights/best.onnx",
-                //"runs/${config:crystalvision.task}/tune/weights/best.onnx",
                 "--card-model=./data/model/multilabel_1.onnx",
                 "--model_task=${config:crystalvision.task}",
                 "--classes",
@@ -190,7 +195,6 @@
                 "./crystalvision/detection/detect.py",
                 "--threshold=0.75",
                 "--model",
-                // "runs/${config:crystalvision.task}/train/weights/best.pt",
                 "runs/${config:crystalvision.task}/tune/weights/best.pt",
                 "--card-model=./data/model/multilabel_1.onnx",
                 "--model_task=${config:crystalvision.task}",
@@ -208,13 +212,18 @@
             "command": "docker",
             "args": [
                 "compose",
-                "-f", "docker-compose.yml",
-                "--profile", "discordbot",
-                "up", "-d", "--build", "--remove-orphans"
+                "-f",
+                "docker-compose.yml",
+                "--profile",
+                "discordbot",
+                "up",
+                "-d",
+                "--build",
+                "--remove-orphans"
             ],
             "group": {
                 "kind": "build",
-                "isDefault": true,
+                "isDefault": true
             },
             "problemMatcher": [],
             "presentation": {
@@ -228,15 +237,20 @@
             "command": "docker",
             "args": [
                 "compose",
-                "--env-file", ".env",
-                "-f", "docker-compose.yml",
-                "--profile", "finetune",
-                "up", "-d", "--build", "--remove-orphans",
-                // "--force-recreate"
+                "--env-file",
+                ".env",
+                "-f",
+                "docker-compose.yml",
+                "--profile",
+                "finetune",
+                "up",
+                "-d",
+                "--build",
+                "--remove-orphans"
             ],
             "group": {
                 "kind": "build",
-                "isDefault": true,
+                "isDefault": true
             },
             "problemMatcher": [],
             "presentation": {
@@ -250,10 +264,11 @@
             "command": "docker",
             "args": [
                 "build",
-                "-f", "docker/Dockerfile.base",
-                "-t", "cuda-base:latest",
-                ".",
-                // "--no-cache"
+                "-f",
+                "docker/Dockerfile.base",
+                "-t",
+                "cuda-base:latest",
+                "."
             ],
             "group": {
                 "kind": "build",
@@ -271,10 +286,11 @@
             "command": "docker",
             "args": [
                 "build",
-                "-f", "docker/Dockerfile.prepared",
-                "-t", "crystalvision-prep:latest",
-                ".",
-                // "--no-cache"
+                "-f",
+                "docker/Dockerfile.prepared",
+                "-t",
+                "crystalvision-prep:latest",
+                "."
             ],
             "group": {
                 "kind": "build",
@@ -286,5 +302,20 @@
                 "panel": "new"
             }
         },
+        {
+            "label": "Play: 2016_FF7 vs 2016_FF10",
+            "type": "shell",
+            "command": "poetry",
+            "args": [
+                "run",
+                "python",
+                "-m",
+                "crystalvision.simulate",
+                "2016_FFVII",
+                "2016_FFX",
+                "--showdown"
+            ],
+            "problemMatcher": []
+        }
     ]
 }

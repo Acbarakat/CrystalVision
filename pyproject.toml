@@ -85,14 +85,14 @@ nbdime = ">=4.0.2"
 ipywidgets = ">=8.1.5"
 jupyter = ">=1.1.1"
 
-[tool.poetry.group.labeling]
-optional = true
+# [tool.poetry.group.labeling]
+# optional = true
 
-[tool.poetry.group.labeling.dependencies]
-pyqt5-qt5 = "<5.15.11"
-pyqt5 = "^5.15.10"
-labelme = ">=5.4.1"
-labelme2yolo = ">=0.1.4"
+# [tool.poetry.group.labeling.dependencies]
+# pyqt5-qt5 = "<5.15.11"
+# pyqt5 = "^5.15.10"
+# labelme = ">=5.4.1"
+# labelme2yolo = ">=0.1.4"
 
 [tool.poetry.group.detection]
 optional = true

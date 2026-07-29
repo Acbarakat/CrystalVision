@@ -21,6 +21,8 @@ class CrystalVisionMetrics:
                 [metric_keys, ["eval", "pred", "full"]], names=("Key", "Data")
             ),
         )
+        self._idx = 0
+        self.epoch = 1
 
     @cache
     def find_card_code(self, text: str) -> str:
@@ -35,12 +37,13 @@ class CrystalVisionMetrics:
         result = {}
 
         if self.metric_idx >= len(self.metric_keys):
+            self.epoch += 1
             self.metric_idx = 0
 
         if (eval_key := self.metric_keys[self.metric_idx]) != "base":
-            base_texts = self.tokenizer.decode(
-                eval_pred.inputs["input_ids"], skip_special_tokens=True
-            )
+            # base_texts = self.tokenizer.decode(
+            # eval_pred.inputs["input_ids"], skip_special_tokens=True
+            # )
 
             pred_ids = eval_pred.predictions
             label_ids = eval_pred.label_ids
@@ -66,21 +69,24 @@ class CrystalVisionMetrics:
                 filtered_labels, skip_special_tokens=True
             )
 
-            for base, label, pred in zip(base_texts, label_texts, pred_texts):
-                card_code = self.find_card_code(base)
+            for label, pred in zip(label_texts, pred_texts):
+                # card_code = self.find_card_code(base)
+                row_label = self.metric_df.index[self._idx]
 
-                self.metric_df.loc[card_code, (eval_key, "full")] = pred
+                self.metric_df.loc[row_label, (eval_key, "full")] = pred
 
                 label = label.split("</think>")[-1].strip().lower()
                 pred = pred.split("</think>")[-1].strip().lower()
 
-                self.metric_df.loc[card_code, (eval_key, "eval")] = label
-                self.metric_df.loc[card_code, (eval_key, "pred")] = pred
+                self.metric_df.loc[row_label, (eval_key, "eval")] = label
+                self.metric_df.loc[row_label, (eval_key, "pred")] = pred
+                self._idx += 1
 
         if not compute_result:
             return
 
         self.metric_idx += 1
+        self._idx = 0
 
         match eval_key:
             case "base":
@@ -101,6 +107,6 @@ class CrystalVisionMetrics:
                 )
                 result = {"accuracy": accuracy.mean()}
 
-        self.metric_df.to_csv("compute_metrics.csv")
+        self.metric_df.to_csv(f"compute_metrics_{self.epoch}.csv")
 
         return result

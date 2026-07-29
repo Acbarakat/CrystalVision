@@ -18,6 +18,7 @@ services:
             capabilities: [gpu]
     profiles:
       - discordbot
+      - ollama
   cache:
     # image: valkey/valkey:latest
     image: redis:latest
