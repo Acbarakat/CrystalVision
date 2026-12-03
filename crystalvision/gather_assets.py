@@ -437,14 +437,24 @@ async def main(pargs) -> None:
     if pargs.debug:
         print(ddf.dtypes)
 
+    if pargs.parquet:
+        with progress.ProgressBar():
+            ddf.to_parquet(
+                "fftcg_data",
+                compression="snappy",
+                # compression="gzip",
+                write_index=False,
+                overwrite=True,
+                partition_on=["language", "image_type"],
+            )
+
     with progress.ProgressBar():
-        ddf.to_parquet(
-            "fftcg_data",
-            compression="snappy",
+        csv_df = ddf.drop(columns=["image"], errors="ignore")
+        csv_df.to_csv(
+            "fftcg_data.csv",
+            index=False,
+            single_file=True,
             # compression="gzip",
-            write_index=False,
-            overwrite=True,
-            partition_on=["language", "image_type"],
         )
 
 
@@ -463,6 +473,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--debug", action="store_true", help="Enable debug assets and logging"
     )
+    parser.add_argument("--parquet", action="store_true", help="Enable parquet output")
 
     args = parser.parse_args()
 

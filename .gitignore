@@ -151,3 +151,5 @@ jp_cards.csv
 crystalvision/list_card.txt
 crystalvision/compute_metrics.csv
 crystalvision/compute_metrics*.csv
+/crystalvision/finetune/Game Phases - Materia Hunter_files
+crystalvision/finetune/Game Phases - Materia Hunter.html
