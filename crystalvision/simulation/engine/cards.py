@@ -1,0 +1,191 @@
+"""Card definitions and database loading for the FFTCG simulation."""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Iterable, Iterator
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_CSV = REPO_ROOT / "fftcg_data.csv"
+
+CARD_TYPES = ("Forward", "Backup", "Monster", "Summon")
+
+ELEMENT_MAP = {
+    "火": "Fire",
+    "氷": "Ice",
+    "風": "Wind",
+    "土": "Earth",
+    "雷": "Lightning",
+    "水": "Water",
+    "光": "Light",
+    "闇": "Dark",
+}
+
+
+def parse_elements(raw: object) -> tuple[str, ...]:
+    """Normalize a card's element field to a tuple of English names."""
+    if raw is None:
+        return ()
+    if isinstance(raw, (list, tuple, set)):
+        parts = [str(part) for part in raw]
+    else:
+        parts = [part for part in re.split(r"[_/,]", str(raw)) if part.strip()]
+
+    elements: list[str] = []
+    for part in parts:
+        part = part.strip().strip("'\"() ")
+        if not part:
+            continue
+        element = ELEMENT_MAP.get(part, part)
+        if element not in elements:
+            elements.append(element)
+    return tuple(elements)
+
+
+def _as_int(value: object, default: int = 0) -> int:
+    try:
+        return int(float(str(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass(frozen=True)
+class Card:
+    """A single FFTCG card definition."""
+
+    code: str
+    name: str
+    elements: tuple[str, ...]
+    cost: int
+    power: int
+    card_type: str
+    text: str = ""
+
+    @property
+    def element(self) -> str | None:
+        return self.elements[0] if self.elements else None
+
+    def has_keyword(self, keyword: str) -> bool:
+        return bool(re.search(rf"\b{re.escape(keyword)}\b", self.text, re.IGNORECASE))
+
+    @property
+    def is_forward(self) -> bool:
+        return self.card_type == "Forward"
+
+    @property
+    def is_backup(self) -> bool:
+        return self.card_type == "Backup"
+
+    @property
+    def is_summon(self) -> bool:
+        return self.card_type == "Summon"
+
+
+class CardDatabase:
+    """Code-indexed card definitions."""
+
+    def __init__(self, cards: Iterable[Card]):
+        self.cards: dict[str, Card] = {card.code: card for card in cards}
+
+    def get(self, code: str) -> Card:
+        try:
+            return self.cards[code]
+        except KeyError as err:
+            raise KeyError(f"Unknown card code: {code}") from err
+
+    def __contains__(self, code: str) -> bool:
+        return code in self.cards
+
+    def __len__(self) -> int:
+        return len(self.cards)
+
+    def __iter__(self) -> Iterator[Card]:
+        return iter(self.cards.values())
+
+
+def load_cards_from_csv(path: Path | str) -> CardDatabase:
+    """Load English card definitions from ``fftcg_data.csv``."""
+    cards: dict[str, Card] = {}
+    with open(path, newline="", encoding="utf-8") as fp:
+        for row in csv.DictReader(fp):
+            if row.get("language") not in (None, "", "eg"):
+                continue
+
+            code = (row.get("code") or "").strip()
+            card_type = (row.get("type") or "").strip()
+            if not code or code in cards or card_type not in CARD_TYPES:
+                continue
+
+            cards[code] = Card(
+                code=code,
+                name=(row.get("name") or code).strip(),
+                elements=parse_elements(row.get("element")),
+                cost=_as_int(row.get("cost")),
+                power=_as_int(row.get("power")),
+                card_type=card_type,
+                text=(row.get("text") or "").strip(),
+            )
+    return CardDatabase(cards.values())
+
+
+def load_cards_from_json(path: Path | str) -> CardDatabase:
+    """Load card definitions from the card API JSON (``data/cards.json``)."""
+    with open(path, encoding="utf-8") as fp:
+        data = json.load(fp)
+    records = data.get("cards", data) if isinstance(data, dict) else data
+
+    cards: list[Card] = []
+    for record in records:
+        code = str(record.get("code") or "").strip()
+        card_type = str(record.get("type_en") or record.get("type") or "").strip()
+        if not code or card_type not in CARD_TYPES:
+            continue
+        cards.append(
+            Card(
+                code=code,
+                name=str(record.get("name_en") or record.get("name") or code),
+                elements=parse_elements(record.get("element")),
+                cost=_as_int(record.get("cost")),
+                power=_as_int(record.get("power")),
+                card_type=card_type,
+                text=str(record.get("text_en") or record.get("text") or ""),
+            )
+        )
+    return CardDatabase(cards)
+
+
+@lru_cache(maxsize=4)
+def load_card_database(path: Path | str | None = None) -> CardDatabase:
+    """Load the card database, preferring the card API JSON.
+
+    Args:
+        path: Optional explicit JSON/CSV file. When omitted, ``data/cards.json``
+            is used if present, otherwise the committed ``fftcg_data.csv``.
+    """
+    if path is not None:
+        path = Path(path)
+        if path.suffix == ".json":
+            return load_cards_from_json(path)
+        return load_cards_from_csv(path)
+
+    from crystalvision.data.base import CARD_API_FILEPATH
+
+    candidates = [Path(CARD_API_FILEPATH), DEFAULT_CSV]
+    for candidate in candidates:
+        if candidate.exists():
+            return load_card_database(candidate)
+
+    raise FileNotFoundError(
+        "No card data found. Expected data/cards.json or fftcg_data.csv."
+    )
+
+
+def deck_cards(deck: Iterable[str], database: CardDatabase | None = None) -> list[Card]:
+    """Resolve a sequence of card codes to card definitions."""
+    database = database or load_card_database()
+    return [database.get(code) for code in deck]

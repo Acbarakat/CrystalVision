@@ -1,0 +1,295 @@
+"""Core rules tests for the basic FFTCG engine."""
+
+import pytest
+
+from crystalvision.simulation.decks import load_deck
+from crystalvision.simulation.engine.actions import (
+    Attack,
+    Block,
+    EndTurn,
+    Pass,
+    Payment,
+    PlayCard,
+)
+from crystalvision.simulation.engine.agents import RandomAgent
+from crystalvision.simulation.engine.cards import Card, deck_cards, load_card_database
+from crystalvision.simulation.engine.rules import Game, GameRules, IllegalAction
+from crystalvision.simulation.engine.state import Permanent, Phase
+
+
+def make_card(
+    code: str,
+    card_type: str = "Forward",
+    element: str = "Fire",
+    cost: int = 1,
+    power: int = 1000,
+    text: str = "",
+) -> Card:
+    return Card(
+        code=code,
+        name=code,
+        elements=(element,),
+        cost=cost,
+        power=power,
+        card_type=card_type,
+        text=text,
+    )
+
+
+def make_deck(prefix: str, size: int = 50) -> list[Card]:
+    return [make_card(f"{prefix}-{index:03}") for index in range(size)]
+
+
+def make_game(seed: int = 1) -> Game:
+    return Game([make_deck("A"), make_deck("B")], seed=seed)
+
+
+def test_card_database_loads_committed_csv():
+    from crystalvision.simulation.engine.cards import DEFAULT_CSV
+
+    database = load_card_database(DEFAULT_CSV)
+
+    assert len(database) > 1000
+    auron = database.get("1-001H")
+    assert auron.name == "Auron"
+    assert auron.card_type == "Forward"
+    assert auron.cost == 6
+    assert auron.elements == ("Fire",)
+    assert auron.power == 9000
+
+
+def test_deck_cards_resolve_from_example_deck():
+    deck = load_deck("2016_FFVII")
+    cards = deck_cards(deck["code"].tolist())
+
+    assert len(cards) == 50
+    assert all(card.code == code for card, code in zip(cards, deck["code"]))
+
+
+def test_setup_draws_opening_hands_and_first_player_draws_one():
+    game = make_game()
+
+    assert [len(player.hand) for player in game.state.players] == [6, 5]
+    assert [len(player.deck) for player in game.state.players] == [44, 45]
+    assert game.state.phase is Phase.MAIN_1
+
+
+def test_mulligan_before_start():
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
+
+    game.mulligan(0)
+    assert len(game.state.players[0].hand) == 5
+    assert len(game.state.players[0].deck) == 45
+    with pytest.raises(IllegalAction):
+        game.mulligan(0)
+
+    game.start()
+    assert game.state.phase is Phase.MAIN_1
+
+
+def test_second_player_draws_two():
+    game = make_game()
+
+    game.apply(EndTurn())
+
+    assert len(game.state.players[1].hand) == 7
+
+
+def test_play_forward_dulls_matching_backup():
+    game = make_game()
+    player = game.active_player()
+    forward = make_card("FWD", cost=1, element="Fire")
+    player.hand = [forward]
+    player.backups = [
+        Permanent(make_card("BK-FIRE", card_type="Backup", element="Fire")),
+        Permanent(make_card("BK-ICE", card_type="Backup", element="Ice")),
+    ]
+
+    payment = game.canonical_payment(0)
+    assert payment == Payment((0,), ())
+
+    game.apply(PlayCard(0, payment))
+
+    assert player.hand == []
+    assert [played.card.code for played in player.forwards] == ["FWD"]
+    assert player.backups[0].dull is True
+    assert player.backups[1].dull is False
+
+
+def test_backup_enters_dull():
+    game = make_game()
+    player = game.active_player()
+    player.hand = [make_card("BK", card_type="Backup", cost=0)]
+    player.backups = []
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert len(player.backups) == 1
+    assert player.backups[0].dull is True
+
+
+def test_discard_gives_two_cp():
+    game = make_game()
+    player = game.active_player()
+    card = make_card("FIRE2", cost=2, element="Fire")
+    spare = make_card("SPARE", element="Fire")
+    player.hand = [card, spare]
+    player.backups = []
+
+    payment = game.canonical_payment(0)
+    assert payment == Payment((), (1,))
+
+    game.apply(PlayCard(0, payment))
+
+    assert [played.card.code for played in player.forwards] == ["FIRE2"]
+    assert player.hand == []
+
+
+def test_element_requirement_rejects_wrong_backup():
+    game = make_game()
+    player = game.active_player()
+    fire_card = make_card("FIRE", cost=3, element="Fire")
+    player.hand = [fire_card, make_card("SPARE", element="Fire")]
+    player.backups = [Permanent(make_card("BK-ICE", card_type="Backup", element="Ice"))]
+
+    assert game.can_pay(fire_card, Payment((0,))) is False
+    assert game.can_pay(fire_card, Payment((0,), (1,))) is True
+
+
+def test_unblocked_attack_deals_damage():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    forward = Permanent(make_card("ATK", power=5000), entered_turn=0)
+    player.forwards = [forward]
+
+    game.apply(Attack(0))
+    game.apply(Pass())
+
+    assert opponent.damage == 1
+    assert forward.dull is True
+
+
+def test_weaker_blocker_breaks():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    attacker = Permanent(make_card("ATK", power=5000), entered_turn=0)
+    blocker = Permanent(make_card("BLK", power=1000))
+    player.forwards = [attacker]
+    opponent.forwards = [blocker]
+
+    game.apply(Attack(0))
+    game.apply(Block(0))
+
+    assert opponent.forwards == []
+    assert [card.code for card in opponent.break_zone] == ["BLK"]
+    assert player.forwards == [attacker]
+
+
+def test_first_strike_survives_equal_power_block():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    attacker = Permanent(
+        make_card("ATK", power=3000, text="First Strike"), entered_turn=0
+    )
+    blocker = Permanent(make_card("BLK", power=3000))
+    player.forwards = [attacker]
+    opponent.forwards = [blocker]
+
+    game.apply(Attack(0))
+    game.apply(Block(0))
+
+    assert opponent.forwards == []
+    assert player.forwards == [attacker]
+
+
+def test_brave_does_not_dull_but_still_attacks_once():
+    game = make_game()
+    player = game.active_player()
+    forward = Permanent(make_card("BRAVE", text="Brave"), entered_turn=0)
+    player.forwards = [forward]
+
+    game.apply(Attack(0))
+    game.apply(Pass())
+
+    assert forward.dull is False
+    assert Attack(0) not in game.legal_actions()
+
+
+def test_seven_damage_wins():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    player.forwards = [Permanent(make_card("ATK", power=5000), entered_turn=0)]
+    opponent.damage_zone = [make_card(f"D{index}") for index in range(6)]
+
+    game.apply(Attack(0))
+    game.apply(Pass())
+
+    assert opponent.damage == 7
+    assert game.state.winner == 0
+
+
+def test_end_phase_discards_and_clears_damage():
+    game = make_game()
+    player = game.active_player()
+    forward = Permanent(make_card("SURVIVOR", power=5000), damage=1000)
+    player.forwards = [forward]
+    player.hand = [make_card(f"H{index}") for index in range(7)]
+
+    game.apply(EndTurn())
+
+    assert len(player.hand) == 5
+    assert forward.damage == 0
+
+
+def test_backup_limit_breaks_extra():
+    game = make_game()
+    player = game.active_player()
+    player.backups = [
+        Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(5)
+    ]
+    player.hand = [make_card("BK-NEW", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert len(player.backups) == 5
+    assert len(player.break_zone) == 1
+
+
+def test_name_limit_breaks_duplicates():
+    game = make_game()
+    player = game.active_player()
+    duplicate = make_card("SAME", power=1000)
+    player.forwards = [Permanent(duplicate), Permanent(duplicate)]
+    player.hand = [make_card("TRIGGER", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert player.forwards == []
+    assert len(player.break_zone) >= 2
+
+
+def test_deck_out_loses_on_draw():
+    game = make_game()
+    opponent = game.opponent()
+    opponent.deck.clear()
+
+    game.apply(EndTurn())
+
+    assert game.state.winner == 0
+
+
+def test_random_game_terminates():
+    decks = [
+        deck_cards(load_deck("2016_FFVII")["code"].tolist()),
+        deck_cards(load_deck("2016_FFX")["code"].tolist()),
+    ]
+    game = Game(decks, seed=7, rules=GameRules(max_turns=100))
+
+    winner = game.play_out(RandomAgent(seed=7))
+
+    assert game.over
+    assert winner in (0, 1) or game.state.draw

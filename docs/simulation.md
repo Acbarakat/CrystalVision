@@ -2,19 +2,28 @@
 
 ## Short version
 
-There is **no playable FFTCG simulation** in the repository yet. What exists is
-a renamed and mostly commented-out copy of rlcard's UNO example, plus two
-example deck lists. The rules engine is a stub: a round ends after a single
-action, there are no legal actions, no phases, no card effects and no winner.
-This document maps the scaffolding and proposes a design instead of silently
-inventing rules.
+A **basic playable 1v1 engine** now lives in `crystalvision/simulation/engine/`.
+It implements the core loop from Comprehensive Rules v3.3: setup and mulligan,
+turn phases, CP payment, playing characters, combat with blockers, damage,
+field limits and the loss conditions. Card-specific abilities, EX Burst,
+Limit Break, party attacks and the Summon stack are still out of scope.
+
+The older `simulation/game/` and `simulation/envs/` code is still the renamed,
+mostly commented-out rlcard UNO example. Treat it as legacy scaffolding; the
+new engine is independent of it.
 
 ## What exists
 
 | Path | What it is | State |
 | --- | --- | --- |
+| `crystalvision/simulation/engine/cards.py` | Card definitions loaded from `data/cards.json` or the committed `fftcg_data.csv` | Working and tested |
+| `crystalvision/simulation/engine/state.py` | Game state: players, zones, permanents, phases/steps | Working |
+| `crystalvision/simulation/engine/actions.py` | Action and payment dataclasses | Working |
+| `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; abilities/stack pending |
+| `crystalvision/simulation/engine/agents.py` | Random agent for self-play | Working |
+| `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
 | `crystalvision/simulate.py` | CLI that loads deck CSVs and is meant to run a PettingZoo-style match | Broken: imports `crystalvision.simulation.env.fftcg_1v1`, which does not exist |
-| `crystalvision/simulation/decks.py` | Deck CSV loader (extracted from `simulate.py` in this pass) | Working and tested |
+| `crystalvision/simulation/decks.py` | Deck CSV loader | Working and tested |
 | `crystalvision/simulation/decks/*.csv` | Two 50-card example decks (`2016_FFVII`, `2016_FFX`) | Data only |
 | `crystalvision/simulation/envs/fftcg.py` | `FFTCGRLCardEnv`, an rlcard `Env` wrapper with a zero observation tensor | Skeleton: observation encoding is commented out |
 | `crystalvision/simulation/game/game.py` | `FFTCGGame`: players, decks, payoffs, step/step_back | Partial: step-back references `self.dealer`, which is never set |
@@ -27,24 +36,32 @@ inventing rules.
 | `crystalvision/simulation/game/utils.py` | UNO action space/colour/trait encoding, loaded from the installed `rlcard` UNO package | Wrong game; couples the simulation to rlcard internals |
 | `crystalvision/simulation/game/jsondata/action_space.json` | Local copy of the UNO action space | Unused by the code |
 
-### What it models today
+### What the engine models today
 
-- Two players, each with a DataFrame deck and zones (hand, break, damage,
-  removed-from-game, stack).
-- Opening hand of five cards; optional "showdown" mode that deals six damage
-  to each player.
-- A round that ends after one action, with no legal actions and no winner.
+- Two players, 50-card decks, opening hand of five, optional full-hand
+  mulligan before the first turn.
+- Turn phases: Active, Draw (2 cards; 1 on the first turn), Main 1, Attack,
+  Main 2, End phase (discard to five, clear field damage).
+- CP payment: dull Backups (1 CP of their element) or discard cards
+  (2 CP of a declared element), exact cost, elemental requirements.
+- Playing Forward/Backup/Monster/Summon cards, Backups entering dull,
+  field limits (five Backups, one per name, one Light/Dark).
+- Combat: attack declaration, blockers, simultaneous damage, First Strike,
+  Brave, Haste, break at damage >= power.
+- Loss conditions: 7 damage, drawing from an empty deck, taking damage with
+  an empty deck.
 
-It does **not** model summoning, casting, CP, dulling/activating, attacking,
-blocking, damage resolution, the stack, priority, card abilities, or any
-FFTCG-specific win condition.
+Not yet modelled: card-specific abilities, the priority/stack loop, Summon
+effects, party attacks, EX Burst, Limit Break, Warp/Priming, and card-effect
+driven power/damage changes. Summons are playable but resolve as no-ops.
 
 ### Test coverage
 
-Before this pass: none. This pass adds `tests/test_simulation_decks.py`, which
-checks that every deck CSV expands to 50 cards, rejects malformed decks, and
-smoke-tests the opening deal. There are no rules tests because there are no
-rules to test.
+`tests/test_simulation_decks.py` checks deck CSV loading. `tests/test_simulation_engine.py`
+covers card database loading, setup/mulligan, the draw rule, CP payment and
+element requirements, discard-for-CP, Backups entering dull, unblocked damage,
+blocker break, First Strike, Brave, the seven-damage win, end-phase cleanup,
+field limits, deck-out and a seeded random self-play game.
 
 ### Coupling
 

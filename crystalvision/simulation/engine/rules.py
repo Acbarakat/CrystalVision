@@ -1,0 +1,542 @@
+"""Basic 1v1 FFTCG rules engine.
+
+Implements the core game loop from Comprehensive Rules v3.3: setup and
+mulligan hook, turn phases, CP payment, playing characters, combat with
+blockers, damage, field limits and the loss conditions.
+
+Out of scope for this first version: card-specific abilities, EX Burst,
+Limit Break, party attacks, Warp/Priming, and the priority/stack loop for
+Summon effects. Brave, Haste and First Strike are honored because they change
+the core loop. Summons can be played but have no effect yet.
+"""
+
+from __future__ import annotations
+
+import itertools
+import random
+from dataclasses import dataclass
+from typing import Iterable, Sequence
+
+from .actions import Action, Attack, Block, EndTurn, Pass, Payment, PlayCard
+from .cards import Card
+from .state import GameState, Permanent, Phase, PlayerState, Step
+
+LIGHT_DARK = {"Light", "Dark"}
+
+
+class IllegalAction(ValueError):
+    """Raised when an action is not legal in the current state."""
+
+
+@dataclass(frozen=True)
+class GameRules:
+    """Rule knobs; defaults follow Comprehensive Rules v3.3."""
+
+    starting_hand: int = 5
+    damage_to_lose: int = 7
+    cp_per_discard: int = 2
+    first_player_draws_one: bool = True
+    require_matching_element: bool = True
+    max_backups: int = 5
+    hand_limit: int = 5
+    max_turns: int = 100
+    enforce_field_limits: bool = True
+
+
+class Game:
+    """A two-player basic FFTCG game."""
+
+    def __init__(
+        self,
+        decks: Sequence[Sequence[Card]],
+        names: Sequence[str] = ("Player 1", "Player 2"),
+        seed: int | None = None,
+        rules: GameRules | None = None,
+        first_player: int = 0,
+        auto_start: bool = True,
+    ) -> None:
+        if len(decks) != 2:
+            raise ValueError("Exactly two decks are required")
+
+        self.rules = rules or GameRules()
+        self.rng = random.Random(seed)
+        self.state = GameState(
+            players=[
+                PlayerState(name=names[index], deck=list(deck))
+                for index, deck in enumerate(decks)
+            ],
+            turn_player=first_player,
+        )
+        for player in self.state.players:
+            self.rng.shuffle(player.deck)
+            player.draw(self.rules.starting_hand)
+
+        self._mulligans = [False, False]
+        self._started = False
+        if auto_start:
+            self.start()
+
+    # ------------------------------------------------------------------
+    # Setup
+    # ------------------------------------------------------------------
+    def start(self) -> None:
+        if self._started:
+            raise IllegalAction("The game has already started")
+        self._started = True
+        self._start_turn(first=True)
+
+    def mulligan(self, player_index: int) -> None:
+        """Put the whole opening hand on the bottom and draw a new one (once)."""
+        if self._started:
+            raise IllegalAction("Mulligan must happen before the first turn")
+        if self._mulligans[player_index]:
+            raise IllegalAction("Already mulliganed")
+        player = self.state.players[player_index]
+        player.deck.extend(player.hand)
+        player.hand.clear()
+        player.draw(self.rules.starting_hand)
+        self._mulligans[player_index] = True
+
+    # ------------------------------------------------------------------
+    # Queries
+    # ------------------------------------------------------------------
+    @property
+    def over(self) -> bool:
+        return self.state.winner is not None or self.state.draw
+
+    def active_player(self) -> PlayerState:
+        return self.state.players[self.state.turn_player]
+
+    def opponent(self) -> PlayerState:
+        return self.state.players[1 - self.state.turn_player]
+
+    def _all_permanents(self, player: PlayerState) -> Iterable[Permanent]:
+        yield from player.forwards
+        yield from player.backups
+        yield from player.monsters
+
+    def _can_attack(self, permanent: Permanent) -> bool:
+        if permanent.dull or permanent.attacked_turn == self.state.turn:
+            return False
+        if permanent.entered_turn == self.state.turn:
+            return permanent.card.has_keyword("Haste")
+        return True
+
+    # ------------------------------------------------------------------
+    # Cost payment
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _declare_element(card: Card, needed: list[str]) -> str:
+        if not card.elements:
+            return "Colorless"
+        for element in card.elements:
+            if element in needed:
+                return element
+        return card.elements[0]
+
+    def _cp_from_payment(
+        self, player: PlayerState, payment: Payment, card: Card
+    ) -> list[str]:
+        needed = list(card.elements)
+        cp: list[str] = []
+        for index in payment.backups:
+            element = self._declare_element(player.backups[index].card, needed)
+            if element in needed:
+                needed.remove(element)
+            cp.append(element)
+        for index in payment.discards:
+            element = self._declare_element(player.hand[index], needed)
+            if element in needed:
+                needed.remove(element)
+            cp.extend([element] * self.rules.cp_per_discard)
+        return cp
+
+    def _validate_payment(
+        self, player: PlayerState, payment: Payment, hand_index: int | None = None
+    ) -> None:
+        if len(set(payment.backups)) != len(payment.backups):
+            raise IllegalAction("Duplicate backup in payment")
+        if len(set(payment.discards)) != len(payment.discards):
+            raise IllegalAction("Duplicate discard in payment")
+        if hand_index is not None and hand_index in payment.discards:
+            raise IllegalAction("Cannot discard the card being played")
+
+        for index in payment.backups:
+            if not 0 <= index < len(player.backups):
+                raise IllegalAction(f"No backup at index {index}")
+            if player.backups[index].dull:
+                raise IllegalAction(f"Backup {index} is already dull")
+        for index in payment.discards:
+            if not 0 <= index < len(player.hand):
+                raise IllegalAction(f"No card in hand at index {index}")
+            if set(player.hand[index].elements) & LIGHT_DARK:
+                raise IllegalAction("Light/Dark cards cannot be discarded for CP")
+
+    def can_pay(
+        self, card: Card, payment: Payment, hand_index: int | None = None
+    ) -> bool:
+        player = self.active_player()
+        try:
+            self._validate_payment(player, payment, hand_index)
+        except IllegalAction:
+            return False
+
+        cp = self._cp_from_payment(player, payment, card)
+        if len(cp) != card.cost:
+            return False
+
+        if (
+            card.cost
+            and self.rules.require_matching_element
+            and card.elements
+            and not set(card.elements) & LIGHT_DARK
+        ):
+            if not all(element in cp for element in card.elements):
+                return False
+        return True
+
+    def _pay(self, player: PlayerState, payment: Payment) -> None:
+        for index in payment.backups:
+            player.backups[index].dull = True
+
+    def canonical_payment(self, hand_index: int) -> Payment | None:
+        """Find a legal payment, preferring no discards and matching Backups."""
+        player = self.active_player()
+        card = player.hand[hand_index]
+        if card.cost == 0:
+            return Payment()
+
+        active_backups = [
+            index for index, backup in enumerate(player.backups) if not backup.dull
+        ]
+        active_backups.sort(
+            key=lambda index: player.backups[index].card.element not in card.elements
+        )
+        discard_candidates = [
+            index
+            for index in range(len(player.hand))
+            if index != hand_index and not set(player.hand[index].elements) & LIGHT_DARK
+        ]
+
+        max_discards = min(
+            len(discard_candidates), card.cost // self.rules.cp_per_discard
+        )
+        for discard_count in range(max_discards + 1):
+            backup_count = card.cost - discard_count * self.rules.cp_per_discard
+            if backup_count < 0 or backup_count > len(active_backups):
+                continue
+            for backups in itertools.combinations(active_backups, backup_count):
+                for discards in itertools.combinations(
+                    discard_candidates, discard_count
+                ):
+                    payment = Payment(tuple(backups), tuple(discards))
+                    if self.can_pay(card, payment, hand_index):
+                        return payment
+        return None
+
+    # ------------------------------------------------------------------
+    # Legal actions
+    # ------------------------------------------------------------------
+    def legal_actions(self) -> list[Action]:
+        if self.over:
+            return []
+
+        player = self.active_player()
+        state = self.state
+
+        if state.phase in (Phase.MAIN_1, Phase.MAIN_2):
+            actions: list[Action] = []
+            for index in range(len(player.hand)):
+                payment = self.canonical_payment(index)
+                if payment is not None:
+                    actions.append(PlayCard(index, payment))
+            if state.phase is Phase.MAIN_1:
+                actions.extend(self._attack_actions())
+            actions.append(EndTurn())
+            return actions
+
+        if state.phase is Phase.ATTACK and state.step is None:
+            return [*self._attack_actions(), Pass()]
+
+        if state.step is Step.BLOCKER_DECLARATION:
+            actions = [
+                Block(index)
+                for index, forward in enumerate(self.opponent().forwards)
+                if not forward.dull
+            ]
+            actions.append(Pass())
+            return actions
+
+        return []
+
+    def _attack_actions(self) -> list[Attack]:
+        return [
+            Attack(index)
+            for index, forward in enumerate(self.active_player().forwards)
+            if forward.is_forward and self._can_attack(forward)
+        ]
+
+    # ------------------------------------------------------------------
+    # Applying actions
+    # ------------------------------------------------------------------
+    def apply(self, action: Action) -> None:
+        if self.over:
+            raise IllegalAction("The game is over")
+
+        if action not in self.legal_actions():
+            raise IllegalAction(f"Illegal action: {action!r}")
+
+        match action:
+            case PlayCard():
+                self._play_card(action)
+            case Attack():
+                self._declare_attack(action)
+            case Block():
+                self._declare_block(action)
+            case Pass():
+                self._pass()
+            case EndTurn():
+                self._end_turn()
+            case _:
+                raise IllegalAction(f"Unknown action: {action!r}")
+
+    def _play_card(self, action: PlayCard) -> None:
+        player = self.active_player()
+        card = player.hand[action.hand_index]
+        if not self.can_pay(card, action.payment, action.hand_index):
+            raise IllegalAction(f"Cannot pay for {card.code}")
+
+        self._pay(player, action.payment)
+        for index in sorted(
+            {action.hand_index, *action.payment.discards}, reverse=True
+        ):
+            player.hand.pop(index)
+
+        permanent = Permanent(
+            card,
+            dull=card.card_type == "Backup",
+            entered_turn=self.state.turn,
+        )
+        if card.card_type == "Forward":
+            player.forwards.append(permanent)
+        elif card.card_type == "Backup":
+            player.backups.append(permanent)
+        elif card.card_type == "Monster":
+            player.monsters.append(permanent)
+        elif card.card_type == "Summon":
+            # Summon effects are not implemented yet; it resolves to the
+            # break zone as a no-op.
+            player.break_zone.append(card)
+        self.state.record(f"{player.name} plays {card.code} {card.name}")
+        self._enforce_field_limits(player)
+
+    def _declare_attack(self, action: Attack) -> None:
+        player = self.active_player()
+        forward = player.forwards[action.forward_index]
+
+        forward.attacked_turn = self.state.turn
+        if not forward.card.has_keyword("Brave"):
+            forward.dull = True
+        self.state.attacker = forward
+        self.state.step = Step.BLOCKER_DECLARATION
+        self.state.phase = Phase.ATTACK
+        self.state.record(f"{player.name} attacks with {forward.card.code}")
+
+    def _declare_block(self, action: Block) -> None:
+        defender = self.opponent()
+        blocker = defender.forwards[action.forward_index]
+        if blocker.dull:
+            raise IllegalAction("Blocker is dull")
+
+        self.state.blocker = blocker
+        self._resolve_combat()
+
+    def _pass(self) -> None:
+        state = self.state
+        if state.step is Step.BLOCKER_DECLARATION:
+            self._resolve_unblocked()
+        elif state.phase is Phase.ATTACK and state.step is None:
+            state.phase = Phase.MAIN_2
+            self.state.record("Attack phase ends")
+        else:
+            raise IllegalAction("Nothing to pass")
+
+    def _end_turn(self) -> None:
+        state = self.state
+        player = self.active_player()
+
+        # End phase: discard down to the hand limit, then remove damage from
+        # all field cards (9.5.1). The controller chooses discards; this basic
+        # engine discards the last cards in hand.
+        while len(player.hand) > self.rules.hand_limit:
+            player.hand.pop()
+        for game_player in state.players:
+            for permanent in self._all_permanents(game_player):
+                permanent.damage = 0
+
+        state.phase = Phase.END
+        if state.turn >= self.rules.max_turns:
+            state.draw = True
+            state.record("Turn limit reached")
+            return
+        state.turn_player = 1 - state.turn_player
+        state.turn += 1
+        self._start_turn()
+
+    def _start_turn(self, first: bool = False) -> None:
+        state = self.state
+        player = self.active_player()
+
+        state.phase = Phase.ACTIVE
+        for permanent in self._all_permanents(player):
+            permanent.dull = False
+
+        state.phase = Phase.DRAW
+        draw_amount = 2
+        if first and self.rules.first_player_draws_one:
+            draw_amount = 1
+        for _ in range(draw_amount):
+            if not player.deck:
+                self._lose(state.turn_player)
+                return
+            player.draw()
+
+        state.phase = Phase.MAIN_1
+        state.step = None
+        state.attacker = None
+        state.blocker = None
+        state.record(f"Turn for {player.name}")
+
+    # ------------------------------------------------------------------
+    # Field limits
+    # ------------------------------------------------------------------
+    def _break(self, player: PlayerState, permanent: Permanent) -> None:
+        for permanents in (player.forwards, player.backups, player.monsters):
+            for index, candidate in enumerate(permanents):
+                if candidate is permanent:
+                    permanents.pop(index)
+                    break
+        player.break_zone.append(permanent.card)
+        self.state.record(f"{permanent.card.code} breaks")
+
+    def _enforce_field_limits(self, player: PlayerState) -> None:
+        if not self.rules.enforce_field_limits:
+            return
+
+        while len(player.backups) > self.rules.max_backups:
+            self._break(player, player.backups[-1])
+
+        all_permanents = [
+            *player.forwards,
+            *player.backups,
+            *player.monsters,
+        ]
+        by_name: dict[str, list[Permanent]] = {}
+        for permanent in all_permanents:
+            by_name.setdefault(permanent.card.name, []).append(permanent)
+        for group in by_name.values():
+            if len(group) > 1:
+                for permanent in group:
+                    self._break(player, permanent)
+
+        light_dark = [
+            permanent
+            for permanent in self._all_permanents(player)
+            if set(permanent.card.elements) & LIGHT_DARK
+        ]
+        if len(light_dark) > 1:
+            for permanent in light_dark:
+                self._break(player, permanent)
+
+    # ------------------------------------------------------------------
+    # Combat and damage
+    # ------------------------------------------------------------------
+    def _resolve_combat(self) -> None:
+        attacking_player = self.active_player()
+        defending_player = self.opponent()
+        attacker = self.state.attacker
+        blocker = self.state.blocker
+        assert attacker is not None and blocker is not None
+
+        atk_first = attacker.card.has_keyword("First Strike")
+        blk_first = blocker.card.has_keyword("First Strike")
+
+        if atk_first and blk_first:
+            attacker.damage += blocker.power
+            blocker.damage += attacker.power
+        elif atk_first:
+            blocker.damage += attacker.power
+            if not blocker.broken:
+                attacker.damage += blocker.power
+        elif blk_first:
+            attacker.damage += blocker.power
+            if not attacker.broken:
+                blocker.damage += attacker.power
+        else:
+            attacker.damage += blocker.power
+            blocker.damage += attacker.power
+
+        if blocker.broken:
+            self._break(defending_player, blocker)
+        if attacker.broken:
+            self._break(attacking_player, attacker)
+
+        self.state.attacker = None
+        self.state.blocker = None
+        self.state.step = None
+
+    def _resolve_unblocked(self) -> None:
+        defender = self.opponent()
+        self.state.record(f"Unblocked attack on {defender.name}")
+        self._damage_player(1 - self.state.turn_player, 1)
+        self.state.attacker = None
+        self.state.blocker = None
+        self.state.step = None
+
+    def _damage_player(self, player_index: int, amount: int = 1) -> None:
+        player = self.state.players[player_index]
+        for _ in range(amount):
+            if player.take_damage() is None:
+                self._win(1 - player_index)
+                return
+        self.state.record(f"{player.name} takes {amount} damage ({player.damage})")
+        if player.damage >= self.rules.damage_to_lose:
+            self._win(1 - player_index)
+
+    def _win(self, player_index: int) -> None:
+        self.state.winner = player_index
+        self.state.phase = Phase.END
+        self.state.record(f"{self.state.players[player_index].name} wins")
+
+    def _lose(self, player_index: int) -> None:
+        self._win(1 - player_index)
+
+    def play_out(self, agent, max_steps: int = 5000) -> int | None:
+        """Play until the game ends; return the winning player index."""
+        steps = 0
+        while not self.over and steps < max_steps:
+            actions = self.legal_actions()
+            if not actions:
+                break
+            self.apply(agent.choose(self, actions))
+            steps += 1
+        return self.state.winner
+
+    # ------------------------------------------------------------------
+    # Debugging
+    # ------------------------------------------------------------------
+    def render(self) -> str:
+        lines = []
+        for index, player in enumerate(self.state.players):
+            marker = "*" if index == self.state.turn_player else " "
+            lines.append(
+                f"{marker} {player.name}: hand={len(player.hand)} "
+                f"deck={len(player.deck)} damage={player.damage} "
+                f"forwards={len(player.forwards)} backups={len(player.backups)} "
+                f"break={len(player.break_zone)}"
+            )
+        lines.append(
+            f"  turn={self.state.turn} phase={self.state.phase.value}"
+            + (f" step={self.state.step.value}" if self.state.step else "")
+        )
+        return "\n".join(lines)
