@@ -1,0 +1,18 @@
+FROM nvcr.io/nvidia/cuda:13.3.0-cudnn-devel-ubuntu24.04
+
+RUN apt-get update && apt-get upgrade -yqq
+
+RUN apt install libffi-dev libnacl-dev python3.12-dev python3-setuptools pipx -yqq
+
+RUN rm -rf /var/lib/apt/lists/*
+
+RUN pipx install poetry==2.3.3 && \
+    pipx ensurepath
+
+ENV PATH="/root/.local/bin:$PATH"
+
+RUN poetry config cache-dir /poetry-cache
+
+WORKDIR /app/data
+
+COPY ./data/accimage-0.2.0-cp312-cp312-linux_x86_64.whl ./

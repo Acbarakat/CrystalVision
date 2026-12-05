@@ -3,6 +3,7 @@ name: crystalvision
 services:
   ollama:
     image: ollama/ollama:latest
+    pull_policy: always
     ports:
       - 11434:11434
     volumes:
@@ -15,6 +16,87 @@ services:
           - driver: nvidia
             count: 1
             capabilities: [gpu]
+    profiles:
+      - discordbot
+      - ollama
+  cache:
+    # image: valkey/valkey:latest
+    image: redis:latest
+    pull_policy: always
+    ports:
+      - 6379:6379
+    restart: unless-stopped
+    profiles:
+      - discordbot
+  vectordb:
+    image: qdrant/qdrant:gpu-nvidia-latest
+    pull_policy: always
+    ports:
+      - 6333:6333 # tcp
+      - 6334:6334 # grpc
+    volumes:
+      - vectordb:/qdrant/storage
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+    profiles:
+      - finetune
+      - discordbot
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.58.0
+    init: true
+    ipc: host
+    ports:
+      - 3000:3000
+    command: /bin/sh -c "npx -y playwright@1.58.0 run-server --port 3000 --host 0.0.0.0"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/json/version"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    profiles:
+      - finetune
+      - discordbot
+  watchdog:
+    build:
+      dockerfile: docker/Dockerfile.watchdog
+    environment:
+      PYTHONUNBUFFERED: 1
+      FASTEMBED_TEXT_MODEL: ${FASTEMBED_TEXT_MODEL}
+      PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+      QDRANT_HOST: http://vectordb
+      PLAYWRIGHT_HOST: ws://playwright:3000
+    volumes:
+      - ffdata:/app/data/
+      - vectordb:/tmp/fastembed_cache/
+      - ./data/jtemplate/:/app/data/jtemplate/
+      - type: bind
+        source: ./data/corpus_uris.json
+        target: /app/data/corpus_uris.json
+      - type: bind
+        source: ./data/cards.json
+        target: /app/data/cards.json
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+    depends_on:
+      playwright:
+        condition: service_healthy
+      vectordb:
+        condition: service_started
+    profiles:
+      - finetune
+      - discordbot
   discord-bot:
     build:
       dockerfile: docker/Dockerfile.discordbot
@@ -23,10 +105,15 @@ services:
       DISCORD_TOKEN: ${DISCORD_TOKEN}
       OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL}
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL}
+      OLLAMA_CODE_MODEL: ${OLLAMA_CODE_MODEL}
+      OLLAMA_VISION_MODEL: ${OLLAMA_VISION_MODEL}
+      FASTEMBED_TEXT_MODEL: ${FASTEMBED_TEXT_MODEL}
       PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
       OLLAMA_HOST: http://ollama:11434
+      QDRANT_HOST: http://vectordb
     volumes:
       - ffdata:/app/data/
+      - vectordb:/tmp/fastembed_cache/
       - ./data/jtemplate/:/app/data/jtemplate/
       - type: bind
         source: ./data/prompts.json
@@ -35,16 +122,51 @@ services:
         source: ./data/emoji.json
         target: /app/data/emoji.json
       - type: bind
-        source: ./data/corpus_uris.json
-        target: /app/data/corpus_uris.json
-      - type: bind
         source: ./data/cards.json
         target: /app/data/cards.json
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
     depends_on:
       - ollama
+      - vectordb
+      - cache
+      - watchdog
+    profiles:
+      - discordbot
+  unsloth:
+    image: unsloth/unsloth:latest
+    pull_policy: always
+    ports:
+      - 8888:8888
+      - 8000:8000
+      - 2222:22
+    volumes:
+      - unsloth_cache:/workspace/.cache/
+      - unsloth_cache:/workspace/work/crystalvision/unsloth_compiled_cache/
+      - ./crystalvision/:/workspace/work/crystalvision/
+      - ./fftcg_data/:/workspace/work/fftcg_data/
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+    profiles:
+      - finetune
 
 volumes:
   ollama:
     external: true
   ffdata:
+    external: true
+  vectordb:
+    external: true
+  unsloth_cache:
     external: true

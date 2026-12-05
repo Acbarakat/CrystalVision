@@ -137,6 +137,19 @@ runs/
 cards.json
 yolo*.pt
 cuda*.deb
-
-/poetry.lock
-/pyproject.toml
+jp_cards.csv
+/crystalvision/unsloth_compiled_cache
+/fftcg.parquet
+/fftcg_data
+/crystalvision/.Trash-1001
+/crystalvision/outputs
+/crystalvision/lora_model
+/crystalvision/training_checkpoints
+/crystalvision/vision_*_lora/
+/crystalvision/text_*_lora/
+/crystalvision/*_*_lora_training_checkpoints/
+crystalvision/list_card.txt
+crystalvision/compute_metrics.csv
+crystalvision/compute_metrics*.csv
+/crystalvision/finetune/Game Phases - Materia Hunter_files
+crystalvision/finetune/Game Phases - Materia Hunter.html

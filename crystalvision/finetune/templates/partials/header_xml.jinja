@@ -1,0 +1,11 @@
+<name>{{ name }}</name>  
+<type>{{ type }}</type>  
+<elements>
+{% for item in element_map[element].split('&') %}
+    <element>{{ item.strip() }}</element>
+{% endfor %}
+</elements> 
+<cost>{{ cost }}</cost>  
+<code>{{ code }}</code>  
+<rarity>{{ rarity_map[rarity] }}</rarity>  
+

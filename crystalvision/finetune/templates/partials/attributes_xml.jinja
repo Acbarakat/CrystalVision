@@ -1,0 +1,26 @@
+{% if job %}
+<jobs>
+{% for item in job.split('/') %}
+    <job>{{ item.strip() }}</job>
+{% endfor %}
+</jobs>
+{% endif %}
+{% if category_1 %}
+<categories>
+{% for item in category_1.split('&middot;') %}
+    <category>{{ item.strip() }}</category>
+{% endfor %}
+</categories>
+{% endif %}
+{% if type == "Forward" or power or power_v2 %}
+<power>{{ power or power_v2 }}</power>  
+{% endif %}
+{% if limit_break %}
+<icon>Limit Break (LB)</break>  
+{% endif %}
+{% if ex_burst %}
+<icon>EX Burst (EX)</break>  
+{% endif %}
+{% if multicard %}
+<icon>Multicard</card>  
+{% endif %}

@@ -1,0 +1,11 @@
+## Card Text
+
+{% if text %}
+{{ text
+    | fftcg_md(card_name=name)
+}}
+{% else %}
+*This card has no text.*
+{% endif %}
+
+

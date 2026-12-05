@@ -87,3 +87,17 @@ venv/
 
 # VS Code
 .vscode/
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+debug/
+testing/
+tests/
+__pycache__/
+.ipynb_checkpoints/
+.Trash-*/
+*_lora/
+*_training_checkpoints/
+*.ipynb
+notebooks/

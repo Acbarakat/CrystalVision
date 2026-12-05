@@ -1,0 +1,21 @@
+FROM crystalvision-prep:latest
+
+WORKDIR /app
+
+COPY pyproject.toml poetry.lock ./
+RUN --mount=type=cache,target=/poetry-cache/artifacts poetry install --compile --with watchdog --no-root
+
+WORKDIR /app/crystalvision
+COPY ./crystalvision/corpus_watchdog.py ./
+
+WORKDIR /app/crystalvision/lang
+COPY ./crystalvision/lang/ ./
+
+WORKDIR /app/crystalvision/data
+COPY ./crystalvision/data/ ./
+
+WORKDIR /app
+ENV USER_AGENT="CrystalVision" \
+    PYTHONPATH=/app
+
+ENTRYPOINT [ "poetry", "run", "python", "-m", "crystalvision.corpus_watchdog" ]

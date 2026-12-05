@@ -13,12 +13,15 @@ Todo:
     * Add Illustrator data (http://www.square-enix-shop.com/jp/ff-tcg/card/illust_index.html)
 
 """
+
+import re
 import asyncio
 import json
 import os
 import typing
 import logging
 from io import BytesIO
+import urllib
 
 from tqdm.asyncio import tqdm
 import aiohttp
@@ -27,15 +30,21 @@ import aiofiles.os as aioos
 import requests
 import pandas as pd
 from PIL import ImageFile, Image
+import swifter  # noqa
+import dask.dataframe as dd
+from dask.diagnostics import progress
 
 try:
-    from .base import MISSING_CARDS_FILEPATH, CARD_API_FILEPATH, DATA_DIR
+    from .data.base import MISSING_CARDS_FILEPATH, CARD_API_FILEPATH, DATA_DIR
+    from .data.dataset import imagine_database
 except ImportError:
     from crystalvision.data.base import (
         MISSING_CARDS_FILEPATH,
         CARD_API_FILEPATH,
         DATA_DIR,
     )
+    from crystalvision.data.dataset import imagine_database
+
 
 log = logging.getLogger("gather")
 
@@ -109,7 +118,7 @@ async def download_image(
     fname: typing.Any = None,
     crop: typing.Any = None,
     resize: typing.Any = None,
-) -> str:
+) -> str | None:
     """
     Download image and return on-disk destination.
 
@@ -142,11 +151,19 @@ async def download_image(
                 log.error("Failed to download %s", img_url)
                 return
 
+    if len(content) < 1024:
+        log.warning("%s Failed! (Invalid data size of %s)", img_url, len(content))
+        return dst
+
     p = ImageFile.Parser()
     p.feed(content)
 
     # Convert to jpg
-    img = p.close().convert("RGB")
+    try:
+        img = p.close().convert("RGB")
+    except OSError as err:
+        log.warning("%s Failed! (%s)", img_url, err)
+        return dst
 
     if crop:
         img = img.crop(crop)
@@ -163,6 +180,32 @@ async def download_image(
     return dst
 
 
+def read_jp_card_table(data: str) -> pd.DataFrame:
+    df = BytesIO(data.encode())
+
+    df = pd.read_table(
+        df,
+        header=None,
+        true_values=["◯", "○"],
+        on_bad_lines="warn",
+        # on_bad_lines=lambda x: print(x)
+    )
+    df.rename(
+        {
+            0: "code",
+            1: "element",
+            2: "name_ja",
+            3: "opus",
+            7: "image",
+            9: "is_promo",
+            11: "image_meta",
+        },
+        axis=1,
+        inplace=True,
+    )
+    return df
+
+
 async def main(pargs) -> None:
     """Download FFTCG API data and download any missing card images."""
     data = download_and_save()
@@ -175,6 +218,7 @@ async def main(pargs) -> None:
         *[download_image(img_url) for img_url in img_urls],
         desc="full card images",
         unit="cards",
+        colour="MAGENTA",
     )
 
     thumb_urls = []
@@ -185,16 +229,92 @@ async def main(pargs) -> None:
         *[download_image(thumb_url, "thumb") for thumb_url in thumb_urls],
         desc="thumb card images",
         unit="cards",
+        colour="MAGENTA",
     )
 
-    df = pd.read_table(
-        "http://www.square-enix-shop.com/jp/ff-tcg/card/data/list_card.txt", header=None
+    with urllib.request.urlopen(
+        "http://www.square-enix-shop.com/jp/ff-tcg/card/data/list_card.txt"
+    ) as f:
+        df = f.read().decode()
+
+    if pargs.debug:
+        fpath = os.path.dirname(__file__)
+        with open(f"{fpath}/../data/list_card.txt", "w+") as f:
+            f.write(df)
+
+    df = re.sub(r"\t{14}", "", df)
+
+    df = read_jp_card_table(df)
+
+    if pargs.debug:
+        print(df.iloc[-1])
+
+    df["illustrator"] = (
+        df[4]
+        .astype(str)
+        .str.extract(
+            r"(?i)(?:character illustration|image illustration)\s*:\s*([^\n\|/]+)",
+            flags=re.IGNORECASE,
+        )
+        .iloc[:, 0]
+        .str.strip()
     )
-    df.rename({0: "code", 1: "element", 2: "name_ja", 7: "image"}, axis=1, inplace=True)
+    illustrators = (
+        df[df["illustrator"].isna()]["image_meta"]
+        .str.extract(
+            r"(?i)(?:character illustration|image illustration)\s*:\s*([^\n\|/]+)",
+            flags=re.IGNORECASE,
+        )
+        .iloc[:, 0]
+        .str.strip()
+    )
+    df.fillna({"illustrator": illustrators}, inplace=True)
+
+    illustrators = (
+        df[df["illustrator"].isna()][6]
+        .str.extract(r"\w+\|(\w+)|(Rubi\w+)|(Toshi\w+)|(Kumi\w+)", flags=re.IGNORECASE)
+        .bfill(axis=1)
+        .iloc[:, 0]
+        .str.strip()
+        .replace(r"(?<!^)(?=[A-Z])", " ", regex=True)
+    )
+    df.fillna({"illustrator": illustrators}, inplace=True)
+
+    del illustrators
+
+    df["illustrator"] = df["illustrator"].replace(
+        {
+            r"^\s*$": pd.NA,
+            r".*YOSHITAKA AMANO": "Yoshitaka Amano",
+            "LISA FUJISE": "Lisa Fujise",
+            "ShuichiWada": "Shuichi Wada",
+            "tsudajiro": "Jiro Tsuda",
+            "hayama kouhei": "Kouhei Hayama",
+            "KINSHAcreations": pd.NA,
+            "KINSHA creations": pd.NA,
+            "VisualWorks": pd.NA,
+            "Visual Works": pd.NA,
+            "akanesaito": "Akane Saito",
+            "yuyaishihata": "Yuya Ishihata",
+            "lisafujise": "Lisa Fujise",
+            "toshitakamatsuda": "Toshitaka Matsuda",
+            "toshiyukiitahana": "Toshiyuki Itahana",
+            "rubiasami": "Rubi Asami",
+            "nurikabe": "Nurikabe",
+            "k-suwabe": "K-SUWABE",
+        },
+        regex=True,
+    )
+
+    if pargs.debug:
+        print(df["illustrator"].unique().tolist())
 
     # Special case flip
     df.replace({"code": "PR-051/11-083R"}, {"code": "11-083R/PR-051"}, inplace=True)
     df.replace({"code": "PR-055/11-062R"}, {"code": "11-062R/PR-055"}, inplace=True)
+
+    if pargs.debug:
+        df.to_csv("jp_cards.csv")
 
     cleared_codes = []
     images = []
@@ -228,6 +348,9 @@ async def main(pargs) -> None:
             if "image" in d:
                 del d["image"]
 
+            if not pd.isna(row["illustrator"]):
+                d["illustrator"] = row["illustrator"]
+
             d["images"]["thumbs"].append(
                 f"http://www.square-enix-shop.com/jp/ff-tcg/card/cimg/thumb/{fname}"
             )
@@ -259,7 +382,9 @@ async def main(pargs) -> None:
     with open(CARD_API_FILEPATH, "w+") as fp:
         json.dump(data, fp, indent=4)
 
-    images = await tqdm.gather(*images, desc="JP card images", unit="cards")
+    images = await tqdm.gather(
+        *images, desc="JP card images", unit="cards", colour="MAGENTA"
+    )
 
     # Download testdata images
     df = pd.read_json(pargs.file)
@@ -267,7 +392,70 @@ async def main(pargs) -> None:
     images = [
         download_image(row["uri"], "test", f"{idx}.jpg") for idx, row in df.iterrows()
     ]
-    images = await tqdm.gather(*images, desc="testing images", unit="cards")
+    images = await tqdm.gather(
+        *images, desc="testing images", unit="cards", colour="MAGENTA"
+    )
+
+    df = imagine_database("both", ignore_fullart=False, simplify_lang=True)
+    df.drop(columns=["id", "images", "thumbs"], inplace=True, errors="ignore")
+
+    def create_image_bytes(fpath: str) -> bytes:
+        img_byte_arr = BytesIO()
+        with Image.open(fpath, formats=["JPEG"]) as img:
+            img.save(img_byte_arr, format="jpeg")
+
+        return img_byte_arr.getvalue()
+
+    def map_load_images(filenames: pd.Series) -> pd.Series:
+        return filenames.apply(create_image_bytes)
+
+    # df["image"] = df["filename"].swifter.progress_bar(desc="Loading Image").apply(create_image_bytes)
+    # df.drop(columns=["filename"], inplace=True)
+
+    df = df.astype(
+        {
+            "cost": pd.UInt8Dtype(),
+            "power": pd.UInt16Dtype(),
+            "rarity": "category",
+            "type": "category",
+            # "type_en": "category",
+            "element": "category",
+            # "element_v2": "category",
+            "illustrator": "category",
+            "language": "category",
+            # "set": "category",
+            "image_type": "category",
+        },
+    ).convert_dtypes()
+
+    ddf = dd.from_pandas(df, npartitions=(os.cpu_count() or 4) * 2)
+    ddf["image"] = ddf["filename"].map_partitions(
+        map_load_images, meta=("image", "bytes")
+    )
+    ddf = ddf.drop(columns=["index", "filename"], errors="ignore")
+
+    if pargs.debug:
+        print(ddf.dtypes)
+
+    if pargs.parquet:
+        with progress.ProgressBar():
+            ddf.to_parquet(
+                "fftcg_data",
+                compression="snappy",
+                # compression="gzip",
+                write_index=False,
+                overwrite=True,
+                partition_on=["language", "image_type"],
+            )
+
+    with progress.ProgressBar():
+        csv_df = ddf.drop(columns=["image"], errors="ignore")
+        csv_df.to_csv(
+            "fftcg_data.csv",
+            index=False,
+            single_file=True,
+            # compression="gzip",
+        )
 
 
 if __name__ == "__main__":
@@ -282,6 +470,10 @@ if __name__ == "__main__":
         required=True,
         help="Path to the JSON validation assets file.",
     )
+    parser.add_argument(
+        "--debug", action="store_true", help="Enable debug assets and logging"
+    )
+    parser.add_argument("--parquet", action="store_true", help="Enable parquet output")
 
     args = parser.parse_args()
 

@@ -10,9 +10,17 @@
             "args": [
                 "run",
                 "python",
-                "./crystalvision/data/gather.py",
-                "-f=./data/testmodels.json"
+                "-m",
+                "crystalvision.gather_assets",
+                "-f",
+                "./data/testmodels.json",
+                "--debug"
             ],
+            "options": {
+                "env": {
+                    "KERAS_BACKEND": "torch"
+                }
+            },
             "problemMatcher": []
         },
         {
@@ -48,14 +56,17 @@
                 "0.0",
                 "--val_size",
                 "0.1",
-                "${config:crystalvision.flags}",
+                "${config:crystalvision.flags}"
             ],
             "problemMatcher": []
         },
         {
             "label": "Build Model",
             "dependsOrder": "sequence",
-            "dependsOn": ["LabelMe2YOLO", "Train Model"],
+            "dependsOn": [
+                "LabelMe2YOLO",
+                "Train Model"
+            ],
             "group": {
                 "kind": "build",
                 "isDefault": true
@@ -64,7 +75,10 @@
         {
             "label": "Tune Model",
             "dependsOrder": "sequence",
-            "dependsOn": ["LabelMe2YOLO", "Train Model: tune"],
+            "dependsOn": [
+                "LabelMe2YOLO",
+                "Train Model: tune"
+            ],
             "group": {
                 "kind": "build",
                 "isDefault": true
@@ -81,7 +95,7 @@
                 "--task",
                 "tune-${config:crystalvision.task}",
                 "--batch=12",
-                "--patience=25",
+                "--patience=25"
             ],
             "problemMatcher": []
         },
@@ -98,7 +112,7 @@
                 "--hyperparams",
                 "./runs/${config:crystalvision.task}/tune/best_hyperparameters.yaml",
                 "--batch=12",
-                "--patience=100",
+                "--patience=100"
             ],
             "problemMatcher": []
         },
@@ -136,7 +150,6 @@
                 "./crystalvision/detection/detect.py",
                 "--model",
                 "runs/${config:crystalvision.task}/train/weights/best.onnx",
-                //"runs/${config:crystalvision.task}/tune/weights/best.onnx",
                 "--card-model=./data/model/multilabel_1.onnx",
                 "--model_task=${config:crystalvision.task}",
                 "--classes",
@@ -182,7 +195,6 @@
                 "./crystalvision/detection/detect.py",
                 "--threshold=0.75",
                 "--model",
-                // "runs/${config:crystalvision.task}/train/weights/best.pt",
                 "runs/${config:crystalvision.task}/tune/weights/best.pt",
                 "--card-model=./data/model/multilabel_1.onnx",
                 "--model_task=${config:crystalvision.task}",
@@ -194,5 +206,116 @@
             ],
             "problemMatcher": []
         },
+        {
+            "label": "Compose Discordbot",
+            "type": "shell",
+            "command": "docker",
+            "args": [
+                "compose",
+                "-f",
+                "docker-compose.yml",
+                "--profile",
+                "discordbot",
+                "up",
+                "-d",
+                "--build",
+                "--remove-orphans"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Compose Fine-tuning",
+            "type": "shell",
+            "command": "docker",
+            "args": [
+                "compose",
+                "--env-file",
+                ".env",
+                "-f",
+                "docker-compose.yml",
+                "--profile",
+                "finetune",
+                "up",
+                "-d",
+                "--build",
+                "--remove-orphans"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Build Cuda-Base Image",
+            "type": "shell",
+            "command": "docker",
+            "args": [
+                "build",
+                "-f",
+                "docker/Dockerfile.base",
+                "-t",
+                "cuda-base:latest",
+                "."
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Build Crystalvision-Prep Image",
+            "type": "shell",
+            "command": "docker",
+            "args": [
+                "build",
+                "-f",
+                "docker/Dockerfile.prepared",
+                "-t",
+                "crystalvision-prep:latest",
+                "."
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": false
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Play: 2016_FF7 vs 2016_FF10",
+            "type": "shell",
+            "command": "poetry",
+            "args": [
+                "run",
+                "python",
+                "-m",
+                "crystalvision.simulate",
+                "2016_FFVII",
+                "2016_FFX",
+                "--showdown"
+            ],
+            "problemMatcher": []
+        }
     ]
 }

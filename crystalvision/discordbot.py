@@ -13,32 +13,33 @@ import os
 import json
 import logging
 import asyncio
-import hashlib
 import re
 from typing import Optional
 from functools import cached_property, wraps
 
 import discord
+import ollama
 import pandas as pd
 from discord import Intents, ChannelType, channel
 from ollama import Client, AsyncClient
 from langchain.agents.agent import AgentExecutor
 from langchain_core.language_models import BaseLLM
-from langchain_chroma import Chroma
-from langchain_core.vectorstores import VectorStore, VectorStoreRetriever
+from langchain_core.vectorstores import VectorStoreRetriever
 from langchain_experimental.agents.agent_toolkits import create_pandas_dataframe_agent
 from langchain.tools.retriever import create_retriever_tool
-
-from crystalvision.lang.loaders import explain_database
+from langchain_qdrant import QdrantVectorStore
+from qdrant_client import QdrantClient
 
 try:
-    from .lang import PROMPTS_JSON, CORPUS_DIR
-    from .lang.docs import DOCS
+    from .lang import PROMPTS_JSON, EMOJI_JSON
     from .lang.tools import MultiImageEmbedTool
+    from .lang.loaders import explain_database
+    from .lang.embeddings import FastEmbedEmbeddingsGPU
 except (ModuleNotFoundError, ImportError):
-    from crystalvision.lang import PROMPTS_JSON, CORPUS_DIR
-    from crystalvision.lang.docs import DOCS
+    from crystalvision.lang import PROMPTS_JSON, EMOJI_JSON
     from crystalvision.lang.tools import MultiImageEmbedTool
+    from crystalvision.lang.loaders import explain_database
+    from crystalvision.lang.embeddings import FastEmbedEmbeddingsGPU
 
 
 log = logging.getLogger("discord.crystalvision")
@@ -53,8 +54,6 @@ intents.guilds = True
 pd.set_option("display.max_columns", None)
 pd.set_option("display.max_rows", None)
 pd.set_option("display.max_colwidth", None)
-
-EMOJI_JSON = (CORPUS_DIR / ".." / "emoji.json").resolve()
 
 
 def thinking(timeout: int = 999):
@@ -93,27 +92,35 @@ def thinking(timeout: int = 999):
 class CrystalClient(discord.Client):
     """A discord bot for FFTCG"""
 
+    COLLECTION_NAME = os.getenv("COLLECTION_NAME", "crystalvision-discordbot")
+
     def __init__(
         self,
         *args,
         ollama: Optional[AsyncClient] = None,
-        embeddings: Optional[BaseLLM] = None,
-        llm: Optional[BaseLLM] = None,
+        embeddings: Optional[FastEmbedEmbeddingsGPU] = None,
+        code_llm: Optional[BaseLLM] = None,
+        chat_llm: Optional[BaseLLM] = None,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
 
         assert ollama, "No ollama AsyncClient provided"
         assert embeddings, "No embeddings provided"
-        assert llm, "No llm provided"
+        assert code_llm, "No code llm provided"
+        assert chat_llm, "No chat llm provided"
 
         self.ollama: Optional[AsyncClient] = ollama
-        self.embeddings: Optional[BaseLLM] = embeddings
-        self.llm: Optional[BaseLLM] = llm
-        self.vector_store: VectorStore = Chroma(
-            collection_name="crystalvision-discordbot",
-            embedding_function=self.embeddings,
-            persist_directory=str(CORPUS_DIR / ".." / "chroma_langchain_db"),
+        self.embeddings: Optional[FastEmbedEmbeddingsGPU] = embeddings
+        self.code_llm: Optional[BaseLLM] = code_llm
+        self.chat_llm: Optional[BaseLLM] = chat_llm
+        self._vector_store_client: QdrantClient = QdrantClient(
+            url=os.getenv("QDRANT_HOST"), prefer_grpc=True
+        )
+        self.vector_store: QdrantVectorStore = QdrantVectorStore(
+            self._vector_store_client,
+            collection_name=self.COLLECTION_NAME,
+            embedding=self.embeddings,
         )
         self.model: str = os.getenv("OLLAMA_CHAT_MODEL")
         self.prompts: dict = {}
@@ -139,8 +146,8 @@ class CrystalClient(discord.Client):
 
         prefix += kwargs.get("df_prefix2", "")
 
-        return create_pandas_dataframe_agent(
-            self.llm,
+        agent = create_pandas_dataframe_agent(
+            self.code_llm,
             self.df,
             verbose=True,
             include_df_in_prompt=None,
@@ -148,6 +155,12 @@ class CrystalClient(discord.Client):
             prefix=prefix,
             extra_tools=[retriever_tool, MultiImageEmbedTool(self.df)],
         )
+
+        agent.tools[0].description += self.prompts.get("pandas", {}).get(
+            "description", ""
+        )
+
+        return agent
 
     @cached_property
     def retriever(self) -> VectorStoreRetriever:
@@ -166,39 +179,6 @@ class CrystalClient(discord.Client):
                 self.emoji_mapping = json.load(fp)
         else:
             log.error("Could not find emoji json (%s)", EMOJI_JSON)
-
-        missing_docs = []
-        missing_uuids = []
-        for document in DOCS:
-            async for doc in document.alazy_load():
-                if (uuid := doc.metadata.get("id", None)) is None:
-                    uuid = hashlib.blake2b(
-                        doc.metadata["source"].encode(), digest_size=10
-                    ).hexdigest()
-                    if (page_num := doc.metadata.get("page", None)) is not None:
-                        uuid += f"-{page_num}"
-                    if (title := doc.metadata.get("title", None)) is not None:
-                        title = hashlib.blake2b(
-                            title.encode(), digest_size=6
-                        ).hexdigest()
-                        uuid += f"-{title}"
-
-                result = self.vector_store.get(ids=[uuid])
-                if uuid in result["ids"]:
-                    log.debug(
-                        "%s (%s) is already in the vectorstore", uuid, doc.metadata
-                    )
-                else:
-                    log.info("Adding %s (%s) to the vector store", uuid, doc.metadata)
-                    missing_docs.append(doc)
-                    missing_uuids.append(uuid)
-
-        if missing_docs:
-            await self.vector_store.aadd_documents(
-                documents=missing_docs, ids=missing_uuids
-            )
-        del missing_docs
-        del missing_uuids
 
         activity = discord.Activity(
             name="CrystalVision", state="Ask me", type=discord.ActivityType.custom
@@ -273,13 +253,22 @@ class CrystalClient(discord.Client):
     @thinking()
     async def reply_to_message(self, message: discord.Message) -> None:
         resp_channel = message.channel
-
-        response = await self.generate(
-            self.decode_message(message),
-            None,
-        )
-
         mention_author = True
+
+        try:
+            response = await self.generate(
+                self.decode_message(message),
+                None,
+            )
+        except ollama._types.ResponseError as err:
+            if "out of memory" in str(err):
+                await resp_channel.send(
+                    "I'm very tired and my memory is running low. Can you try asking again later?",
+                    mention_author=mention_author,
+                )
+                return
+            raise err
+
         if resp_channel.type == ChannelType.text:
             thread_name = await self.generate_thread_title(message.content, response)
             resp_channel = await resp_channel.create_thread(
@@ -308,14 +297,15 @@ class CrystalClient(discord.Client):
 
 
 if __name__ == "__main__":
-    from langchain_ollama import OllamaEmbeddings, OllamaLLM
+    from langchain_ollama import OllamaLLM
 
     client = Client()
 
-    assert (embed_model := os.getenv("OLLAMA_EMBED_MODEL")), "No embed model provided"
+    assert (embed_model := os.getenv("FASTEMBED_TEXT_MODEL")), "No embed model provided"
     assert (chat_model := os.getenv("OLLAMA_CHAT_MODEL")), "No chat model provided"
+    assert (code_model := os.getenv("OLLAMA_CODE_MODEL")), "No code model provided"
 
-    for model in (embed_model, chat_model):
+    for model in (chat_model, code_model):
         if model not in client.list():
             log.warning("Downloading model: %s", model)
             client.pull(model)
@@ -324,7 +314,8 @@ if __name__ == "__main__":
     bot = CrystalClient(
         ollama=AsyncClient(),
         intents=intents,
-        embeddings=OllamaEmbeddings(model=embed_model),
-        llm=OllamaLLM(model=chat_model, temperature=0.0),
+        embeddings=FastEmbedEmbeddingsGPU(model_name=embed_model),
+        code_llm=OllamaLLM(model=code_model, temperature=0.0),
+        chat_llm=OllamaLLM(model=chat_model, temperature=0.0),
     )
     bot.run(os.getenv("DISCORD_TOKEN"))
