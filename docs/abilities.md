@@ -1,0 +1,129 @@
+# FFTCG Ability Layer: Rules Reference
+
+Implementation spec for card abilities, from the Game Research bot based on
+Comprehensive Rules v3.3 (effective 2026-08-07). Rule numbers refer to that
+document. Card text comes from `fftcg_data.csv` English rows.
+
+Notation in card text: `《火》` = 1 Fire CP, `《1》` = 1 generic CP,
+`《ダル》` = dull icon.
+
+## Ability classes
+
+| Class | Behaviour |
+| --- | --- |
+| Field (static) | Ongoing, never on the stack, applies while the card is in the stated zone (11.9.1). Recompute, never "resolve" (11.9.2). |
+| Auto | Trigger + effect (11.8.2). Triggers when the event happens but does nothing yet (11.8.7); placed on the stack at the next priority, turn player's first, resolved LIFO. |
+| Action | `cost: effect` (11.6.2). Costs are paid simultaneously and locked, then it goes on the stack. |
+| Special | Action ability that also discards a same-name card (11.7.1). Out of scope for v1. |
+
+Two managers are enough: a static recompute pass and a trigger queue feeding
+one stack.
+
+## Timing windows
+
+Per-turn event order:
+
+```
+ACTIVE_PHASE_START -> DRAW -> MAIN_PHASE_START (1) -> ATTACK_PHASE_START
+-> ATTACK_DECLARED -> BLOCK_DECLARED -> DAMAGE_DEALT
+-> MAIN_PHASE_START (2) -> END_PHASE_START -> END_OF_TURN
+```
+
+- Active/Draw: no priority (9.1.1.2, 9.2.1.2); triggers wait for Main 1.
+- Main phase start: triggers placed before the turn player gets priority.
+- `ATTACK_DECLARED`: after the attacker is chosen and dulled (unless Brave);
+  "when X attacks" sees it dull.
+- `BLOCK_DECLARED`: once the blocker is blocking (10.1.3.2).
+- `DAMAGE_DEALT`: after all battle damage; First Strike damage triggers wait
+  until normal damage is done too.
+- `ENTER_FIELD`: a Character is already on the field when cast finishes; its
+  ETB goes on the stack and can be responded to (11.4.7). Also fires on
+  deployment by an effect (6.2.4), not on control change (6.2.6.1).
+- `LEAVE_FIELD`/`BREAK`: zone-move triggers; "when broken" resolves after the
+  source is in the Break Zone (11.5.4).
+- End phase: triggers, priority, no Summons/action abilities (9.5.1.1), then
+  discard to five, then simultaneously remove field damage and expire
+  "until end of turn" effects.
+
+Before handing out priority: run rule processes, place pending triggers,
+repeat until stable (12.3, 11.1.3-.4). Both pass with a non-empty stack:
+resolve top. Both pass with an empty stack: end the step/phase.
+
+## Targeting
+
+- Targets are chosen at declaration and locked (11.3.3, 11.6.5, 11.8.9).
+- "Choose" needs at least one legal target to play/activate. An auto-ability
+  with no legal target still triggers but is removed immediately (11.8.4).
+- At resolution: all targets illegal -> whole effect cancelled (11.11.2);
+  some legal -> applies only to the legal ones (11.11.2.1).
+- "All"/"each": no choice; evaluate the set at resolution.
+- Unqualified "Forward" means any Forward on either field.
+- Nothing can choose itself.
+
+## Activated abilities
+
+- Only the player with priority, only in Main or Attack phases (9.3.1.7),
+  never in the End phase, never while a Character is being cast.
+- Cost is everything before the colon; paid simultaneously, then locked.
+  If it cannot be completed, rewind everything (11.6.3, 14.1).
+- Dull icon on a Forward/Backup requires control since turn start or Haste
+  (11.6.2.2). Monsters are exempt. A Backup enters dull, so it cannot pay a
+  dull cost until the next Active Phase.
+- An ability with no dull icon can be used the turn the card is played.
+
+## Continuous effects
+
+- Field abilities apply immediately, including to the card that entered.
+- Ongoing effects from resolved abilities only affect cards present at
+  resolution; field abilities affect cards that arrive later (11.12.4).
+- Apply order: control -> text -> type/job -> other -> power; dependencies
+  before dependents, otherwise timestamps (11.12.4.6-.13).
+- Engine shape: `derive(card, state)` as a pure function over the active
+  effect list, consulted before legality, targeting, power and damage. Never
+  store current power as mutable state.
+- Restrictions are queries, not flags ("cannot attack/block/be chosen").
+- Loop-changing keywords: Brave, Haste, First Strike, Freeze.
+
+## First card subset (15 cards)
+
+| Code | Card | Mechanism |
+| --- | --- | --- |
+| 1-167C | Viking | ETB, no target: draw 1 |
+| 1-031C | Chemist | ETB with target: dull a Forward |
+| 1-021H | Firion | ETB + 4000 damage + break check |
+| 2-032C | Bard | ETB set effect: dull all opponent Backups |
+| 2-003C | Ward | Attack trigger: +3000 power EOT |
+| 1-113C | Delita | Block trigger: +2000 power EOT |
+| 1-179H | Leila | Damage-dealt trigger: draw 1 |
+| 1-019C | Chocobo Chick | Action ability: `《火》《ダル》` activate a Fire Backup |
+| 5-021R | Mutsuki | Action ability: `《1》《ダル》` deal 1000 damage |
+| 2-010C | Warrior | Action ability without dull icon: usable on entry |
+| 1-049C | Time Mage | Action ability: restriction "cannot attack this turn" |
+| 1-014C | Samurai | Keyword static: Brave |
+| 3-139C | Knight | Calculated power from Backup count |
+| 2-022H | Luneth | Field ability granting Haste to Jobs |
+| 3-053C | Ranger | Targeting restriction (cannot be chosen) |
+
+## Explicit engine assumptions
+
+1. "Choose up to N": 0..N at declaration, invalid ones dropped at
+   resolution, no effect if none remain.
+2. Targets are locked when the ability is placed on the stack.
+3. Auto-ability with no legal target is silently removed, never a stack
+   object.
+4. One `DAMAGE_DEALT` event per (source, target) pair, queued after the whole
+   damage step.
+5. "Broken" means only damage >= power or power <= 0; a card put in the Break
+   Zone by an effect is not "broken".
+6. A Character's ETB can be responded to.
+7. Casting a Character cannot be interrupted; the response window opens after
+   it enters.
+8. Field abilities apply before any ETB resolves.
+9. Granted keywords are re-derived, not copied; they vanish with the source.
+10. "Cannot be chosen" filters "choose" targets only, not "all"/"each".
+11. Set effects ("all Backups") are computed at resolution.
+12. A Backup that entered this turn is dull and cannot pay a dull cost.
+13. Static Haste also waives the dull-icon control-since-turn-start rule.
+14. Failed costs rewind the whole activation; nothing triggers.
+15. Priority windows should be modelled as pass/pass even when nobody can
+    act, so Summons slot in later without rewriting the phase machine.

@@ -81,6 +81,7 @@ class PygameUI:
     # ------------------------------------------------------------------
     def _draw(self, actions: Sequence[Action] | None = None) -> None:
         self.renderer.inner.render_game(self.game.state)
+        self._draw_log()
         if actions is not None:
             self._draw_action_panel(actions)
 
@@ -116,6 +117,18 @@ class PygameUI:
                 pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
             label = action_label(self.game, action)
             self.renderer.inner.blit_text(label, row.x + 8, row.y + 5, size=18)
+
+    def _draw_log(self) -> None:
+        """Show the most recent game events near the center line."""
+        entries = self.game.state.log[-6:]
+        if not entries:
+            return
+        y = self.renderer.inner.screen.get_height() // 2 + 24
+        for entry in entries:
+            self.renderer.inner.blit_text(
+                entry[:150], 16, y, size=16, color=(220, 220, 220)
+            )
+            y += 18
 
     def _draw_game_over(self) -> None:
         pygame = self.renderer.pygame
