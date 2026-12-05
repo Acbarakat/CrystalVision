@@ -300,6 +300,8 @@ class Game:
             case _:
                 raise IllegalAction(f"Unknown action: {action!r}")
 
+        self._apply_rule_processes()
+
     def _play_card(self, action: PlayCard) -> None:
         player = self.active_player()
         card = player.hand[action.hand_index]
@@ -452,8 +454,6 @@ class Game:
     # Combat and damage
     # ------------------------------------------------------------------
     def _resolve_combat(self) -> None:
-        attacking_player = self.active_player()
-        defending_player = self.opponent()
         attacker = self.state.attacker
         blocker = self.state.blocker
         assert attacker is not None and blocker is not None
@@ -476,11 +476,6 @@ class Game:
             attacker.damage += blocker.power
             blocker.damage += attacker.power
 
-        if blocker.broken:
-            self._break(defending_player, blocker)
-        if attacker.broken:
-            self._break(attacking_player, attacker)
-
         self.state.attacker = None
         self.state.blocker = None
         self.state.step = None
@@ -502,6 +497,28 @@ class Game:
         self.state.record(f"{player.name} takes {amount} damage ({player.damage})")
         if player.damage >= self.rules.damage_to_lose:
             self._win(1 - player_index)
+
+    def _apply_rule_processes(self) -> None:
+        """Apply break checks and loss conditions before priority (12.3)."""
+        if self.over:
+            return
+
+        for player in self.state.players:
+            for permanent in list(self._all_permanents(player)):
+                if permanent.broken:
+                    self._break(player, permanent)
+
+        defeated = [
+            index
+            for index, player in enumerate(self.state.players)
+            if player.damage >= self.rules.damage_to_lose
+        ]
+        if len(defeated) == 2:
+            self.state.draw = True
+            self.state.phase = Phase.END
+            self.state.record("Both players are defeated; draw")
+        elif defeated:
+            self._win(1 - defeated[0])
 
     def _win(self, player_index: int) -> None:
         self.state.winner = player_index

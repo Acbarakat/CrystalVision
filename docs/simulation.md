@@ -22,7 +22,7 @@ new engine is independent of it.
 | `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; abilities/stack pending |
 | `crystalvision/simulation/engine/agents.py` | Random agent for self-play | Working |
 | `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
-| `crystalvision/simulate.py` | CLI that loads deck CSVs and is meant to run a PettingZoo-style match | Broken: imports `crystalvision.simulation.env.fftcg_1v1`, which does not exist |
+| `crystalvision/simulate.py` | CLI for a basic 1v1 game using the new engine | Working: `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` to play) |
 | `crystalvision/simulation/decks.py` | Deck CSV loader | Working and tested |
 | `crystalvision/simulation/decks/*.csv` | Two 50-card example decks (`2016_FFVII`, `2016_FFX`) | Data only |
 | `crystalvision/simulation/envs/fftcg.py` | `FFTCGRLCardEnv`, an rlcard `Env` wrapper with a zero observation tensor | Skeleton: observation encoding is commented out |
@@ -49,7 +49,9 @@ new engine is independent of it.
 - Combat: attack declaration, blockers, simultaneous damage, First Strike,
   Brave, Haste, break at damage >= power.
 - Loss conditions: 7 damage, drawing from an empty deck, taking damage with
-  an empty deck.
+  an empty deck; simultaneous defeat is a draw.
+- Rule processes after every action: break permanents at damage >= power or
+  power <= 0, then check loss conditions.
 
 Not yet modelled: card-specific abilities, the priority/stack loop, Summon
 effects, party attacks, EX Burst, Limit Break, Warp/Priming, and card-effect

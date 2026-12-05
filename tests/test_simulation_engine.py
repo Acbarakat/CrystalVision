@@ -11,7 +11,7 @@ from crystalvision.simulation.engine.actions import (
     Payment,
     PlayCard,
 )
-from crystalvision.simulation.engine.agents import RandomAgent
+from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.cards import Card, deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules, IllegalAction
 from crystalvision.simulation.engine.state import Permanent, Phase
@@ -280,6 +280,47 @@ def test_deck_out_loses_on_draw():
     game.apply(EndTurn())
 
     assert game.state.winner == 0
+
+
+def test_zero_power_permanent_breaks_as_rule_process():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [Permanent(make_card("ZERO", power=0))]
+    player.hand = [make_card("TRIGGER", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert player.forwards == []
+    assert "ZERO" in [card.code for card in player.break_zone]
+
+
+def test_simultaneous_seven_damage_is_draw():
+    game = make_game()
+    for player in game.state.players:
+        player.damage_zone = [make_card(f"{player.name}-{index}") for index in range(7)]
+
+    game.apply(EndTurn())
+
+    assert game.state.draw is True
+
+
+def test_human_agent_chooses_by_index(monkeypatch):
+    agent = HumanAgent()
+    game = make_game()
+    actions = [Pass(), EndTurn()]
+    monkeypatch.setattr("builtins.input", lambda prompt: "1")
+
+    assert agent.choose(game, actions) == actions[1]
+
+
+def test_cli_random_game(capsys):
+    from crystalvision.simulate import main
+
+    exit_code = main(["2016_FFVII", "2016_FFX", "--seed", "3"])
+    output = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert "wins" in output or "Draw" in output
 
 
 def test_random_game_terminates():
