@@ -241,3 +241,20 @@ def test_multielement_card_as_cp_source():
 
     assert game.can_pay(fire_card, Payment((0,)), hand_index=0)
     assert game.can_pay(earth_card, Payment((0,)), hand_index=1)
+
+
+def test_light_card_ignores_matching_element_requirement():
+    """Playing a Light/Dark card waives element matching, not the CP total."""
+    game = _game()
+    player = game.active_player()
+    light = Card("LIGHT-CARD", "Light card", ("Light",), 1, 1000, "Forward")
+    fire_backup = Permanent(Card("B-F", "Fire backup", ("Fire",), 0, 0, "Backup"))
+
+    player.hand = [light]
+    player.backups = [fire_backup]
+
+    # total CP still required...
+    assert game.canonical_payment(0) is not None
+    # ...but the CP doesn't need to match Light; also Light can't be discarded
+    player.backups = []
+    assert game.canonical_payment(0) is None

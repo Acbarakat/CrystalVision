@@ -57,6 +57,9 @@ class GameRules:
     enforce_field_limits: bool = True
 
 
+def _is_light_or_dark(card: Card) -> bool:
+    return bool(set(card.elements) & LIGHT_DARK)
+
 class Game:
     """A two-player basic FFTCG game."""
 
@@ -214,6 +217,7 @@ class Game:
             and self.rules.require_matching_element
             and card.elements
             and not set(card.elements) & LIGHT_DARK
+            and not _is_light_or_dark(card)  # CR 11.2.2 / 11.2.1.1
         ):
             # element coverage uses the element on each generated CP token,
             # not the sources' full element lists; one CP satisfies exactly
