@@ -54,6 +54,24 @@ def _as_int(value: object, default: int = 0) -> int:
         return default
 
 
+TRUE_VALUES = {"1", "true", "yes", "y", "○", "\u25cb"}
+
+
+def _as_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in TRUE_VALUES
+
+
+def _categories(*values: object) -> tuple[str, ...]:
+    result: list[str] = []
+    for value in values:
+        text = str(value or "").strip()
+        if text and text.lower() not in ("none", "nan") and text not in result:
+            result.append(text)
+    return tuple(result)
+
+
 @dataclass(frozen=True)
 class Card:
     """A single FFTCG card definition."""
@@ -65,10 +83,21 @@ class Card:
     power: int
     card_type: str
     text: str = ""
+    job: str = ""
+    categories: tuple[str, ...] = ()
+    rarity: str = ""
+    set_name: str = ""
+    ex_burst: bool = False
+    multicard: bool = False
+    limit_break: bool = False
 
     @property
     def element(self) -> str | None:
         return self.elements[0] if self.elements else None
+
+    @property
+    def is_multielement(self) -> bool:
+        return len(self.elements) > 1
 
     def has_keyword(self, keyword: str) -> bool:
         return bool(re.search(rf"\b{re.escape(keyword)}\b", self.text, re.IGNORECASE))
@@ -129,6 +158,13 @@ def load_cards_from_csv(path: Path | str) -> CardDatabase:
                 power=_as_int(row.get("power")),
                 card_type=card_type,
                 text=(row.get("text") or "").strip(),
+                job=(row.get("job") or "").strip(),
+                categories=_categories(row.get("category_1"), row.get("category_2")),
+                rarity=(row.get("rarity") or "").strip(),
+                set_name=(row.get("set") or "").strip(),
+                ex_burst=_as_bool(row.get("ex_burst")),
+                multicard=_as_bool(row.get("multicard")),
+                limit_break=_as_bool(row.get("limit_break")),
             )
     return CardDatabase(cards.values())
 
@@ -154,6 +190,15 @@ def load_cards_from_json(path: Path | str) -> CardDatabase:
                 power=_as_int(record.get("power")),
                 card_type=card_type,
                 text=str(record.get("text_en") or record.get("text") or ""),
+                job=str(record.get("job_en") or record.get("job") or ""),
+                categories=_categories(
+                    record.get("category_1"), record.get("category_2")
+                ),
+                rarity=str(record.get("rarity") or ""),
+                set_name=str(record.get("set") or ""),
+                ex_burst=_as_bool(record.get("ex_burst")),
+                multicard=_as_bool(record.get("multicard")),
+                limit_break=_as_bool(record.get("limit_break")),
             )
         )
     return CardDatabase(cards)

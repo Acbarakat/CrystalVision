@@ -56,6 +56,27 @@ def test_card_database_loads_committed_csv():
     assert auron.cost == 6
     assert auron.elements == ("Fire",)
     assert auron.power == 9000
+    assert auron.job == "Guardian"
+    assert auron.categories == ("X",)
+    assert auron.rarity == "H"
+    assert auron.set_name
+    assert auron.ex_burst is False
+    assert auron.multicard is False
+    assert auron.is_multielement is False
+
+
+def test_card_anatomy_multielement():
+    from crystalvision.simulation.engine.cards import DEFAULT_CSV
+
+    database = load_card_database(DEFAULT_CSV)
+    multi = next(card for card in database if card.is_multielement and card.cost)
+
+    assert len(multi.elements) > 1
+    assert all(
+        element
+        in {"Fire", "Ice", "Wind", "Earth", "Lightning", "Water", "Light", "Dark"}
+        for element in multi.elements
+    )
 
 
 def test_deck_cards_resolve_from_example_deck():
