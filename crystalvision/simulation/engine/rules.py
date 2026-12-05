@@ -197,12 +197,20 @@ class Game:
         except IllegalAction:
             return False
 
+        # no CP generated: only payable if the total cost is 0;
+        # if the cost is reduced to zero, pay nothing (CR 11.2.2.1)
+        if not payment.backups and not payment.discards:
+            return card.cost == 0
+
         cp = self._cp_from_payment(player, payment, card)
-        if len(cp) != card.cost:
+        # exact total; a multi-element card needs one CP of every element,
+        # so the minimum total is max(cost, number of elements) (CR 11.2.2.1)
+        required_total = max(card.cost, len(card.elements))
+        if len(cp) != required_total:
             return False
 
         if (
-            card.cost
+            required_total
             and self.rules.require_matching_element
             and card.elements
             and not set(card.elements) & LIGHT_DARK
@@ -288,8 +296,11 @@ class Game:
         """Find a legal payment, preferring no discards and matching Backups."""
         player = self.active_player()
         card = player.hand[hand_index]
-        if card.cost == 0:
+        if card.cost == 0 and len(card.elements) <= 1:
             return Payment()
+
+        # minimum total is max(cost, number of printed elements) (CR 11.2.2.1)
+        required_total = max(card.cost, len(card.elements))
 
         active_backups = [
             index for index, backup in enumerate(player.backups) if not backup.dull
@@ -304,10 +315,10 @@ class Game:
         ]
 
         max_discards = min(
-            len(discard_candidates), card.cost // self.rules.cp_per_discard
+            len(discard_candidates), required_total // self.rules.cp_per_discard
         )
         for discard_count in range(max_discards + 1):
-            backup_count = card.cost - discard_count * self.rules.cp_per_discard
+            backup_count = required_total - discard_count * self.rules.cp_per_discard
             if backup_count < 0 or backup_count > len(active_backups):
                 continue
             for backups in itertools.combinations(active_backups, backup_count):
