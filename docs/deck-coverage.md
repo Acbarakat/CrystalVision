@@ -21,9 +21,7 @@ card database. Rule references are Comprehensive Rules v3.3.
 Researcher cross-check: all 39 codes and every card fact match
 `fftcg_data.csv`; no code in either deck is on the current ban list, has
 errata other than **1-165C Knight** (and 1-106C inside FFVII, current
-text used here), or is a Limit Break card; **8 EX Burst** unique cards (researcher counts 8 including 1-212S; my
-script scan shows 7 because `[[ex]]` + `[[/]]` spacing varies on
-1-178R);
+text used here), or is a Limit Break card; **8 EX Burst** unique cards;
 **5 special-ability `《S》`** cards; no party-only extras beyond 1-165C.
 
 **Format note:** both starter decks are prebuilt **limited** products
