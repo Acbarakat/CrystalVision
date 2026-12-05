@@ -552,6 +552,9 @@ class Game:
     # Field limits
     # ------------------------------------------------------------------
     def _break(self, player: PlayerState, permanent: Permanent) -> None:
+        was_backup = permanent in player.backups
+        was_monster = permanent in player.monsters
+        was_forward = permanent in player.forwards
         for permanents in (player.forwards, player.backups, player.monsters):
             for index, candidate in enumerate(permanents):
                 if candidate is permanent:
@@ -559,6 +562,33 @@ class Game:
                     break
         player.break_zone.append(permanent.card)
         self.state.record(f"{permanent.card.code} breaks")
+        self._queue_leave_field(
+            player, permanent, "break_zone", True,
+            was_backup=was_backup, was_monster=was_monster, was_forward=was_forward,
+        )
+
+    def _queue_leave_field(
+        self,
+        player: PlayerState,
+        permanent: Permanent,
+        zone: str,
+        broken: bool,
+        was_backup: bool = False,
+        was_monster: bool = False,
+        was_forward: bool = False,
+    ) -> None:
+        """Emit CardLeftField after a permanent has left the field."""
+        try:
+            from .abilities import CardLeftField
+        except ImportError:
+            return
+        player_index = self.state.players.index(player)
+        event = CardLeftField(
+            player_index, permanent, permanent.card, zone=zone, broken=broken,
+            was_backup=was_backup, was_monster=was_monster, was_forward=was_forward,
+        )
+        self.ability_resolver.collect(self, event)
+        self.ability_resolver.resolve_all(self)
 
     def break_permanent(self, player: PlayerState, permanent: Permanent) -> None:
         """Break a field permanent (public helper for card scripts)."""

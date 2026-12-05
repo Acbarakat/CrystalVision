@@ -38,6 +38,12 @@ HANDLER_KEYS = {
     "on_enter": "enter_field",
     "on_attack": "attack",
     "on_play": "play",
+    # zone-move triggers (CR 11.8.16); on_broken/on_backup_broken are
+    # scoped variants of on_leave_field. Registered under their own keys;
+    # the resolver prefers on_leave_field when present.
+    "on_leave_field": "leave_field",
+    "on_broken": "broken",
+    "on_backup_broken": "backup_broken",
 }
 
 

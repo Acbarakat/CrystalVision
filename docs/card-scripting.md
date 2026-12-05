@@ -66,6 +66,14 @@ problem; pytest and type checking cover the whole card library; there is no
 second language or C extension to build on Windows/Linux; and most of the
 first 15 cards are expressible as data.
 
+**P0 fix:** trigger source scoping. Self `on_enter` fires only for the
+entering permanent and self `on_attack` only for the attacking permanent;
+`on_leave_field`/`on_broken`/`on_backup_broken` are zone-move triggers
+(CR 11.8.16), with a source that has already left its zone still able to
+trigger its own ability (CR 11.5.4); "when broken" (damage/power break,
+CR 15.1.1.3.1-.2) is distinct from "put into the Break Zone"; a global
+`global_leave = true` hook covers any own Backup leaving (e.g. Biggs).
+
 **Owner decision (2026-12-05): go with Lua** to keep the engine and card
 definitions separate. Implemented so far: `lupa` is in the simulation group,
 and card scripts live in `crystalvision/simulation/cards/*.lua`, loaded by

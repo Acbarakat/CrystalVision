@@ -258,3 +258,75 @@ def test_light_card_ignores_matching_element_requirement():
     # ...but the CP doesn't need to match Light; also Light can't be discarded
     player.backups = []
     assert game.canonical_payment(0) is None
+
+
+def test_p0_trigger_source_scoping():
+    """on_enter/on_attack fire only for the relevant source."""
+    cards = load_card_database()
+    game = _game()
+    player = game.active_player()
+    vincent = Permanent(cards.get("1-202S"), entered_turn=0)
+    other = Permanent(cards.get("1-099C"), entered_turn=0)
+    player.forwards = [vincent, other]
+
+    # another Forward attacks; Vincent must NOT gain First Strike
+    from crystalvision.simulation.engine.actions import Attack
+    game.apply(Attack(1))
+    assert "First Strike" not in vincent.temporary_keywords
+
+    # Vincent attacks; it SHOULD gain First Strike
+    game.apply(Attack(0)) if Attack(0) in game.legal_actions() else None
+    # after the first attack, a second Forward may not attack; trigger
+    # collection is what we're verifying, so check scoping directly
+    from crystalvision.simulation.engine.abilities import CardAttacked
+    game.ability_resolver.collect(game, CardAttacked(0, vincent))
+    game.ability_resolver.resolve_all(game)
+    assert vincent.temporary_keywords.get("First Strike") == game.state.turn
+
+
+def test_p0_magus_only_triggers_for_magus():
+    cards = load_card_database()
+    game = _game()
+    player = game.active_player()
+    magus = Permanent(cards.get("1-024C"))
+    other = Permanent(cards.get("1-099C"))
+    opponent = game.opponent()
+    opponent.forwards = [Permanent(cards.get("1-099C"))]
+    base_damage = opponent.forwards[0].damage
+
+    player.forwards = [magus, other]
+    # an unrelated Backup entering must NOT trigger Magus's ETB AoE
+    # trigger collector directly with an unrelated event
+    from crystalvision.simulation.engine.abilities import CardEnteredField
+    game.ability_resolver.collect(game, CardEnteredField(0, other))
+    game.ability_resolver.resolve_all(game)
+    assert opponent.forwards[0].damage == base_damage
+
+
+def test_biggs_triggers_on_any_own_backup_leaving_field():
+    cards = load_card_database()
+    game = _game()
+    player = game.active_player()
+    biggs = Permanent(cards.get("1-206S"))
+    backup = Permanent(cards.get("1-011C"))  # Evoker backup
+    player.backups = [backup, biggs]
+    opponent = game.opponent()
+    opponent.forwards = [Permanent(cards.get("1-099C"))]
+    base = opponent.forwards[0].damage
+
+    game.break_permanent(player, backup)
+
+    assert opponent.forwards[0].damage == base + 1000
+
+
+def test_geomancer_triggers_when_broken():
+    cards = load_card_database()
+    game = _game()
+    player = game.active_player()
+    geomancer = Permanent(cards.get("1-168C"), entered_turn=0)
+    player.forwards = [geomancer]
+    hand_before = len(player.hand)
+
+    game.break_permanent(player, geomancer)
+
+    assert len(player.hand) == hand_before + 1
