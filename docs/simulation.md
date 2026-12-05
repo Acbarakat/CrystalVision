@@ -76,6 +76,19 @@ element requirements, discard-for-CP, Backups entering dull, unblocked damage,
 blocker break, First Strike, Brave, the seven-damage win, end-phase cleanup,
 field limits, deck-out and a seeded random self-play game.
 
+### Card model
+
+`crystalvision/simulation/engine/cards.py` defines an immutable `Card`:
+
+- Core: `code`, `name`, `elements`, `cost`, `power`, `card_type`, `text`.
+- Anatomy (optional): `job`, `categories`, `rarity`, `set_name`, `ex_burst`,
+  `multicard`, `limit_break`.
+- Helpers: `element`, `is_multielement`, `has_keyword(...)`, and
+  `is_forward`/`is_backup`/`is_summon`.
+
+Cards load from `data/cards.json` when present, otherwise the committed
+`fftcg_data.csv`; `CardDatabase` resolves them by code.
+
 ### Coupling
 
 - `rlcard` is imported by `envs/fftcg.py` and `game/utils.py`; the local action
