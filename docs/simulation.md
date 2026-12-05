@@ -76,13 +76,32 @@ field limits, deck-out and a seeded random self-play game.
 
 - `rlcard` is imported by `envs/fftcg.py` and `game/utils.py`; the local action
   space is rlcard's UNO space.
-- `gymnasium` and `pettingzoo` are declared in the simulation dependency group
-  but are not used by any current code.
-- `pandas` is used as the card/zone store throughout the game classes.
+- `gymnasium` and `pettingzoo` are used by the two PettingZoo wrappers
+  (`simulation/env/` and `simulation/envs/pettingzoo.py`).
+- `pandas` is used as the card/zone store throughout the legacy game classes.
 - `termcolor` is only needed by the dead `UnoCard`.
-- `simulate.py` assumes a PettingZoo AEC environment (`fftcg_1v1.env`,
-  `agent_iter`, `last`), while `envs/fftcg.py` implements an rlcard `Env`.
-  These are two different APIs; neither is complete.
+- The engine stays independent of the legacy env: `simulation/engine/` does
+  not import `simulation/env/` or `simulation/game/`.
+
+## Which wrapper to use
+
+New consumers should use the engine-based PettingZoo AEC wrapper:
+
+```python
+from crystalvision.simulation.envs.pettingzoo import env
+```
+
+It wraps the rules engine in `simulation/engine/`, exposes a numeric
+observation summary with an action mask, and supports `human` and
+`rgb_array` rendering.
+
+The wrapper in `simulation/env/` (`fftcg_1v1.py`) is **legacy compatibility**
+code around the rlcard UNO-derived stub game. It is kept only for existing
+callers and offers no legal actions, so it cannot progress a game. Migration:
+switch callers to `simulation/envs/pettingzoo.py`; once nothing imports the
+legacy wrapper, it can be deprecated and removed along with the UNO leftovers
+in `simulation/game/`. `tests/test_simulation_parity.py` documents the current
+behavioural difference between the two.
 
 ## Proposed design
 
