@@ -83,12 +83,27 @@ return {
 }
 ```
 
+Activated abilities and Summons are scripted too:
+
+```lua
+-- 1-121C Red Mage
+return {
+    activated = {
+        cp_cost = { "Lightning" },
+        dull_source = true,
+        on_resolve = function(ctx) ... end,
+    },
+}
+```
+
 The Lua context exposes `choose_forward`, `choose_opponent_forward`,
 `choose_backup`, `draw`, and `source`; targets expose `dull`, `activate`,
 `deal_damage`, `gain_power`, `grant_keyword` and `destroy`. Scripted cards
 include Brave/Haste/First Strike examples plus Lightning (ETB dull), Sephiroth
-(ETB break), Garland (attack power) and Vincent (attack First Strike).
-Scripts are first-party code and are not sandboxed yet.
+(ETB break), Garland (attack power), Vincent (attack First Strike), Geomancer
+(ETB Brave), Red Mage (activated Haste), Odin (Summon: break a Forward) and
+Apkallu (Monster ETB draw). Scripts are first-party code and are not
+sandboxed yet.
 
 The Dependency updates bot had reviewed the alternatives and ranked the
 Python DSL first; its risk notes still apply to the Lua path:

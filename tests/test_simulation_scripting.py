@@ -94,7 +94,63 @@ def test_scripts_load_effect_handlers():
 
     assert registry.handler("1-142R", "enter_field") is not None
     assert registry.handler("1-006H", "attack") is not None
+    assert registry.handler("1-124R", "play") is not None
     assert registry.handler("1-014C", "enter_field") is None
+
+
+def test_script_declares_activated_ability():
+    registry = LuaCardRegistry()
+
+    activated = registry.activated("1-121C")
+    assert activated is not None
+    assert activated.cp_cost == ("Lightning",)
+    assert activated.dull_source is True
+    assert registry.activated_by_id(activated.id) is activated
+    assert registry.activated("1-014C") is None
+
+
+def test_summon_effect_breaks_forward_and_goes_to_break_zone():
+    from crystalvision.simulation.engine.actions import PlayCard
+    from crystalvision.simulation.engine.cards import load_card_database
+    from crystalvision.simulation.engine.state import Permanent
+
+    cards = load_card_database()
+    game = _game()
+    player = game.active_player()
+    odin = cards.get("1-124R")
+    target = Permanent(cards.get("1-014C"), entered_turn=0)
+    player.hand = [odin]
+    player.backups = [Permanent(cards.get("1-130C")) for _ in range(7)]
+    game.state.players[1].forwards = [target]
+
+    payment = game.canonical_payment(0)
+    assert payment is not None
+    game.apply(PlayCard(0, payment))
+
+    assert game.state.players[1].forwards == []
+    assert target.card in game.state.players[1].break_zone
+    assert odin in player.break_zone
+
+
+def test_monster_enter_effect_draws():
+    from crystalvision.simulation.engine.actions import PlayCard
+    from crystalvision.simulation.engine.cards import Card, load_card_database
+    from crystalvision.simulation.engine.state import Permanent
+
+    cards = load_card_database()
+    game = _game()
+    player = game.active_player()
+    apkallu = cards.get("23-096C")
+    water_backup = Card("W-BK", "Water backup", ("Water",), 0, 0, "Backup")
+    player.hand = [apkallu]
+    player.backups = [Permanent(water_backup)]
+
+    payment = game.canonical_payment(0)
+    assert payment is not None
+    game.apply(PlayCard(0, payment))
+
+    assert [monster.card.code for monster in player.monsters] == ["23-096C"]
+    assert len(player.hand) == 1
 
 
 def test_lua_enter_handler_dulls_opponent_forward():

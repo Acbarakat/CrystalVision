@@ -34,7 +34,22 @@ class ScriptError(RuntimeError):
     """Raised when a Lua card script cannot be loaded."""
 
 
-HANDLER_KEYS = {"on_enter": "enter_field", "on_attack": "attack"}
+HANDLER_KEYS = {
+    "on_enter": "enter_field",
+    "on_attack": "attack",
+    "on_play": "play",
+}
+
+
+@dataclass(frozen=True)
+class LuaActivatedAbility:
+    """An activated ability declared by a Lua script."""
+
+    id: str
+    card_code: str
+    cp_cost: tuple[str, ...] = ()
+    dull_source: bool = False
+    handler: Any = None
 
 
 @dataclass(frozen=True)
@@ -42,6 +57,7 @@ class CardScript:
     code: str
     keywords: frozenset[str]
     handlers: dict[str, Any] = None  # event name -> Lua function
+    activated: LuaActivatedAbility | None = None
     data: Any = None
 
     def __post_init__(self) -> None:
@@ -96,7 +112,27 @@ class LuaCardRegistry:
             for lua_key, event_name in HANDLER_KEYS.items()
             if result[lua_key] is not None
         }
-        return CardScript(code=code, keywords=keywords, handlers=handlers, data=result)
+
+        activated = None
+        activated_data = result["activated"]
+        if activated_data is not None:
+            activated = LuaActivatedAbility(
+                id=f"{code}:lua-activated",
+                card_code=code,
+                cp_cost=tuple(
+                    str(cp) for cp in (activated_data["cp_cost"] or {}).values()
+                ),
+                dull_source=bool(activated_data["dull_source"]),
+                handler=activated_data["on_resolve"],
+            )
+
+        return CardScript(
+            code=code,
+            keywords=keywords,
+            handlers=handlers,
+            activated=activated,
+            data=result,
+        )
 
     def get(self, code: str) -> CardScript | None:
         return self._scripts.get(code)
@@ -112,6 +148,16 @@ class LuaCardRegistry:
         """Return the Lua handler for an event, if the card defines one."""
         script = self.get(code)
         return script.handlers.get(event_name) if script else None
+
+    def activated(self, code: str) -> LuaActivatedAbility | None:
+        script = self.get(code)
+        return script.activated if script else None
+
+    def activated_by_id(self, ability_id: str) -> LuaActivatedAbility | None:
+        for script in self._scripts.values():
+            if script.activated is not None and script.activated.id == ability_id:
+                return script.activated
+        return None
 
 
 @lru_cache(maxsize=1)

@@ -42,9 +42,12 @@ class Permanent:
 
     @property
     def broken(self) -> bool:
-        # Backups have zero printed power and are not broken by the normal
-        # power/damage rule process.
-        return not self.is_backup and (self.power <= 0 or self.damage >= self.power)
+        # Only Forwards are broken for having no power: Backups and many
+        # Monsters print no power at all (power 0). Cards with power are
+        # broken once damage reaches it.
+        if self.power <= 0:
+            return self.is_forward
+        return self.damage >= self.power
 
     @property
     def is_forward(self) -> bool:

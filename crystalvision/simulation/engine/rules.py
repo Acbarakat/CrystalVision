@@ -28,6 +28,7 @@ from .abilities import (
     activated_actions,
     has_keyword,
     resolve_activation,
+    run_lua_effect,
 )
 from .cards import Card
 from .state import GameState, Permanent, Phase, PlayerState, Step
@@ -393,6 +394,12 @@ class Game:
         ):
             player.hand.pop(index)
 
+        self.state.record(f"{player.name} plays {card.code} {card.name}")
+
+        if card.card_type == "Summon":
+            self._resolve_summon(player, card)
+            return
+
         permanent = Permanent(
             card,
             dull=card.card_type == "Backup",
@@ -404,17 +411,30 @@ class Game:
             player.backups.append(permanent)
         elif card.card_type == "Monster":
             player.monsters.append(permanent)
-        elif card.card_type == "Summon":
-            # Summon effects are not implemented yet; it resolves to the
-            # break zone as a no-op.
-            player.break_zone.append(card)
-        self.state.record(f"{player.name} plays {card.code} {card.name}")
+
         self._enforce_field_limits(player)
         if permanent in self._all_permanents(player):
             self.ability_resolver.collect(
                 self, CardEnteredField(self.state.turn_player, permanent)
             )
             self.ability_resolver.resolve_all(self)
+
+    def _resolve_summon(self, player: PlayerState, card: Card) -> None:
+        """Run a Summon's Lua effect, then put it in its owner's Break Zone.
+
+        There is no priority window or stack response yet; the effect resolves
+        immediately. EX Burst is not modelled.
+        """
+        try:
+            from .scripting import get_registry
+        except ImportError:
+            handler = None
+        else:
+            handler = get_registry().handler(card.code, "play")
+
+        if handler is not None:
+            run_lua_effect(self, handler, self.state.turn_player, card)
+        player.break_zone.append(card)
 
     def _declare_attack(self, action: Attack) -> None:
         player = self.active_player()

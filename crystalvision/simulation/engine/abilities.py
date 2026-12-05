@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, TypeAlias
 
 from .actions import Payment
+from .cards import Card
 from .state import Permanent
 
 if TYPE_CHECKING:
@@ -123,17 +124,19 @@ class LuaTarget:
 class LuaEffectContext:
     """Context passed to a Lua ability handler."""
 
-    def __init__(self, game: Game, controller: int, source: Permanent) -> None:
+    def __init__(self, game: Game, controller: int, source: Permanent | Card) -> None:
         self.game = game
         self.controller = controller
-        self.source_permanent = source
+        self.source_card = source
 
-    def source(self) -> LuaTarget:
-        return LuaTarget(self.game, self.source_permanent)
+    def source(self) -> LuaTarget | None:
+        if not isinstance(self.source_card, Permanent):
+            return None
+        return LuaTarget(self.game, self.source_card)
 
     def _choose(self, refs: tuple[PermanentRef, ...]) -> LuaTarget | None:
         reference = self.game.ability_resolver.target_selector(
-            self.game, self.controller, self.source_permanent, refs
+            self.game, self.controller, self.source_card, refs
         )
         if reference is None:
             return None
@@ -166,43 +169,16 @@ class LuaEffectContext:
 
 
 def run_lua_effect(
-    game: Game, handler: Any, controller: int, source: Permanent
+    game: Game, handler: Any, controller: int, source: Permanent | Card
 ) -> None:
     handler(LuaEffectContext(game, controller, source))
 
 
-def _grant_brave_until_end_of_turn(
-    game: Game, _controller: int, _source: Permanent, target: PermanentRef | None
-) -> None:
-    if target is not None:
-        game.resolve_permanent(target).temporary_keywords["Brave"] = game.state.turn
-
-
-def _grant_haste_until_end_of_turn(
-    game: Game, _controller: int, _source: Permanent, target: PermanentRef | None
-) -> None:
-    if target is not None:
-        game.resolve_permanent(target).temporary_keywords["Haste"] = game.state.turn
-
-
-GEOMANCER_BRAVE = AbilityDefinition(
-    id="1-115C:enters-grant-brave",
-    card_code="1-115C",
-    trigger=CardEnteredField,
-    target_forwards=True,
-    effect=_grant_brave_until_end_of_turn,
-)
-RED_MAGE_HASTE = AbilityDefinition(
-    id="1-121C:dull-pay-lightning-grant-haste",
-    card_code="1-121C",
-    cp_cost=("Lightning",),
-    dull_source=True,
-    target_forwards=True,
-    effect=_grant_haste_until_end_of_turn,
-)
-
-TRIGGERED_ABILITIES = {GEOMANCER_BRAVE.id: GEOMANCER_BRAVE}
-ACTIVATED_ABILITIES = {RED_MAGE_HASTE.id: RED_MAGE_HASTE}
+# Cards normally live as Lua scripts in crystalvision/simulation/cards/.
+# These registries remain as an extension point for Python-defined abilities
+# (and for tests); they are empty by default.
+TRIGGERED_ABILITIES: dict[str, AbilityDefinition] = {}
+ACTIVATED_ABILITIES: dict[str, AbilityDefinition] = {}
 
 
 def has_keyword(permanent: Permanent, keyword: str, turn: int) -> bool:
@@ -338,23 +314,34 @@ def _field_sources(player):
             yield zone, index, permanent
 
 
+def _lua_registry():
+    """Return the Lua card registry, or None when lupa is unavailable."""
+    try:
+        from .scripting import get_registry
+    except ImportError:
+        return None
+    return get_registry()
+
+
 def activated_actions(game: Game) -> list[ActivateAbility]:
     """Build actions for affordable activations and their valid targets."""
     controller = game.state.turn_player
     player = game.state.players[controller]
     targets = legal_targets(game, controller)
     actions: list[ActivateAbility] = []
+    registry = _lua_registry()
 
     for zone, source_index, source in _field_sources(player):
         if source.dull:
             continue
+        excluded = source_index if zone == "backups" else None
+
         for definition in ACTIVATED_ABILITIES.values():
             if definition.card_code != source.card.code:
                 continue
             ability_targets = targets if definition.target_forwards else (None,)
             if definition.target_forwards and not targets:
                 continue
-            excluded = source_index if zone == "backups" else None
             for payment in game.ability_payments(
                 definition.cp_cost, excluded_backup=excluded
             ):
@@ -367,33 +354,61 @@ def activated_actions(game: Game) -> list[ActivateAbility]:
                             payment,
                         )
                     )
+
+        lua_ability = registry.activated(source.card.code) if registry else None
+        if lua_ability is not None and lua_ability.handler is not None:
+            for payment in game.ability_payments(
+                lua_ability.cp_cost, excluded_backup=excluded
+            ):
+                actions.append(
+                    ActivateAbility(
+                        lua_ability.id,
+                        PermanentRef(controller, zone, source_index),
+                        None,
+                        payment,
+                    )
+                )
     return actions
 
 
 def resolve_activation(game: Game, action: ActivateAbility) -> None:
     """Pay costs, then place and resolve the activated ability."""
     definition = ACTIVATED_ABILITIES.get(action.ability_id)
-    if definition is None or definition.effect is None:
+    registry = _lua_registry()
+    lua_ability = (
+        registry.activated_by_id(action.ability_id) if registry is not None else None
+    )
+    if definition is None and lua_ability is None:
         raise ValueError(f"Unknown activated ability: {action.ability_id}")
+
     source = game.resolve_permanent(action.source)
-    if definition.dull_source and source.dull:
+    cp_cost = definition.cp_cost if definition is not None else lua_ability.cp_cost
+    dull_source = (
+        definition.dull_source if definition is not None else lua_ability.dull_source
+    )
+    target_forwards = definition.target_forwards if definition is not None else False
+
+    if dull_source and source.dull:
         raise ValueError("The ability source cannot pay its dull cost")
-    if source.card.code != definition.card_code:
+    if source.card.code != action.ability_id.split(":")[0]:
         raise ValueError("The ability source no longer matches")
-    if definition.target_forwards:
+    if target_forwards:
         if action.target is None or action.target not in legal_targets(
             game, action.source.player
         ):
             raise ValueError("The ability target is no longer legal")
     excluded = action.source.index if action.source.zone == "backups" else None
-    if not game.can_pay_ability(
-        definition.cp_cost, action.payment, excluded_backup=excluded
-    ):
+    if not game.can_pay_ability(cp_cost, action.payment, excluded_backup=excluded):
         raise ValueError("The ability cost cannot be paid")
 
     game.pay_ability(action.payment)
-    if definition.dull_source:
+    if dull_source:
         source.dull = True
+
+    if lua_ability is not None:
+        run_lua_effect(game, lua_ability.handler, action.source.player, source)
+        return
+
     game.ability_resolver.stack.append(
         PendingAbility(
             definition, action.source.player, source, None, target=action.target
