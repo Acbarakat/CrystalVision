@@ -96,7 +96,7 @@ class PygameUI:
         width, height = screen.get_size()
 
         panel_width = min(PANEL_WIDTH, width - 2 * PANEL_MARGIN)
-        panel_height = min(height - 2 * PANEL_MARGIN, len(actions) * ROW_HEIGHT + 90)
+        panel_height = min(height - 2 * PANEL_MARGIN, len(actions) * ROW_HEIGHT + 130)
         x = (width - panel_width) // 2
         y = (height - panel_height) // 2
 
@@ -117,6 +117,41 @@ class PygameUI:
                 pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
             label = action_label(self.game, action)
             self.renderer.inner.blit_text(label, row.x + 8, row.y + 5, size=18)
+
+        detail = self._selected_detail(actions)
+        if detail:
+            header, text = detail
+            detail_y = y + 44 + len(actions) * ROW_HEIGHT + 10
+            self.renderer.inner.blit_text(
+                header, x + 16, detail_y, size=18, color=(230, 190, 80)
+            )
+            self.renderer.inner.blit_text(
+                text[:110], x + 16, detail_y + 22, size=16, color=(210, 210, 215)
+            )
+
+    def _card_for_action(self, action: Action):
+        player = self.game.active_player()
+        match action:
+            case PlayCard():
+                return player.hand[action.hand_index]
+            case Attack():
+                return player.forwards[action.forward_index].card
+            case Block():
+                return self.game.opponent().forwards[action.forward_index].card
+        return None
+
+    def _selected_detail(self, actions: Sequence[Action]) -> tuple[str, str] | None:
+        if not 0 <= self.selected < len(actions):
+            return None
+        card = self._card_for_action(actions[self.selected])
+        if card is None:
+            return None
+        element = card.element or "Colorless"
+        header = (
+            f"{card.code} {card.name} - {card.card_type} {element} "
+            f"cost {card.cost} power {card.power}"
+        )
+        return header, card.text or "(no effect text)"
 
     def _draw_log(self) -> None:
         """Show the most recent game events near the center line."""

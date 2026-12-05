@@ -78,6 +78,21 @@ def test_action_labels(ui):
     assert action_label(game, EndTurn()) == "End turn"
 
 
+def test_selected_detail_shows_card(ui):
+    game = ui.game
+    game.active_player().hand = [make_card("DETAIL", cost=2)]
+    actions = [PlayCard(0, Payment()), EndTurn()]
+
+    ui.selected = 0
+    header, text = ui._selected_detail(actions)
+    assert "DETAIL" in header
+    assert "Forward" in header
+    assert text == "(no effect text)"
+
+    ui.selected = 1
+    assert ui._selected_detail(actions) is None
+
+
 def test_event_navigation_and_choice(ui):
     pygame = ui.renderer.pygame
     actions = [Pass(), EndTurn()]
