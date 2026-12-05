@@ -1,0 +1,48 @@
+# Card Scripting: Lua vs Python DSL
+
+Decision notes for implementing individual card abilities. This is a first
+recommendation, not final; the owner should confirm it.
+
+## Options
+
+| Option | What it looks like | Pros | Cons |
+| --- | --- | --- | --- |
+| Per-card Python handlers | `@register("1-021H")` functions calling engine effects | Full power, pytest-native, type-checked, no new runtime | Card scripts can do anything; no data separation |
+| Declarative effect DSL | `Ability(trigger=ENTER_FIELD, effect=[DealDamage(target, 4000)])` | Data-shaped, easy to test/serialize, safe | Complex cards need an escape hatch |
+| Lua via `lupa` | Per-card `.lua` scripts executed by a host API | Proven in other TCGs, hot reload, non-Python contributors | Second language + C extension, weak typing, needs sandboxing |
+| Hybrid | DSL for common effects, Python handler fallback | Covers most cards declaratively, keeps an escape hatch | Two paths to document |
+
+## Library maintenance (checked 2026-12-05)
+
+| Library | Latest | Last release | Repo activity | Stars | Open issues | License |
+| --- | --- | --- | --- | --- | --- | --- |
+| lupa | 2.8 | 2026-04-15 | pushed 2026-11-12 | 1.2k | 65 | MIT |
+| simpleeval | 1.0.8 | 2026-09-12 | pushed 2026-10-25 | 619 | 27 | MIT |
+| asteval | 1.0.10 | 2026-08-21 | pushed 2026-11-25 | 226 | 0 | MIT |
+| RestrictedPython | 9.0 | recent | pushed 2026-11-04 | 750 | 15 | ZPL |
+| lark | 1.3.1 | 2025-10-27 | pushed 2026-12-04 | 6k | 209 | MIT |
+| pydantic | 2.14.4 | 2026-11-19 | pushed 2026-12-05 | 30k | 665 | MIT |
+
+All are actively maintained. `lupa` is the only serious Lua embedding for
+Python; `pydantic`/`lark` are the mainstream Python DSL building blocks.
+`simpleeval`/`asteval`/`RestrictedPython` only matter if card scripts become
+untrusted input (for example LLM-generated or user-authored cards).
+
+## Recommendation
+
+Start with the **hybrid Python DSL**:
+
+1. Typed effect objects (dataclasses or pydantic models) for the common
+   patterns: draw, damage, power change, dull/activate, restrictions,
+   search, break.
+2. A trigger/resolver layer keyed by event windows (see `docs/abilities.md`).
+3. Per-card Python handlers registered by card code for the long tail.
+
+Reasons: card scripts stay first-party code, so sandboxing is not the primary
+problem; pytest and type checking cover the whole card library; there is no
+second language or C extension to build on Windows/Linux; and most of the
+first 15 cards are expressible as data.
+
+Revisit Lua (`lupa`) only if non-Python contributors or hot-reloaded,
+user-authored card scripts become a goal. Adding Lua later is feasible because
+the engine interface, not the script language, carries the rules.
