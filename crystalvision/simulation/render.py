@@ -1,0 +1,567 @@
+import os
+from functools import cached_property, cache
+from typing import Tuple, Dict, Any, Protocol
+
+import pygame
+import numpy as np
+import pandas as pd
+from pettingzoo.classic.rlcard_envs.rlcard_utils import (
+    calculate_height,
+    calculate_offset,
+    calculate_width,
+    get_font,
+    get_image,
+)
+
+
+class CardView(Protocol):
+    """Read-only view of a card needed for rendering."""
+
+    code: str
+    name: str
+    power: int
+
+
+class PermanentView(Protocol):
+    """Read-only view of a field permanent needed for rendering."""
+
+    card: CardView
+    dull: bool
+    power: int
+    damage: int
+
+
+class PlayerView(Protocol):
+    """Read-only view of a player needed for rendering."""
+
+    name: str
+    hand: list
+    deck: list
+    damage_zone: list
+    break_zone: list
+    forwards: list
+    backups: list
+    monsters: list
+
+    @property
+    def damage(self) -> int: ...
+
+
+class GameStateView(Protocol):
+    """Read-only view of the game state needed for rendering."""
+
+    players: list
+    turn: int
+    turn_player: int
+    phase: Any
+    step: Any
+    winner: int | None
+    draw: bool
+
+
+class FFTCGRender:
+    """Pygame renderer for FFTCG game states.
+
+    Consumes a small read-only view (``GameStateView``) rather than importing
+    any engine or environment internals. Cached surfaces are treated as
+    immutable: callers always receive scaled copies.
+    """
+
+    def __init__(self, screen_height: int, render_mode: str) -> None:
+        self.screen_height = screen_height
+        self.render_mode = render_mode
+        # Fonts are needed for placeholders and labels; this does not
+        # create a display, so rgb_array stays headless.
+        pygame.font.init()
+
+    def __repr__(self) -> str:
+        return (
+            f"<FFTCGRender (size: {self.screen_height}x{self.screen_width}, "
+            f"render_mode: {self.render_mode})>"
+        )
+
+    @cached_property
+    def screen(self) -> pygame.Surface:
+        if self.render_mode == "human":
+            screen = pygame.display.set_mode((self.screen_width, self.screen_height))
+            pygame.display.set_caption("FFTCG 1v1")
+            return screen
+        return pygame.Surface((self.screen_width, self.screen_height))
+
+    @cached_property
+    def screen_width(self) -> int:
+        return int(self.screen_height * (1 / 20) + 3.5 * (self.screen_height * 1 / 2))
+
+    @cached_property
+    def tile_size(self) -> int:
+        # Setup dimensions for card size and setup for colors
+        return self.screen_height * 2 // 10
+
+    def draw_borders(self, x, y, width, height, bw, color):
+        pygame.draw.line(
+            self.screen, color, (x - bw // 2 + 1, y), (x + width + bw // 2, y), bw
+        )
+        pygame.draw.line(
+            self.screen,
+            color,
+            (x - bw // 2 + 1, y + height),
+            (x + width + bw // 2, y + height),
+            bw,
+        )
+        pygame.draw.line(
+            self.screen, color, (x, y - bw // 2 + 1), (x, y + height + bw // 2), bw
+        )
+        pygame.draw.line(
+            self.screen,
+            color,
+            (x + width, y - bw // 2 + 1),
+            (x + width, y + height + bw // 2),
+            bw,
+        )
+
+    def render(self, player1_state: Dict[str, Any], player2_state: Dict[str, Any]):
+        bg_color = (7, 99, 36)
+        white = (255, 255, 255)
+        self.screen.fill(bg_color)
+
+        # center divider
+        pygame.draw.line(
+            self.screen,
+            white,
+            (0, self.screen_height // 2),
+            (self.screen_width, self.screen_height // 2),
+        )
+
+        self.render_player1(player1_state)
+        self.render_player2(player2_state)
+
+    def render_player1(self, state: Dict[str, Any]):
+        # print(state)
+        self.render_player_title(0, f"Player 1 - {state['deck'].attrs['name']}")
+        self.render_player_hand(0, state["hand"])
+        self.render_player_deck(0, state["deck"])
+        self.render_player_damage_zone(0, state["damage_zone"])
+        self.render_player_break_zone(0, state["break_zone"])
+
+    def render_player2(self, state: Dict[str, Any]):
+        self.render_player_title(1, f"Player 2 - {state['deck'].attrs['name']}")
+        self.render_player_hand(1, state["hand"])
+        self.render_player_deck(1, state["deck"])
+        self.render_player_damage_zone(1, state["damage_zone"])
+        self.render_player_break_zone(1, state["break_zone"])
+
+    @cache
+    def get_font(self, font_name: str, font_size: int) -> pygame.font.Font:
+        return get_font(font_name, font_size)
+
+    @property
+    def possible_agents(self):
+        return ["player1", "player2"]
+
+    def render_player_title(
+        self, i: int, title: str, color: Tuple[int] = (255, 255, 255)
+    ):
+        # Load and blit text for player name
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), 36)
+        text = font.render(title, True, color)
+        textRect = text.get_rect()
+        offset = calculate_height(
+            self.screen_height,
+            4,
+            1 if i % 2 == 1 else 3,
+            self.tile_size,
+            -(22 / 20) if i % 2 == 1 else (23 / 20),
+        )
+
+        textRect.center = (
+            (
+                self.screen_width
+                / (np.ceil(len(self.possible_agents) / 2) + 1)
+                * np.ceil((i + 1) / 2)
+            ),
+            offset,
+        )
+
+        self.screen.blit(text, textRect)
+
+    @cached_property
+    def card_image_dir(self) -> str:
+        return os.path.join(os.path.dirname(__file__), "..", "..", "data", "thumb")
+
+    @cache
+    def get_card_source(self, card_code: str) -> pygame.Surface:
+        """Load and cache the unscaled card image (or a placeholder).
+
+        The returned surface is shared and must be treated as immutable.
+        """
+        card_path = os.path.join(self.card_image_dir, f"{card_code}_eg.jpg")
+        if os.path.exists(card_path):
+            try:
+                return get_image(card_path)
+            except (FileNotFoundError, OSError, pygame.error):
+                pass
+        # The image dataset is local-only; use a stable-size placeholder.
+        return self.get_placeholder_image(card_code)
+
+    def get_card_image(self, card_code: str) -> pygame.Surface:
+        """Return a scaled copy of the card image."""
+        return pygame.transform.scale(
+            self.get_card_source(card_code),
+            (int(self.tile_size * (142 / 197)), int(self.tile_size)),
+        )
+
+    @cache
+    def get_placeholder_image(self, card_code: str) -> pygame.Surface:
+        surface = pygame.Surface((179, 250))
+        surface.fill((55, 55, 70))
+        pygame.draw.rect(surface, (220, 220, 230), surface.get_rect(), 4)
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), 32)
+        text = font.render(card_code, True, (235, 235, 240))
+        surface.blit(text, text.get_rect(center=(surface.get_width() // 2, 60)))
+        return surface
+
+    def render_player_hand(self, i: int, hand: pd.DataFrame, tile_scale: int = 31):
+        for j, card in hand.iterrows():
+            card_img = self.get_card_image(card["code"])
+            # Players with even id go above public cards
+            offset = calculate_height(
+                self.screen_height,
+                4,
+                1 if i % 2 == 1 else 3,
+                self.tile_size,
+                -1 if i % 2 == 1 else 0,
+            )
+
+            self.screen.blit(
+                card_img,
+                (
+                    (
+                        calculate_width(
+                            self.possible_agents,
+                            self.screen_width,
+                            i,
+                            self.tile_size,
+                            tile_scale=tile_scale,
+                        )
+                        - calculate_offset(hand, j, self.tile_size)
+                    ),
+                    offset,
+                ),
+            )
+
+    def render_player_deck(
+        self,
+        i: int,
+        deck: pd.DataFrame,
+        tile_scale: int = 31,
+        color: Tuple[int] = (255, 255, 255),
+    ):
+        # TODO: Render a box if deck is empty
+        card_img = self.get_card_image(deck.iloc[0]["code"])
+        offset = calculate_height(
+            self.screen_height,
+            4,
+            1 if i % 2 == 1 else 3,
+            self.tile_size,
+            # 0 if i % 2 == 1 else -1
+            (2 / 20) if i % 2 == 1 else -(23 / 20),
+        )
+        base = calculate_width(
+            self.possible_agents,
+            self.screen_width,
+            i,
+            self.tile_size,
+            tile_scale=tile_scale,
+        )
+
+        self.screen.blit(
+            card_img,
+            (
+                (
+                    base
+                    - calculate_offset(
+                        self.possible_agents, -4 if i % 2 == 1 else 5, self.tile_size
+                    )
+                ),
+                offset,
+            ),
+        )
+
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), 24)
+        text = font.render(f"Deck ({deck.shape[0]})", True, color)
+        textRect = text.get_rect()
+
+        offset = calculate_height(
+            self.screen_height,
+            4,
+            1 if i % 2 == 1 else 3,
+            self.tile_size,
+            # 0 if i % 2 == 1 else -1
+            (1 / 20) if i % 2 == 1 else -(1.5 / 20),
+        )
+        textRect.center = (
+            (
+                base
+                - calculate_offset(
+                    self.possible_agents, -3.55 if i % 2 == 1 else 5.45, self.tile_size
+                )
+            ),
+            offset,
+        )
+
+        self.screen.blit(text, textRect)
+
+    def render_player_break_zone(
+        self,
+        i: int,
+        break_zone: pd.DataFrame,
+        tile_scale: int = 31,
+        color: Tuple[int] = (255, 255, 255),
+    ):
+        # TODO: Render a box if deck is empty
+        card_img = None
+        if not break_zone.empty:
+            card_img = self.get_card_image(break_zone.iloc[0]["code"])
+
+        offset = calculate_height(
+            self.screen_height,
+            4,
+            1 if i % 2 == 1 else 3,
+            self.tile_size,
+            -(22 / 20) if i % 2 == 1 else (1 / 20),
+        )
+        base = calculate_width(
+            self.possible_agents,
+            self.screen_width,
+            i,
+            self.tile_size,
+            tile_scale=tile_scale,
+        )
+
+        x = base - calculate_offset(
+            self.possible_agents, -4 if i % 2 == 1 else 5, self.tile_size
+        )
+
+        if card_img:
+            self.screen.blit(
+                card_img,
+                (
+                    x,
+                    offset,
+                ),
+            )
+        else:
+            # TODO: Get height and width dynamically
+            self.draw_borders(x, offset, 172, 240, 5, color)
+
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), 24)
+        text = font.render(f"Break Zone ({break_zone.shape[0]})", True, color)
+        textRect = text.get_rect()
+
+        offset = calculate_height(
+            self.screen_height,
+            4,
+            1 if i % 2 == 1 else 3,
+            self.tile_size,
+            -(23.5 / 20) if i % 2 == 1 else (23 / 20),
+        )
+        textRect.center = (
+            (
+                base
+                - calculate_offset(
+                    self.possible_agents, -3.55 if i % 2 == 1 else 5.45, self.tile_size
+                )
+            ),
+            offset,
+        )
+
+        self.screen.blit(text, textRect)
+
+    def render_player_damage_zone(
+        self,
+        i: int,
+        damage_zone: pd.DataFrame,
+        tile_scale: int = 31,
+        color: Tuple[int] = (255, 255, 255),
+    ):
+        base = calculate_width(
+            self.possible_agents,
+            self.screen_width,
+            i,
+            self.tile_size,
+            tile_scale=tile_scale,
+        )
+
+        for j in range(7):
+            card_img = None
+            j = j if i % 2 == 1 else -j
+            if abs(j) < damage_zone.shape[0]:
+                card_img = self.get_card_image(damage_zone.iloc[j]["code"])
+                card_img = pygame.transform.rotate(card_img, 90)
+
+            offset = calculate_height(
+                self.screen_height,
+                4,
+                1 if i % 2 != 1 else 3,
+                self.tile_size,
+                (j - 3) * 0.25,
+            )
+
+            x = base - calculate_offset(
+                self.possible_agents, -4 if i % 2 == 1 else 5, self.tile_size
+            )
+
+            if card_img:
+                self.screen.blit(
+                    card_img,
+                    (
+                        x,
+                        offset,
+                    ),
+                )
+            else:
+                # TODO: Get height and width dynamically
+                self.draw_borders(x, offset, 240, 172, 5, color)
+
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), 24)
+        text = font.render(f"Damage Zone ({damage_zone.shape[0]})", True, color)
+        textRect = text.get_rect()
+
+        offset = calculate_height(
+            self.screen_height,
+            4,
+            1 if i % 2 == 1 else 3,
+            self.tile_size,
+            -(23.5 / 20) if i % 2 != 1 else (23 / 20),
+        )
+        textRect.center = (
+            (
+                base
+                - calculate_offset(
+                    self.possible_agents, -3.55 if i % 2 != 1 else 5.45, self.tile_size
+                )
+            ),
+            offset,
+        )
+
+        self.screen.blit(text, textRect)
+
+    # ------------------------------------------------------------------
+    # Basic engine rendering (crystalvision.simulation.engine)
+    # ------------------------------------------------------------------
+    def blit_text(
+        self,
+        text: str,
+        x: int,
+        y: int,
+        size: int = 24,
+        color: Tuple[int] = (255, 255, 255),
+    ) -> None:
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), size)
+        self.screen.blit(font.render(str(text), True, color), (x, y))
+
+    def blit_card(self, card_code: str, x: int, y: int, height: int) -> int:
+        """Draw a card image scaled to ``height``; return its width."""
+        img = self.get_card_image(card_code)
+        ratio = height / img.get_height()
+        img = pygame.transform.smoothscale(
+            img, (max(1, int(img.get_width() * ratio)), height)
+        )
+        self.screen.blit(img, (x, y))
+        return img.get_width()
+
+    def _row_y(self, i: int, distance: int, height: int) -> int:
+        """Y of a row's top, measured ``distance`` from the outer edge."""
+        if i == 0:  # bottom player
+            return self.screen_height - distance - height
+        return distance
+
+    def render_game(self, state) -> None:
+        """Render a ``GameState`` from the basic engine."""
+        bg_color = (7, 99, 36)
+        white = (255, 255, 255)
+        self.screen.fill(bg_color)
+        pygame.draw.line(
+            self.screen,
+            white,
+            (0, self.screen_height // 2),
+            (self.screen_width, self.screen_height // 2),
+        )
+
+        for i, player in enumerate(state.players):
+            self.render_engine_player(i, player, state)
+
+        header = f"Turn {state.turn} - {state.phase.value}"
+        if state.step is not None:
+            header += f" - {state.step.value}"
+        if state.winner is not None:
+            header += f" - {state.players[state.winner].name} wins"
+        elif state.draw:
+            header += " - Draw"
+        self.blit_text(header, 16, self.screen_height // 2 - 14, size=22)
+
+    def render_engine_player(self, i: int, player, state) -> None:
+        marker = "  <- turn" if state.turn_player == i else ""
+        self.blit_text(
+            f"Player {i + 1} - {player.name}{marker}",
+            20,
+            self._row_y(i, 6, 30),
+            size=28,
+        )
+
+        # Hand
+        y = self._row_y(i, 42, 84)
+        x = 20
+        for card in player.hand:
+            x += 36
+            self.blit_card(card.code, x, y, 84)
+
+        # Field
+        rows = (
+            ("Backups", player.backups, 54),
+            ("Forwards", player.forwards, 90),
+            ("Monsters", player.monsters, 60),
+        )
+        distance = 140
+        for label, permanents, height in rows:
+            y = self._row_y(i, distance, height)
+            self.blit_text(label, 10, y + height // 3, size=18, color=(200, 200, 200))
+            x = 120
+            for permanent in permanents:
+                width = self.blit_card(permanent.card.code, x, y, height)
+                if permanent.card.is_forward:
+                    self.blit_text(f"{permanent.power}", x + 4, y + height - 18, 16)
+                    if permanent.damage:
+                        self.blit_text(
+                            f"-{permanent.damage}",
+                            x + width - 24,
+                            y + height - 18,
+                            16,
+                            (255, 120, 120),
+                        )
+                if permanent.dull:
+                    self.blit_text("dull", x + 4, y + 2, 14, (255, 220, 120))
+                x += width + 6
+            distance += height + 14
+
+        # Damage zone, deck and break zone near the center line
+        y = self._row_y(i, distance + 6, 60)
+        x = 20
+        for card in player.damage_zone:
+            x += 24
+            self.blit_card(card.code, x, y, 54)
+        self.blit_text(f"Damage ({player.damage})", x + 60, y + 18, size=20)
+
+        deck_x = self.screen_width - 300
+        if player.deck:
+            self.blit_card(player.deck[0].code, deck_x, y, 54)
+        self.blit_text(f"Deck ({len(player.deck)})", deck_x, y + 58, size=18)
+
+        break_x = self.screen_width - 160
+        if player.break_zone:
+            self.blit_card(player.break_zone[-1].code, break_x, y, 54)
+        self.blit_text(f"Break ({len(player.break_zone)})", break_x, y + 58, size=18)
+
+
+# Backwards-compatible name used by the legacy PettingZoo/rlcard env.
+FFTCG1v1Render = FFTCGRender

@@ -330,16 +330,55 @@ def test_pygame_renderer_human_mode(monkeypatch):
 def test_pygame_renderer_rgb_array(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     pytest.importorskip("pygame")
+    import pygame
+
     from crystalvision.simulation.engine.render import PygameRenderer
 
     game = make_game()
     renderer = PygameRenderer(game, render_mode="rgb_array", screen_height=400)
     try:
+        # rgb_array must not create a display.
+        assert pygame.display.get_surface() is None
+
         frame = renderer.render()
         # screen_width = 400/20 + 3.5 * 400/2 = 720
         assert frame.shape == (400, 720, 3)
+        # Channel order is RGB: the corner is the green table color.
+        assert tuple(frame[0, 0]) == (7, 99, 36)
     finally:
         renderer.close()
+
+
+def test_engine_render_import_does_not_import_pygame():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; import crystalvision.simulation.engine.render; "
+        "assert 'pygame' not in sys.modules, "
+        "sorted(m for m in sys.modules if 'pygame' in m); print('ok')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_renderer_placeholder_for_missing_card(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.render import FFTCGRender
+
+    renderer = FFTCGRender(400, render_mode="rgb_array")
+
+    source = renderer.get_card_source("ZZ-NOPE")
+    assert source.get_size() == (179, 250)
+
+    scaled = renderer.get_card_image("ZZ-NOPE")
+    assert scaled.get_height() == renderer.tile_size
+    # Repeated calls return equal-sized copies, not a growing cached surface.
+    assert renderer.get_card_image("ZZ-NOPE").get_size() == scaled.get_size()
 
 
 def test_pettingzoo_env_plays(monkeypatch):

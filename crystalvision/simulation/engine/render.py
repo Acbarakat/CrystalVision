@@ -1,11 +1,11 @@
 """Pygame board rendering for the basic FFTCG engine.
 
 This is a thin driver around
-:class:`crystalvision.simulation.env.render.FFTCG1v1Render`, which owns the
-actual board drawing (card images with a placeholder fallback, zones and
-field rows). It supports the PettingZoo-style render modes ``"human"`` (a
-window) and ``"rgb_array"`` (an off-screen surface returned as a numpy
-array), which makes it usable headlessly and in the AEC environment.
+:class:`crystalvision.simulation.render.FFTCGRender`, which owns the actual
+board drawing (card images with a placeholder fallback, zones and field
+rows). It supports the PettingZoo-style render modes ``"human"`` (a window)
+and ``"rgb_array"`` (an off-screen surface returned as a numpy array), which
+makes it usable headlessly and in the AEC environment.
 """
 
 from __future__ import annotations
@@ -33,12 +33,14 @@ class PygameRenderer:
 
         import pygame
 
-        from ..env.render import FFTCG1v1Render
+        from ..render import FFTCGRender
 
         self.pygame = pygame
         self.game = game
         self.render_mode = render_mode
 
+        # pygame.init() does not create a display; only "human" mode does,
+        # so "rgb_array" works headlessly.
         pygame.init()
         if render_mode == "human":
             pygame.display.set_caption(caption)
@@ -46,7 +48,7 @@ class PygameRenderer:
         else:
             self.clock = None
 
-        self.inner = FFTCG1v1Render(screen_height, render_mode=render_mode)
+        self.inner = FFTCGRender(screen_height, render_mode=render_mode)
 
     def render(self):
         """Draw the board; return an RGB array in ``rgb_array`` mode."""
