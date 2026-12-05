@@ -319,7 +319,7 @@ def test_pygame_renderer_human_mode(monkeypatch):
     from crystalvision.simulation.engine.render import PygameRenderer
 
     game = make_game()
-    renderer = PygameRenderer(game, render_mode="human", size=(400, 300))
+    renderer = PygameRenderer(game, render_mode="human", screen_height=400)
     try:
         assert renderer.render() is None
         assert renderer.handle_events() is True
@@ -333,10 +333,11 @@ def test_pygame_renderer_rgb_array(monkeypatch):
     from crystalvision.simulation.engine.render import PygameRenderer
 
     game = make_game()
-    renderer = PygameRenderer(game, render_mode="rgb_array", size=(320, 200))
+    renderer = PygameRenderer(game, render_mode="rgb_array", screen_height=400)
     try:
         frame = renderer.render()
-        assert frame.shape == (200, 320, 3)
+        # screen_width = 400/20 + 3.5 * 400/2 = 720
+        assert frame.shape == (400, 720, 3)
     finally:
         renderer.close()
 
@@ -364,7 +365,7 @@ def test_pettingzoo_env_plays(monkeypatch):
         legal = [index for index, allowed in enumerate(mask) if allowed]
         assert legal, "agent should have legal actions"
         frame = aec.render()
-        assert frame.shape == (800, 1200, 3)
+        assert frame.shape == (1200, 2160, 3)
         aec.step(legal[0])
         steps += 1
     aec.close()
