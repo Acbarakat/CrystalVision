@@ -20,9 +20,9 @@ card database. Rule references are Comprehensive Rules v3.3.
 
 Researcher cross-check: all 39 codes and every card fact match
 `fftcg_data.csv`; no code in either deck is on the current ban list, has
-errata other than **1-165C Knight** (and 1-106C inside FFVII, current
-text used here), or is a Limit Break card; **8 EX Burst** unique cards;
-**5 special-ability `《S》`** cards; no party-only extras beyond 1-165C.
+errata other than **1-165C Knight in FFX** (and 1-106C inside FFVII;
+current text used here), or is a Limit Break card; **8 EX Burst** unique cards;
+**5 special-ability `《S》`** cards; no party-only extras beyond 1-165C Knight.
 
 **Format note:** both starter decks are prebuilt **limited** products
 (50 cards each, ~39 unique codes). **2016_FFX has `1-077C` twice with
