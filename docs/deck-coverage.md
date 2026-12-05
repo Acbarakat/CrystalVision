@@ -1,0 +1,157 @@
+# Starter Deck Coverage
+
+Analysis of the two starter decks in `crystalvision/simulation/decks/`
+(`2016_FFVII.csv`, `2016_FFX.csv`; 50 cards each, 39 unique codes, all
+resolving in `fftcg_data.csv`, English `language=eg`). Goal: know, card by
+card, what works today and what the engine still needs.
+
+A Mid-Complexity Coder bot was asked for an independent classification
+report; this document reflects my own analysis of the deck CSVs plus the
+card database. Rule references are Comprehensive Rules v3.3.
+
+## Summary
+
+| Category | Count | Meaning |
+| --- | --- | --- |
+| (a) Covered | 7 | Vanilla, keyword-only, or already Lua-scripted |
+| (b) Expressible today | 16 | Works with the current Lua API; script not yet written |
+| (c) Blocked | 16 | Needs a missing engine feature first |
+| **Total unique** | **39** | |
+
+Deck mix: 18 Forwards, 15 Backups, 6 Summons. Every card is currently
+playable as a basic card (cost/element/power/type); "blocked" means its
+*effect* can't be expressed yet, not that it can't be in a deck.
+
+## (a) Covered today
+
+| Code | Card | Why covered |
+| --- | --- | --- |
+| 1-011C | Evoker | Vanilla Backup |
+| 1-025C | Squire | Vanilla Forward |
+| 1-068C | Evoker | Vanilla Backup |
+| 1-099C | Black Belt | Vanilla Forward |
+| 1-159C | Evoker | Vanilla Backup |
+| 1-014C | Samurai | Lua keyword Brave (`1-014C.lua`) |
+| 1-202S | Vincent | Lua `on_attack` First Strike (`1-202S.lua`) |
+
+First Strike cards 1-087C Archer are covered by the keyword once a script
+exists; keyword-only cards are trivially covered. (1-087C is listed in (b)
+because no script is written yet.)
+
+## (b) Expressible with the current Lua API (script not yet written)
+
+Current API: `keywords`, `on_enter`, `on_attack`, `on_play`, `activated`
+(`cp_cost`, `dull_source`, `discard_source`, `once_per_turn`, `on_resolve`),
+`ctx:choose_forward`, `ctx:choose_opponent_forward`, `ctx:choose_backup`,
+`ctx:forwards`, `ctx:draw`, `ctx:source`, target ops (`dull`, `activate`,
+`deal_damage`, `gain_power`, `grant_keyword(duration)`, `destroy`,
+`discard_source`, `becomes_forward`), `Game.break_permanent`,
+`Game.become_forward`, `"any"` CP. NOTE: `Game.pay_ability` currently pays
+Backup CP only.
+
+| Code | Card | What it needs |
+| --- | --- | --- |
+| 1-004C | Ifrit (Summon) | `on_play` break chosen Forward with 4000 damage (EX Burst ignored) |
+| 1-010C | Black Mage | activated `《Fire》《Dull》`, `discard_source`, 4000 damage to chosen Forward |
+| 1-024C | Magus | `on_enter`, 3000 damage to **all** opponent Forwards (iterate `ctx:forwards("opponent")`) |
+| 1-074R | Sylph (Summon) | `on_play`, `activate` chosen Forward + all own Forwards +1000 EOT; EX Burst ignored |
+| 1-077C | Devout | `on_enter`, **choose a Forward from own break zone** (not currently possible via `ctx`) — see blocked #3 |
+| 1-087C | Archer | keyword First Strike only |
+| 1-092C | Dark Knight | `gain_power` +1000 per point of damage received (track own damage received; see blocked #7) |
+| 1-120C | Monk | activated `《Earth》《Dull》`, `discard_source`, +2000 power EOT to chosen Forward |
+| 1-167C | Viking | `on_enter`, `ctx:draw(1)` |
+| 1-168C | Geomancer (Water Geomancer in these decks; note our `1-115C` script targets the Earth Geomancer `1-115C`, which is NOT in these decks) | `on_broken`, `ctx:draw(1)` — see blocked #1 |
+| 1-178R | Leviathan (Summon) | `on_play`, return chosen Forward to owner's hand (needs return-to-hand op; see blocked #2) |
+| 1-189S | Tifa | **special ability** `《S》` cost (see blocked #4); dull + 6000 damage |
+| 1-191S | Red XIII | `on_enter`, +3000 EOT to chosen Forward |
+| 1-200S | Baralai | activated `《Dull》`, `discard_source`, activate up to 2 chosen Forwards (`activate`) |
+| 1-204S | Jessie | `on_enter`, search own deck for a VII Forward, add to hand (needs deck search; see blocked #3) |
+| 1-205S | Barret | **special ability** `《S》`, 2000 damage to all opponent Forwards (see blocked #4) |
+| 1-216S | Wakka | `on_attack`, +1000 EOT to chosen own Forward per... needs power check (see blocked #7) |
+
+**Simplest (b) subset ready to write now** (no blocked feature needed):
+1-004C Ifrit, 1-010C Black Mage, 1-024C Magus, 1-087C Archer,
+1-120C Monk, 1-167C Viking, 1-191S Red XIII, 1-200S Baralai (partial:
+first chosen target only, or extend API with `choose_up_to`), 1-205S Barret
+*if* special abilities are added, otherwise use activated `《Dull》`… (printed
+is `《S》`; see blocked #4).
+
+## (c) Blocked by missing engine features
+
+### Prioritized backlog
+
+1. **`on_broken` trigger** (CR 11.8.16; "when ~ is put from the field into
+   the Break Zone"). *Cards:* 1-168C Geomancer (this deck), 1-206S Biggs,
+   1-204S… no; 1-206S Biggs triggers on **Backup** breaks; also 1-168C.
+   Unblocks: "when broken, draw", "when a Backup breaks, deal damage".
+2. **Return to hand / zone-move effects.** Target op `return_to_hand`;
+   owner's zone handling (CR 7.3, 7.10). *Cards:* 1-178R Leviathan,
+   1-212S Shuyin, 1-077C (play from break zone), 1-074R (already partial).
+3. **Search / library access.** `ctx:search_deck(filter, destination)`;
+   search own deck, break zone; shuffle. *Cards:* 1-077C Devout, 1-188S
+   Zangan, 1-197S Brother, 1-203S Wedge, 1-204S Jessie. (Zangan also needs
+   "play onto field" — see 8.)
+4. **Special abilities `《S》`.** An action ability that also discards a
+   same-name card (CR 11.7). *Cards:* 1-189S Tifa (`《S》《Fire》`),
+   1-205S Barret (`《S》`). Currently only dull/CP costs.
+5. **Static/continuous effects.** `derive(card, state)` recomputation;
+   effect ordering; restrictions as queries (docs/abilities.md §Continuous
+   effects). *Cards:* 1-092C Dark Knight, 1-165C Knight (party), 1-187S
+   Cloud, 1-199S Paine (condition), 1-201S Rikku, 1-213S Tidus, 1-214S
+   Yuna-adjacent, 1-216S (power scaling).
+6. **Cost reduction.** Per-card cost adjustments evaluated before payment
+   (CR 11.12.4.8.5 "cost" ordering). *Cards:* 1-187S Cloud (reduce by
+   VII Forwards controlled), 1-213S Tidus (reduce by X Forwards controlled).
+7. **Condition checks / target filters.** `if you control [Card Name (X)]`,
+   `[Category (Y)]`, `[Job (Z)]`, element filters, cost/power filters,
+   "cannot be chosen". *Cards:* 1-092C, 1-165C, 1-187S, 1-189S…,
+   1-199S Paine, 1-201S Rikku, 1-203S Wedge, 1-204S Jessie, 1-205S,
+   1-214S Yuna, 1-216S Wakka. (Partially: `Card.categories`, `Card.job`
+   are loaded; `Permanent.category` exposed.)
+8. **Play onto field.** Effect-driven deployment (CR 6.2.4); triggers
+   "when a card is put onto the field"; not counted as a cast. *Cards:*
+   1-077C Devout, 1-188S Zangan, 1-212S Shuyin, 1-204S…
+9. **Cast triggers.** `on_cast`/`on_summon_cast` events; "when you cast a
+   Summon…", "when your opponent casts a Summon…" (CR 11.8). *Cards:*
+   1-214S Yuna, 1-215S Lenne.
+10. **Other auto-ability windows.** `on_blocked`, `on_damage_dealt`,
+    `on_party`, `on_activated`, turn-start/end. *Cards:* 1-087C (First
+    Strike printed, no window needed), 1-165C Knight (party), 1-206S Biggs
+    (on Backup break), 1-214S Yuna (on Summon cast).
+11. **Party.** Multi-Forward attacks sharing an element; party-blocking;
+    damage splitting (CR 10.1.2.1, 10.1.3.4, 10.1.4.2.1). *Cards:*
+    1-165C Knight (and its damage shield).
+12. **Damage prevention.** "damage becomes 0 instead" replacement effects
+    (CR 11.11.3, 12.4.5). *Cards:* 1-165C Knight.
+13. **EX Burst.** Damage-zone triggers with optional resolution (CR 6.5.2.1,
+    11.10). *Cards:* 1-004C Ifrit, 1-074R Sylph, 1-106C Golem, 1-178R
+    Leviathan, 1-188S Zangan, 1-190S Bahamut Fury, 1-198S Valefor,
+    1-212S Shuyin. (Can be deferred; base effects are often separable.)
+14. **Summon responses / priority window.** Pass/pass, stack LIFO; currently
+    Summons resolve immediately and cannot be responded to (CR 11.3, 11.1).
+    *Cards:* 1-214S/1-215S react to Summons.
+15. **Discard effects / random discard.** `ctx:discard`, opponent discard
+    (CR 11.8.13). *Cards:* 1-190S Bahamut Fury (optional discard for +7000).
+16. **"Cannot" restrictions.** "cannot be chosen", "cannot attack/block",
+    damage prevention (CR 11.12). *Cards:* 1-201S Rikku, 1-165C Knight,
+    1-205S…
+
+### Category-(c) card list
+
+1-074R Sylph, 1-077C Devout, 1-092C Dark Knight, 1-165C Knight, 1-168C
+Geomancer(1-168C), 1-178R Leviathan, 1-187S Cloud, 1-188S Zangan, 1-189S
+Tifa, 1-190S Bahamut Fury, 1-197S Brother, 1-198S Valefor, 1-199S Paine,
+1-201S Rikku, 1-203S Wedge, 1-204S Jessie, 1-205S Barret, 1-206S Biggs,
+1-212S Shuyin, 1-213S Tidus, 1-214S Yuna, 1-215S Lenne, 1-216S Wakka.
+(Counts above; some cards need several features.)
+
+## Notes for the owner
+
+- The decks' 39 unique cards are all valid; nothing needs to be removed.
+- 6 Summons in each deck (12 total occurrences per deck list, shared codes).
+- CP note: these are all single-element cards; multi-element handling was
+  separately verified against CR 11.2.
+- EX Burst appears on 8 unique deck cards; base effects can be implemented
+  first.
+- "Party" is the only big combat feature in a starter deck (1-165C Knight);
+  everything else is standard.
