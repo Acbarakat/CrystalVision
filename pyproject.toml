@@ -8,9 +8,6 @@ authors = [{name = "Allonte", email = "angelosheltie@gmail.com"}]
 requires-python = '>=3.12,<3.13'
 dependencies = []
 
-[project.scripts]
-watchdog = "crystalvision.corpus_watchdog:main"
-
 [tool.poetry]
 version = "0.3.2"
 packages = [{include = "crystalvision", from="."}]
@@ -169,6 +166,10 @@ priority = "explicit"
 # name = "onnx-gpu"
 # url = "https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/onnxruntime-cuda-12/pypi/simple/"
 # priority = "supplemental"
+
+
+[tool.poetry.scripts]
+watchdog = "crystalvision.corpus_watchdog:main"
 
 
 [build-system]
