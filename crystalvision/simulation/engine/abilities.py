@@ -371,7 +371,11 @@ class AbilityResolver:
     The target selector is a seam for interactive choice. Its default picks the
     first legal target so simulations can run headlessly; a UI can provide a
     selector that suspends for player input. Simultaneous triggers are stacked
-    turn-player first, then non-turn-player, in stable field order.
+    turn-player first, then non-turn-player; within a controlling player,
+    triggers are currently collected in stable field order, but the player
+    should be able to order their own triggers (CR 11.8.7; pending engine
+    support for a choice step). Because the stack resolves LIFO, the order
+    a player places their triggers reverses for resolution.
     """
 
     def __init__(self, target_selector: TargetSelector | None = None):
