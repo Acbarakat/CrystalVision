@@ -207,9 +207,25 @@ class Game:
             and card.elements
             and not set(card.elements) & LIGHT_DARK
         ):
-            if not all(element in cp for element in card.elements):
+            # element requirement uses the DECLARED CP, not the greedy
+            # rendering in `cp`; a single multi-element source can satisfy
+            # several required elements at once
+            declared = self._declared_elements(player, payment, card)
+            if not all(element in declared for element in card.elements):
                 return False
         return True
+
+    @staticmethod
+    def _declared_elements(
+        player: PlayerState, payment: Payment, card: Card
+    ) -> set[str]:
+        """Elements actually supplied by the payment sources."""
+        supplied: set[str] = set()
+        for index in payment.backups:
+            supplied.update(player.backups[index].card.elements)
+        for index in payment.discards:
+            supplied.update(player.hand[index].elements)
+        return supplied
 
     def _pay(self, player: PlayerState, payment: Payment) -> None:
         for index in payment.backups:

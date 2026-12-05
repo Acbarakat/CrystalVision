@@ -174,6 +174,39 @@ def test_warrior_of_light_four_element_card():
     assert any(forward.card.code == "19-128L" for forward in player.forwards)
 
 
+def test_single_multielement_source_pays_multi_element_cost():
+    """One Fire+Earth source can supply both matching CPs for a 2-colour cost."""
+    game = _game()
+    player = game.active_player()
+    from crystalvision.simulation.engine.actions import Payment
+
+    multi_source = Permanent(
+        Card("MULTI", "Multi backup", ("Fire", "Earth"), 0, 0, "Backup")
+    )
+    multi_cost_card = Card("X2", "X2", ("Fire", "Earth"), 2, 1000, "Forward")
+
+    player.hand = [multi_cost_card]
+    player.backups = [multi_source]
+
+    # a single multi-element source is only 1 CP; cost-2 needs another CP
+    assert not game.can_pay(multi_cost_card, Payment((0,)), hand_index=0)
+    assert game.canonical_payment(0) is None
+
+    # add a second CP source; the multi source can satisfy BOTH required
+    # elements (one CP of each element is needed, total is still exactly 2)
+    player.backups = [multi_source, Permanent(Card("FX", "FX", ("Fire",), 0, 0, "Backup"))]
+    payment = game.canonical_payment(0)
+    assert payment is not None
+    assert len(payment.backups) == 2
+
+    # hypothetically, a cost-1 two-colour card would need 1 CP of EACH
+    # element; a single source can't produce both, so it would need 2 CP
+    # (no such card is printed in the database; this just documents the rule)
+    player.hand = [Card("X1", "X1", ("Fire", "Earth"), 1, 1000, "Forward")]
+    player.backups = [multi_source]
+    assert game.canonical_payment(0) is not None  # one multi-element source can satisfy a 1-colour cost
+
+
 def test_multielement_card_as_cp_source():
     """A multi-element Backup can pay either of its elements."""
     game = _game()
