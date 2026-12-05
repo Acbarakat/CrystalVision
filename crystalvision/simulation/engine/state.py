@@ -33,11 +33,12 @@ class Permanent:
     entered_turn: int = 0
     attacked_turn: int | None = None
     damage: int = 0
+    power_bonus: int = 0
     temporary_keywords: dict[str, int] = field(default_factory=dict)
 
     @property
     def power(self) -> int:
-        return self.card.power
+        return self.card.power + self.power_bonus
 
     @property
     def broken(self) -> bool:

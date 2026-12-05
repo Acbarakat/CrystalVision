@@ -79,6 +79,100 @@ def test_missing_directory_is_empty(tmp_path):
     assert len(registry) == 0
 
 
+def _game():
+    from crystalvision.simulation.engine.cards import load_card_database
+    from crystalvision.simulation.engine.rules import Game, GameRules
+
+    filler = load_card_database().get("1-014C")
+    return Game(
+        [[filler] * 30, [filler] * 30], seed=3, rules=GameRules(starting_hand=0)
+    )
+
+
+def test_scripts_load_effect_handlers():
+    registry = LuaCardRegistry()
+
+    assert registry.handler("1-142R", "enter_field") is not None
+    assert registry.handler("1-006H", "attack") is not None
+    assert registry.handler("1-014C", "enter_field") is None
+
+
+def test_lua_enter_handler_dulls_opponent_forward():
+    from crystalvision.simulation.engine.abilities import CardEnteredField
+    from crystalvision.simulation.engine.cards import load_card_database
+    from crystalvision.simulation.engine.state import Permanent
+
+    cards = load_card_database()
+    game = _game()
+    lightning = Permanent(cards.get("1-142R"))
+    opponent_forward = Permanent(cards.get("1-014C"), entered_turn=0)
+    game.state.players[0].forwards = [lightning]
+    game.state.players[1].forwards = [opponent_forward]
+
+    game.ability_resolver.collect(game, CardEnteredField(0, lightning))
+    game.ability_resolver.resolve_all(game)
+
+    assert opponent_forward.dull is True
+
+
+def test_lua_enter_handler_breaks_backup():
+    from crystalvision.simulation.engine.abilities import CardEnteredField
+    from crystalvision.simulation.engine.cards import load_card_database
+    from crystalvision.simulation.engine.state import Permanent
+
+    cards = load_card_database()
+    game = _game()
+    sephiroth = Permanent(cards.get("1-186L"))
+    backup = Permanent(cards.get("1-105C"))
+    game.state.players[0].forwards = [sephiroth]
+    game.state.players[1].backups = [backup]
+
+    game.ability_resolver.collect(game, CardEnteredField(0, sephiroth))
+    game.ability_resolver.resolve_all(game)
+
+    assert game.state.players[1].backups == []
+    assert backup.card in game.state.players[1].break_zone
+
+
+def test_lua_attack_handler_boosts_power_until_end_of_turn():
+    from crystalvision.simulation.engine.actions import Attack, EndTurn, Pass
+    from crystalvision.simulation.engine.cards import load_card_database
+    from crystalvision.simulation.engine.state import Permanent
+
+    cards = load_card_database()
+    game = _game()
+    garland = Permanent(cards.get("1-006H"), entered_turn=0)
+    game.state.players[0].forwards = [garland]
+    base_power = garland.power
+
+    game.apply(Attack(0))
+    assert garland.power_bonus == 4000
+    assert garland.power == base_power + 4000
+
+    game.apply(Pass())
+    game.apply(Pass())
+    game.apply(EndTurn())
+
+    assert garland.power_bonus == 0
+    assert garland.power == base_power
+
+
+def test_lua_attack_handler_grants_keyword():
+    from crystalvision.simulation.engine.abilities import has_keyword
+    from crystalvision.simulation.engine.actions import Attack
+    from crystalvision.simulation.engine.cards import load_card_database
+    from crystalvision.simulation.engine.state import Permanent
+
+    cards = load_card_database()
+    game = _game()
+    vincent = Permanent(cards.get("1-202S"), entered_turn=0)
+    game.state.players[0].forwards = [vincent]
+
+    game.apply(Attack(0))
+
+    assert has_keyword(vincent, "First Strike", game.state.turn)
+
+
 def test_engine_uses_lua_keywords():
     from crystalvision.simulation.engine.abilities import has_keyword
     from crystalvision.simulation.engine.cards import load_card_database

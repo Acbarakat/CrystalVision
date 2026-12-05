@@ -34,11 +34,19 @@ class ScriptError(RuntimeError):
     """Raised when a Lua card script cannot be loaded."""
 
 
+HANDLER_KEYS = {"on_enter": "enter_field", "on_attack": "attack"}
+
+
 @dataclass(frozen=True)
 class CardScript:
     code: str
     keywords: frozenset[str]
+    handlers: dict[str, Any] = None  # event name -> Lua function
     data: Any = None
+
+    def __post_init__(self) -> None:
+        if self.handlers is None:
+            object.__setattr__(self, "handlers", {})
 
 
 class LuaCardRegistry:
@@ -83,7 +91,12 @@ class LuaCardRegistry:
         keywords = frozenset(
             str(keyword) for keyword in (result["keywords"] or {}).values()
         )
-        return CardScript(code=code, keywords=keywords, data=result)
+        handlers = {
+            event_name: result[lua_key]
+            for lua_key, event_name in HANDLER_KEYS.items()
+            if result[lua_key] is not None
+        }
+        return CardScript(code=code, keywords=keywords, handlers=handlers, data=result)
 
     def get(self, code: str) -> CardScript | None:
         return self._scripts.get(code)
@@ -94,6 +107,11 @@ class LuaCardRegistry:
 
     def has_keyword(self, code: str, keyword: str) -> bool:
         return keyword in self.keywords(code)
+
+    def handler(self, code: str, event_name: str):
+        """Return the Lua handler for an event, if the card defines one."""
+        script = self.get(code)
+        return script.handlers.get(event_name) if script else None
 
 
 @lru_cache(maxsize=1)

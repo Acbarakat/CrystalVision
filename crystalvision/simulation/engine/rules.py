@@ -463,6 +463,7 @@ class Game:
         for game_player in state.players:
             for permanent in self._all_permanents(game_player):
                 permanent.damage = 0
+                permanent.power_bonus = 0
                 permanent.temporary_keywords = {
                     keyword: expires
                     for keyword, expires in permanent.temporary_keywords.items()
@@ -513,6 +514,10 @@ class Game:
                     break
         player.break_zone.append(permanent.card)
         self.state.record(f"{permanent.card.code} breaks")
+
+    def break_permanent(self, player: PlayerState, permanent: Permanent) -> None:
+        """Break a field permanent (public helper for card scripts)."""
+        self._break(player, permanent)
 
     def _enforce_field_limits(self, player: PlayerState) -> None:
         if not self.rules.enforce_field_limits:

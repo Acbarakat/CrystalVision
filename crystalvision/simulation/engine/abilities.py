@@ -8,7 +8,7 @@ without changing the event and stack interface.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, TypeAlias
+from typing import TYPE_CHECKING, Any, Callable, TypeAlias
 
 from .actions import Payment
 from .state import Permanent
@@ -76,6 +76,99 @@ class PendingAbility:
     source: Permanent
     event: GameEvent | None
     target: PermanentRef | None = None
+    lua_handler: Any = None
+
+
+EVENT_NAMES = {CardEnteredField: "enter_field", CardAttacked: "attack"}
+
+
+class LuaTarget:
+    """Card operations exposed to Lua scripts (one resolution window)."""
+
+    def __init__(self, game: Game, permanent: Permanent) -> None:
+        self.game = game
+        self.permanent = permanent
+
+    def __repr__(self) -> str:
+        return f"<LuaTarget {self.permanent.card.code}>"
+
+    def dull(self) -> None:
+        self.permanent.dull = True
+
+    def activate(self) -> None:
+        self.permanent.dull = False
+
+    def deal_damage(self, amount: int) -> None:
+        self.permanent.damage += int(amount)
+
+    def gain_power(self, amount: int) -> None:
+        self.permanent.power_bonus += int(amount)
+
+    def grant_keyword(self, keyword: str) -> None:
+        self.permanent.temporary_keywords[str(keyword)] = self.game.state.turn
+
+    def destroy(self) -> None:
+        player = self.game.state.players[self._player_index]
+        self.game.break_permanent(player, self.permanent)
+
+    @property
+    def _player_index(self) -> int:
+        for index, player in enumerate(self.game.state.players):
+            for permanents in (player.forwards, player.backups, player.monsters):
+                if any(candidate is self.permanent for candidate in permanents):
+                    return index
+        raise ValueError("Permanent is not on the field")
+
+
+class LuaEffectContext:
+    """Context passed to a Lua ability handler."""
+
+    def __init__(self, game: Game, controller: int, source: Permanent) -> None:
+        self.game = game
+        self.controller = controller
+        self.source_permanent = source
+
+    def source(self) -> LuaTarget:
+        return LuaTarget(self.game, self.source_permanent)
+
+    def _choose(self, refs: tuple[PermanentRef, ...]) -> LuaTarget | None:
+        reference = self.game.ability_resolver.target_selector(
+            self.game, self.controller, self.source_permanent, refs
+        )
+        if reference is None:
+            return None
+        return LuaTarget(self.game, self.game.resolve_permanent(reference))
+
+    def choose_forward(self) -> LuaTarget | None:
+        return self._choose(legal_targets(self.game, self.controller))
+
+    def choose_backup(self) -> LuaTarget | None:
+        refs = []
+        for player_index in (self.controller, 1 - self.controller):
+            player = self.game.state.players[player_index]
+            refs.extend(
+                PermanentRef(player_index, "backups", index)
+                for index in range(len(player.backups))
+            )
+        return self._choose(tuple(refs))
+
+    def choose_opponent_forward(self) -> LuaTarget | None:
+        player_index = 1 - self.controller
+        player = self.game.state.players[player_index]
+        refs = tuple(
+            PermanentRef(player_index, "forwards", index)
+            for index in range(len(player.forwards))
+        )
+        return self._choose(refs)
+
+    def draw(self, amount: int = 1) -> None:
+        self.game.state.players[self.controller].draw(int(amount))
+
+
+def run_lua_effect(
+    game: Game, handler: Any, controller: int, source: Permanent
+) -> None:
+    handler(LuaEffectContext(game, controller, source))
 
 
 def _grant_brave_until_end_of_turn(
@@ -162,6 +255,17 @@ class AbilityResolver:
     ) -> PermanentRef | None:
         return targets[0] if targets else None
 
+    @staticmethod
+    def _lua_handler(permanent: Permanent, event: GameEvent):
+        event_name = EVENT_NAMES.get(type(event))
+        if event_name is None:
+            return None
+        try:
+            from .scripting import get_registry
+        except ImportError:
+            return None
+        return get_registry().handler(permanent.card.code, event_name)
+
     def collect(self, game: Game, event: GameEvent) -> None:
         """Queue matching triggers in turn-player-first (APNAP) order."""
         active = game.state.turn_player
@@ -182,11 +286,35 @@ class AbilityResolver:
                             PendingAbility(definition, player_index, permanent, event)
                         )
 
+                lua_handler = self._lua_handler(permanent, event)
+                if lua_handler is not None:
+                    definition = AbilityDefinition(
+                        id=f"{permanent.card.code}:{EVENT_NAMES[type(event)]}",
+                        card_code=permanent.card.code,
+                        trigger=type(event),
+                    )
+                    self.stack.append(
+                        PendingAbility(
+                            definition,
+                            player_index,
+                            permanent,
+                            event,
+                            lua_handler=lua_handler,
+                        )
+                    )
+
     def resolve_all(self, game: Game) -> None:
         """Resolve pending effects from the top of the LIFO stack."""
         while self.stack:
             pending = self.stack.pop()
             definition = pending.definition
+
+            if pending.lua_handler is not None:
+                run_lua_effect(
+                    game, pending.lua_handler, pending.controller, pending.source
+                )
+                continue
+
             targets = (
                 legal_targets(game, pending.controller)
                 if definition.target_forwards

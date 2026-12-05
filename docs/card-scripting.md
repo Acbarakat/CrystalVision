@@ -67,10 +67,28 @@ second language or C extension to build on Windows/Linux; and most of the
 first 15 cards are expressible as data.
 
 **Owner decision (2026-12-05): go with Lua** to keep the engine and card
-definitions separate. The first slice is implemented: `lupa` is in the
-simulation group, and keyword scripts live in
-`crystalvision/simulation/cards/*.lua` (Brave, Haste, First Strike) loaded by
-`engine/scripting.py`. Scripts are first-party code and are not sandboxed yet.
+definitions separate. Implemented so far: `lupa` is in the simulation group,
+and card scripts live in `crystalvision/simulation/cards/*.lua`, loaded by
+`engine/scripting.py` with hot reload. Scripts declare keywords and simple
+event handlers:
+
+```lua
+-- 1-142R Lightning
+return {
+    keywords = { "Haste" },
+    on_enter = function(ctx)
+        local target = ctx:choose_opponent_forward()
+        if target then target:dull() end
+    end,
+}
+```
+
+The Lua context exposes `choose_forward`, `choose_opponent_forward`,
+`choose_backup`, `draw`, and `source`; targets expose `dull`, `activate`,
+`deal_damage`, `gain_power`, `grant_keyword` and `destroy`. Scripted cards
+include Brave/Haste/First Strike examples plus Lightning (ETB dull), Sephiroth
+(ETB break), Garland (attack power) and Vincent (attack First Strike).
+Scripts are first-party code and are not sandboxed yet.
 
 The Dependency updates bot had reviewed the alternatives and ranked the
 Python DSL first; its risk notes still apply to the Lua path:
