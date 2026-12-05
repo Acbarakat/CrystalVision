@@ -250,6 +250,29 @@ def load_card_database(path: Path | str | None = None) -> CardDatabase:
     )
 
 
+def expand_deck_list(entries, amount_key: str = "amount", code_key: str = "code") -> list[str]:
+    """Expand a compact deck list to one card code per card.
+
+    Combines duplicate entries of the same card BEFORE expanding (a card
+    listed twice with amount 2 means 4 copies total, matching official
+    decklists; note constructed FFTCG caps copies at 3, CR 8.1.1.2, but
+    prebuilt limited starter decks are exempt, CR 8.1.1.1).
+    """
+    combined: dict[str, int] = {}
+    for entry in entries:
+        if isinstance(entry, dict):
+            code = str(entry[code_key])
+            amount = int(entry.get(amount_key, 1))
+        else:
+            code, amount = entry
+            amount = int(amount)
+        combined[code] = combined.get(code, 0) + amount
+    result: list[str] = []
+    for code, amount in combined.items():
+        result.extend([code] * amount)
+    return result
+
+
 def deck_cards(deck: Iterable[str], database: CardDatabase | None = None) -> list[Card]:
     """Resolve a sequence of card codes to card definitions."""
     database = database or load_card_database()

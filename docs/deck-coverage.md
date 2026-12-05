@@ -25,10 +25,12 @@ current text used here), or is a Limit Break card; **8 EX Burst** unique cards;
 **5 special-ability `《S》`** cards; no party-only extras beyond 1-165C Knight.
 
 **Format note:** both starter decks are prebuilt **limited** products
-(50 cards each, ~39 unique codes). **2016_FFX has `1-077C` twice with
-total 4 copies**, which violates constructed 3-copy (CR 8.1.1.2) but is
-fine for limited (8.1.1.1); a constructed-legality validator would reject
-that deck. 2016_FFVII respects 3-copy. 2016_FFVII.csv has no trailing
+(50 cards each, ~39 unique codes). the FFX CSV has **`1-077C` on two rows with amount 2 each = 4 copies
+total**. My owner says the official list is not 4x; the current
+`load_deck` merges amounts correctly and returns 50 cards, but the source
+CSV itself needs correction. Constructed would cap at 3 (CR 8.1.1.2);
+prebuilt limited starters are exempt (8.1.1.1). **Awaiting verified
+official lists from Game Research** before editing the CSV. 2016_FFVII respects 3-copy. 2016_FFVII.csv has no trailing
 newline; parse robustly. No LB-deck entries.
 
 Deck mix per 50-card deck: 23 Forwards, 20 Backups, 7 Summons. Across
