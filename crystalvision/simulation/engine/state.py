@@ -59,7 +59,7 @@ class Permanent:
 
     @property
     def is_backup(self) -> bool:
-        return self.card.card_type == "Backup"
+        return self.card.card_type == "Backup" and not self.temporary_forward
 
     def __repr__(self) -> str:
         state = "dull" if self.dull else "active"

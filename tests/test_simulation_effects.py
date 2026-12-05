@@ -1,5 +1,6 @@
 """Tests for the effect-duration and simple-card engine additions."""
 
+from crystalvision.simulation.engine.cards import Card
 from crystalvision.simulation.engine.abilities import has_keyword
 from crystalvision.simulation.engine.actions import PlayCard
 from crystalvision.simulation.engine.cards import load_card_database
@@ -106,3 +107,85 @@ def test_green_dragon_becomes_forward_until_end_of_turn():
 
     assert dragon in player.monsters
     assert not dragon.is_forward
+
+
+def test_multielement_requires_cp_of_every_element():
+    cards = load_card_database()
+    game = _game()
+    player = game.active_player()
+    leon = cards.get("18-112C")  # Fire+Earth, cost 2
+    assert leon.elements == ("Fire", "Earth") and leon.is_multielement
+
+    def backup(code, element):
+        return Permanent(Card(code, code, (element,), 0, 0, "Backup"))
+
+    player.hand = [leon]
+
+    # no matching element -> cannot pay
+    player.backups = [backup("B-I", "Ice")]
+    assert game.canonical_payment(0) is None
+
+    # one matching element is not enough for a 2-element card
+    player.backups = [backup("B-F", "Fire")]
+    assert game.canonical_payment(0) is None
+
+    # one CP of every printed element -> payable
+    player.backups = [backup("B-F", "Fire"), backup("B-E", "Earth")]
+    payment = game.canonical_payment(0)
+    assert payment is not None
+    game.apply(PlayCard(0, payment))
+    assert any(forward.card.code == "18-112C" for forward in player.forwards)
+
+    # a matching backup + a discard of the other element also works;
+    # note the discard produces 2 CP, but exact cost is required so the
+    # extra generated CP is simply unspent (not a 3-CP overpay).
+    player.forwards = []
+    player.break_zone = []
+    player.hand = [leon, backup("H-F", "Fire").card]
+    player.backups = [backup("B-E", "Earth")]
+    from crystalvision.simulation.engine.actions import Payment as _Payment
+
+    # one Earth backup + one Fire discard = 3 CP for a cost-2 card -> not
+    # payable; exact cost is required and extra generated CP is unspent.
+    assert not game.can_pay(leon, _Payment((0,), (1,)), hand_index=0)
+
+
+def test_warrior_of_light_four_element_card():
+    cards = load_card_database()
+    game = _game()
+    player = game.active_player()
+    warrior = cards.get("19-128L")  # Fire+Wind+Earth+Water, cost 4
+    assert len(warrior.elements) == 4 and warrior.power == 10000
+
+    def backup(code, element):
+        return Permanent(Card(code, code, (element,), 0, 0, "Backup"))
+
+    player.hand = [warrior]
+    player.backups = [
+        backup("B-F", "Fire"),
+        backup("B-W", "Wind"),
+        backup("B-E", "Earth"),
+        backup("B-A", "Water"),
+    ]
+
+    payment = game.canonical_payment(0)
+    assert payment is not None and len(payment.backups) == 4
+    game.apply(PlayCard(0, payment))
+    assert any(forward.card.code == "19-128L" for forward in player.forwards)
+
+
+def test_multielement_card_as_cp_source():
+    """A multi-element Backup can pay either of its elements."""
+    game = _game()
+    player = game.active_player()
+    from crystalvision.simulation.engine.abilities import Payment
+
+    multi = Permanent(Card("MULTI", "Multi backup", ("Fire", "Earth"), 0, 0, "Backup"))
+    fire_card = Card("FIRE-CARD", "Fire card", ("Fire",), 1, 1000, "Forward")
+    earth_card = Card("EARTH-CARD", "Earth card", ("Earth",), 1, 1000, "Forward")
+
+    player.hand = [fire_card, earth_card]
+    player.backups = [multi]
+
+    assert game.can_pay(fire_card, Payment((0,)), hand_index=0)
+    assert game.can_pay(earth_card, Payment((0,)), hand_index=1)
