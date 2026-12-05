@@ -50,7 +50,9 @@ independent of it.
 - Turn phases: Active, Draw (2 cards; 1 on the first turn), Main 1, Attack,
   Main 2, End phase (discard to five, clear field damage).
 - CP payment: dull Backups (1 CP of their element) or discard cards
-  (2 CP of a declared element), exact cost, elemental requirements.
+  (2 CP of a declared element); exact cost; one CP of every printed element;
+  one CP satisfies one requirement; multi-element sources produce one CP;
+  Light/Dark cannot be discarded for CP (CR 11.2).
 - Playing Forward/Backup/Monster/Summon cards, Backups entering dull,
   field limits (five Backups, one per name, one Light/Dark).
 - Combat: attack declaration, blockers, simultaneous damage, First Strike,
