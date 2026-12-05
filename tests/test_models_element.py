@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 import cv2
 
+pytestmark = pytest.mark.usefixtures("require_local_data")
 
 pd.set_option("display.max_columns", None)
 pd.set_option("display.max_rows", None)

@@ -1,35 +1,14 @@
-import os
 from argparse import Action, ArgumentParser
 
-import pandas as pd
-
+from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.env import fftcg_1v1
 
 
 class LoadDeckAction(Action):
     def __call__(self, parser, namespace, values, option_string=None):
-        decks = list(map(self.load_deck, values))
+        decks = list(map(load_deck, values))
         namespace.decks = decks
         return decks
-
-    def load_deck(self, deck_name) -> pd.DataFrame:
-        file_path = os.path.join(
-            os.path.dirname(__file__), "simulation", "decks", f"{deck_name}.csv"
-        )
-
-        df = pd.read_csv(file_path)
-        if (card_count := df["amount"].sum()) != 50:
-            raise ValueError(f"Expected 50 cards but {deck_name} has {card_count}")
-
-        df = (
-            df.reindex(df.index.repeat(df["amount"]))
-            .drop("amount", axis=1)
-            .reset_index()
-        )
-        df.attrs["name"] = deck_name
-
-        # Check for valid cards
-        return df
 
 
 if __name__ == "__main__":

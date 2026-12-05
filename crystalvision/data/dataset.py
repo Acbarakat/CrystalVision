@@ -54,7 +54,13 @@ elif backend.backend() == "torch":
     torch.autograd.gradgradcheck.fast_mode = True
     torch.backends.cudnn.set_flags(_benchmark=True)
 
-    set_image_backend("accimage")
+    try:
+        import accimage  # noqa: F401
+
+        set_image_backend("accimage")
+    except ImportError:
+        # accimage is an optional speed-up; fall back to PIL.
+        pass
 
 
 # Define a cache region

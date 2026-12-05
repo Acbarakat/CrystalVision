@@ -45,7 +45,7 @@ Creating a well formed vectore store and langchain form a great contextual basis
 
 ![python-shield]
 
-This project is implemented using Python 3.11. 
+This project is implemented using Python 3.12.
 
 ![tf-shield]
 ![torch-shield]
@@ -57,11 +57,13 @@ This project is implemented using Python 3.11.
 ![lang-shield]
 ![docker-shield]
 
-All libraries used are included in the `pyproject.toml`. You should copy or make a symlink from the `_tensorflow` or `_torch` directory to the base direction. *(Currently torch is more supported.)* You can execute the following to update your dependencies
+All libraries used are included in the `pyproject.toml`, grouped by purpose (`base`, `ml`, `torch`, `simulation`, `detection`, `lang`, `finetune`, `discord`, `onnx`, ...). Install the groups you need:
 
 ```bash
-poetry install
+poetry install --with base,ml,torch,dev
 ```
+
+The Keras backend is selected with `KERAS_BACKEND` (`torch` or `tensorflow`; torch is the better supported path).
 
 
 Moreover, the sequential model were originally created with the Nvidia GeForce GTX 980 GPU and Intel Core i7-5960X CPU. Therefore the complexity of the models is further constrained by allowable training time and gpu memory. Recently this constraint is laxed by using a RTX 4090.
@@ -69,39 +71,25 @@ Moreover, the sequential model were originally created with the Nvidia GeForce G
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 ## Usage
-To be rewritten to support LLM, docker, etc.
 
-~~To run this project, simply execute the following commands:~~
+Common entry points (run from the repository root):
 
-<strike>
+| Task | Command |
+| --- | --- |
+| Download card data and images | `python -m crystalvision.gather_assets -f ./data/testmodels.json` |
+| Tune a classification model | `python -m crystalvision.models.elements` (also `card_type`, `costs`, `icons`, `power`, `multioutput`) |
+| Build an ensemble | `python -m crystalvision.create_ensemble` |
+| Train detection/segmentation | `python -m crystalvision.detection.train --task detect` |
+| Run detection | `python -m crystalvision.detection.detect --help` |
+| Watch the RAG corpus | `poetry run watchdog` |
+| Run the Discord bot | `python -m crystalvision.discordbot` |
+| Simulate a game | `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (scaffolding only, see below) |
 
-```bash
-python .\src\gatheredata.py
-```
+The card images, trained models and card API JSON are not committed (`data/` is gitignored); `gather_assets` rebuilds them. Tests that need that local data are skipped when it is absent.
 
-</strike>
+### Simulation
 
-~~This will gather all the required training/testing images and created a `.\data\cards.json` file with all relevent card data.~~
-
-<strike>
-
-```
-python .\src\generatemodels.py
-```
-
-</strike>
-
-~~This will train the model. You can modify the code to change the classification algorithm used, or to include additional features.~~
-
-<strike>
-
-```
-python .\src\testmodels.py
-```
-
-</strike>
-
-~~This will test the models against real-world hand-picked data and evaluate our accuracy. Images will be cached (downloaded) and converted to JPEG (removing any alpha channels) into `.\data\test\`~~
+The FFTCG simulation is currently scaffolding, not a playable game. See [docs/simulation.md](docs/simulation.md) for the component assessment and the proposed design.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

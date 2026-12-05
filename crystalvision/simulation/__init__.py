@@ -1,0 +1,1 @@
+"""FFTCG simulation scaffolding."""

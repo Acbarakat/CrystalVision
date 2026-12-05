@@ -10,6 +10,8 @@ try:
 except ImportError:
     from tests import backend  # noqa
 
+pytestmark = pytest.mark.usefixtures("require_local_data")
+
 
 @pytest.fixture(scope="module")
 def dataset():

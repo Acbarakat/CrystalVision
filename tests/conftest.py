@@ -1,8 +1,23 @@
 import multiprocessing
+from pathlib import Path
 
 import pytest
 from xdist.scheduler import LoadGroupScheduling
 import psutil
+
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
+
+@pytest.fixture(scope="session")
+def require_local_data():
+    """Skip integration tests that need the gitignored local dataset."""
+    missing = [
+        path
+        for path in (DATA_DIR / "cards.json", DATA_DIR / "img", DATA_DIR / "model")
+        if not path.exists()
+    ]
+    if missing:
+        pytest.skip(f"Local card data is not available: {', '.join(map(str, missing))}")
 
 
 # def pytest_addoption(parser):
@@ -30,7 +45,8 @@ def pytest_collection_modifyitems(session, config, items):
     else:
         num_cpus = int(num_cpus)
 
-    assert num_cpus > 1, "Num of CPUs cannot be 1"
+    if num_cpus <= 1:
+        return
 
     if num_cpus > 1:
         # cpus = {
