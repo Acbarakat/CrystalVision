@@ -66,11 +66,14 @@ problem; pytest and type checking cover the whole card library; there is no
 second language or C extension to build on Windows/Linux; and most of the
 first 15 cards are expressible as data.
 
-Revisit Lua (`lupa`) only if non-Python contributors or hot-reloaded,
-user-authored card scripts become a goal. Adding Lua later is feasible because
-the engine interface, not the script language, carries the rules.
+**Owner decision (2026-12-05): go with Lua** to keep the engine and card
+definitions separate. The first slice is implemented: `lupa` is in the
+simulation group, and keyword scripts live in
+`crystalvision/simulation/cards/*.lua` (Brave, Haste, First Strike) loaded by
+`engine/scripting.py`. Scripts are first-party code and are not sandboxed yet.
 
-The Dependency updates bot reviewed this and reached the same ranking:
+The Dependency updates bot had reviewed the alternatives and ranked the
+Python DSL first; its risk notes still apply to the Lua path:
 pydantic v2 (or stdlib dataclasses) for effect data, interpreted by the engine,
 with trusted per-card Python handlers as escape hatches; Lark only if a custom
 text syntax is wanted. It warned that `lupa` is a C extension bundling

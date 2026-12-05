@@ -22,6 +22,8 @@ independent of it.
 | `crystalvision/simulation/engine/actions.py` | Action and payment dataclasses | Working |
 | `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; abilities/stack pending |
 | `crystalvision/simulation/engine/abilities.py` | Ability events, definitions, resolver and card registry | First slice working |
+| `crystalvision/simulation/engine/scripting.py` | Lua card-script registry (hot reload, keyword queries) | Working |
+| `crystalvision/simulation/cards/*.lua` | Card definitions as Lua scripts (keywords first) | Brave/Haste/First Strike examples |
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
 | `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |

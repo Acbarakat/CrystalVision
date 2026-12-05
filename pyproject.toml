@@ -60,6 +60,7 @@ gymnasium = ">=1.2.3"
 pettingzoo = ">=1.25.0"
 pygame = ">=2.6.1"
 rlcard = ">=1.0.7"
+lupa = "^2.8"
 
 [tool.poetry.group.dev]
 optional = true

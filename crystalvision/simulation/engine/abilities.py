@@ -111,20 +111,22 @@ RED_MAGE_HASTE = AbilityDefinition(
 TRIGGERED_ABILITIES = {GEOMANCER_BRAVE.id: GEOMANCER_BRAVE}
 ACTIVATED_ABILITIES = {RED_MAGE_HASTE.id: RED_MAGE_HASTE}
 
-# These are also present in the card text. Keeping an explicit code registry
-# makes static keyword support testable and permits structured data to replace
-# text parsing incrementally. Unknown cards continue to use their printed text.
-STATIC_KEYWORDS = {
-    "1-014C": frozenset({"Brave"}),
-    "1-029C": frozenset({"First Strike"}),
-}
-
 
 def has_keyword(permanent: Permanent, keyword: str, turn: int) -> bool:
+    """Check temporary, Lua-scripted and printed keywords."""
     if permanent.temporary_keywords.get(keyword, -1) >= turn:
         return True
-    static = keyword in STATIC_KEYWORDS.get(permanent.card.code, ())
-    return static or permanent.card.has_keyword(keyword)
+
+    try:
+        from .scripting import get_registry
+    except ImportError:
+        # lupa (simulation group) is not installed; fall back to card text.
+        pass
+    else:
+        if get_registry().has_keyword(permanent.card.code, keyword):
+            return True
+
+    return permanent.card.has_keyword(keyword)
 
 
 def legal_targets(game: Game, controller: int) -> tuple[PermanentRef, ...]:
