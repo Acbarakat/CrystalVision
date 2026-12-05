@@ -318,7 +318,7 @@ def _is_self_scoped_leave(permanent: Permanent) -> bool:
 
 
 def _own_backup_leave_applies(controller: int, event: CardLeftField) -> bool:
-    """1-206S-style: any Backup controlled by this ability's controller."""
+    """Any Backup controlled by this ability's controller left the field."""
     return event.was_backup and event.player == controller
 
 

@@ -101,6 +101,10 @@ Cards load from `data/cards.json` when present, otherwise the committed
 
 ### Coupling
 
+- **Card definitions live in Lua** (`simulation/cards/*.lua`) and
+  **card-independent effect primitives in the engine**; no card code is
+  hardcoded in `engine/`. Lua receives a read-only `ctx` (source, event,
+  controller, targets) and calls engine ops.
 - `rlcard` is imported by `envs/fftcg.py` and `game/utils.py`; the local action
   space is rlcard's UNO space.
 - `gymnasium` and `pettingzoo` are used by the two PettingZoo wrappers
