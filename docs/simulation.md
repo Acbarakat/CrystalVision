@@ -21,6 +21,7 @@ independent of it.
 | `crystalvision/simulation/engine/state.py` | Game state: players, zones, permanents, phases/steps | Working |
 | `crystalvision/simulation/engine/actions.py` | Action and payment dataclasses | Working |
 | `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; abilities/stack pending |
+| `crystalvision/simulation/engine/abilities.py` | Ability events, definitions, resolver and card registry | First slice working |
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
 | `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
@@ -54,6 +55,11 @@ independent of it.
   Brave, Haste, break at damage >= power.
 - Loss conditions: 7 damage, drawing from an empty deck, taking damage with
   an empty deck; simultaneous defeat is a draw.
+- First ability slice: enter-the-field and attack triggers collected
+  turn-player-first (APNAP) and resolved LIFO, activated abilities with CP +
+  dull costs, temporary keywords until end of turn, and a code-indexed
+  ability registry (`engine/abilities.py`). A true priority/pass window, the
+  declarative effect AST and target-choice prompts are still pending.
 - Rule processes after every action: break permanents at damage >= power or
   power <= 0, then check loss conditions.
 - Interactive pygame play (`--pygame --human`): the board plus an action panel

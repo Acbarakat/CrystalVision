@@ -93,6 +93,17 @@ def test_selected_detail_shows_card(ui):
     assert ui._selected_detail(actions) is None
 
 
+def test_action_label_activated_ability(ui):
+    from crystalvision.simulation.engine.abilities import ActivateAbility, PermanentRef
+    from crystalvision.simulation.engine.ui import action_label
+
+    game = ui.game
+    game.active_player().backups = [Permanent(make_card("ACTBK", card_type="Backup"))]
+    action = ActivateAbility("ACT:test", PermanentRef(0, "backups", 0), None)
+
+    assert action_label(game, action).startswith("Activate ACTBK")
+
+
 def test_event_navigation_and_choice(ui):
     pygame = ui.renderer.pygame
     actions = [Pass(), EndTurn()]

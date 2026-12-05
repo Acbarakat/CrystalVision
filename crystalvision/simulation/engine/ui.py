@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
+from .abilities import ActivateAbility
 from .actions import Action, Attack, Block, EndTurn, Pass, PlayCard
 from .agents import RandomAgent
 from .render import PygameRenderer
@@ -43,6 +44,16 @@ def action_label(game: Game, action: Action) -> str:
             return "Pass"
         case EndTurn():
             return "End turn"
+        case ActivateAbility():
+            try:
+                source = game.resolve_permanent(action.source)
+                label = f"Activate {source.card.code} {source.card.name}"
+                if action.target is not None:
+                    target = game.resolve_permanent(action.target)
+                    label += f" -> {target.card.code}"
+                return label
+            except (ValueError, AttributeError, IndexError):
+                return f"Activate {action.ability_id}"
     return repr(action)
 
 
@@ -138,6 +149,11 @@ class PygameUI:
                 return player.forwards[action.forward_index].card
             case Block():
                 return self.game.opponent().forwards[action.forward_index].card
+            case ActivateAbility():
+                try:
+                    return self.game.resolve_permanent(action.source).card
+                except (ValueError, AttributeError, IndexError):
+                    return None
         return None
 
     def _selected_detail(self, actions: Sequence[Action]) -> tuple[str, str] | None:

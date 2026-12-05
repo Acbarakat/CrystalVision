@@ -33,6 +33,7 @@ class Permanent:
     entered_turn: int = 0
     attacked_turn: int | None = None
     damage: int = 0
+    temporary_keywords: dict[str, int] = field(default_factory=dict)
 
     @property
     def power(self) -> int:
@@ -40,7 +41,9 @@ class Permanent:
 
     @property
     def broken(self) -> bool:
-        return self.power <= 0 or self.damage >= self.power
+        # Backups have zero printed power and are not broken by the normal
+        # power/damage rule process.
+        return not self.is_backup and (self.power <= 0 or self.damage >= self.power)
 
     @property
     def is_forward(self) -> bool:

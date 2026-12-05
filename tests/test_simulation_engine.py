@@ -24,6 +24,7 @@ def make_card(
     cost: int = 1,
     power: int = 1000,
     text: str = "",
+    multicard: bool = False,
 ) -> Card:
     return Card(
         code=code,
@@ -33,6 +34,7 @@ def make_card(
         power=power,
         card_type=card_type,
         text=text,
+        multicard=multicard,
     )
 
 
@@ -307,6 +309,39 @@ def test_name_limit_breaks_duplicates():
 
     assert player.forwards == []
     assert len(player.break_zone) >= 2
+
+
+def test_generic_icon_is_exempt_from_name_limit():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [
+        Permanent(make_card("SAME")),
+        Permanent(make_card("SAME", multicard=True)),
+        Permanent(make_card("SAME", multicard=True)),
+    ]
+    player.hand = [make_card("TRIGGER", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    # A non-generic card may coexist with generic same-name cards (7.7.3.1).
+    assert len(player.forwards) == 3
+    assert sum(1 for permanent in player.forwards if not permanent.card.generic) == 1
+
+
+def test_non_generic_duplicates_all_break():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [
+        Permanent(make_card("SAME")),
+        Permanent(make_card("SAME")),
+        Permanent(make_card("SAME", multicard=True)),
+    ]
+    player.hand = [make_card("TRIGGER", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert [permanent.card.code for permanent in player.forwards] == ["SAME"]
+    assert player.forwards[0].card.generic is True
 
 
 def test_deck_out_loses_on_draw():

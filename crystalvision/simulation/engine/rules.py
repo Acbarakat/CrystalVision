@@ -18,10 +18,22 @@ from dataclasses import dataclass
 from typing import Iterable, Sequence
 
 from .actions import Action, Attack, Block, EndTurn, Pass, Payment, PlayCard
+from .abilities import (
+    AbilityResolver,
+    ActivateAbility,
+    CardAttacked,
+    CardEnteredField,
+    PermanentRef,
+    TargetSelector,
+    activated_actions,
+    has_keyword,
+    resolve_activation,
+)
 from .cards import Card
 from .state import GameState, Permanent, Phase, PlayerState, Step
 
 LIGHT_DARK = {"Light", "Dark"}
+GameAction = Action | ActivateAbility
 
 
 class IllegalAction(ValueError):
@@ -54,11 +66,13 @@ class Game:
         rules: GameRules | None = None,
         first_player: int = 0,
         auto_start: bool = True,
+        target_selector: TargetSelector | None = None,
     ) -> None:
         if len(decks) != 2:
             raise ValueError("Exactly two decks are required")
 
         self.rules = rules or GameRules()
+        self.ability_resolver = AbilityResolver(target_selector)
         self.rng = random.Random(seed)
         self.state = GameState(
             players=[
@@ -119,7 +133,7 @@ class Game:
         if permanent.dull or permanent.attacked_turn == self.state.turn:
             return False
         if permanent.entered_turn == self.state.turn:
-            return permanent.card.has_keyword("Haste")
+            return has_keyword(permanent, "Haste", self.state.turn)
         return True
 
     # ------------------------------------------------------------------
@@ -199,6 +213,68 @@ class Game:
         for index in payment.backups:
             player.backups[index].dull = True
 
+    def ability_payments(
+        self, cp_cost: Sequence[str], excluded_backup: int | None = None
+    ) -> list[Payment]:
+        """Enumerate Backup-only CP payments for an activated ability."""
+        player = self.active_player()
+        available = [
+            index
+            for index, backup in enumerate(player.backups)
+            if not backup.dull and index != excluded_backup
+        ]
+        if len(cp_cost) > len(available):
+            return []
+
+        payments = []
+        for indices in itertools.permutations(available, len(cp_cost)):
+            if all(
+                required in player.backups[index].card.elements
+                for required, index in zip(cp_cost, indices)
+            ):
+                payment = Payment(backups=indices)
+                if payment not in payments:
+                    payments.append(payment)
+        if not cp_cost:
+            return [Payment()]
+        return payments
+
+    def can_pay_ability(
+        self,
+        cp_cost: Sequence[str],
+        payment: Payment,
+        excluded_backup: int | None = None,
+    ) -> bool:
+        if payment.discards or len(payment.backups) != len(cp_cost):
+            return False
+        if len(set(payment.backups)) != len(payment.backups):
+            return False
+        player = self.active_player()
+        for required, index in zip(cp_cost, payment.backups):
+            if not 0 <= index < len(player.backups) or index == excluded_backup:
+                return False
+            backup = player.backups[index]
+            if backup.dull or required not in backup.card.elements:
+                return False
+        return True
+
+    def pay_ability(self, payment: Payment) -> None:
+        """Pay Backup CP for an ability."""
+        player = self.active_player()
+        for index in payment.backups:
+            player.backups[index].dull = True
+
+    def resolve_permanent(self, reference: PermanentRef) -> Permanent:
+        """Resolve a field reference produced by the ability action API."""
+        try:
+            player = self.state.players[reference.player]
+            zone = getattr(player, reference.zone)
+            return zone[reference.index]
+        except (AttributeError, IndexError) as error:
+            raise IllegalAction(
+                "Ability source or target is no longer on the field"
+            ) from error
+
     def canonical_payment(self, hand_index: int) -> Payment | None:
         """Find a legal payment, preferring no discards and matching Backups."""
         player = self.active_player()
@@ -237,7 +313,7 @@ class Game:
     # ------------------------------------------------------------------
     # Legal actions
     # ------------------------------------------------------------------
-    def legal_actions(self) -> list[Action]:
+    def legal_actions(self) -> list[GameAction]:
         if self.over:
             return []
 
@@ -245,18 +321,19 @@ class Game:
         state = self.state
 
         if state.phase in (Phase.MAIN_1, Phase.MAIN_2):
-            actions: list[Action] = []
+            actions: list[GameAction] = []
             for index in range(len(player.hand)):
                 payment = self.canonical_payment(index)
                 if payment is not None:
                     actions.append(PlayCard(index, payment))
             if state.phase is Phase.MAIN_1:
                 actions.extend(self._attack_actions())
+            actions.extend(activated_actions(self))
             actions.append(EndTurn())
             return actions
 
         if state.phase is Phase.ATTACK and state.step is None:
-            return [*self._attack_actions(), Pass()]
+            return [*self._attack_actions(), *activated_actions(self), Pass()]
 
         if state.step is Step.BLOCKER_DECLARATION:
             actions = [
@@ -279,7 +356,7 @@ class Game:
     # ------------------------------------------------------------------
     # Applying actions
     # ------------------------------------------------------------------
-    def apply(self, action: Action) -> None:
+    def apply(self, action: GameAction) -> None:
         if self.over:
             raise IllegalAction("The game is over")
 
@@ -297,6 +374,8 @@ class Game:
                 self._pass()
             case EndTurn():
                 self._end_turn()
+            case ActivateAbility():
+                resolve_activation(self, action)
             case _:
                 raise IllegalAction(f"Unknown action: {action!r}")
 
@@ -331,18 +410,27 @@ class Game:
             player.break_zone.append(card)
         self.state.record(f"{player.name} plays {card.code} {card.name}")
         self._enforce_field_limits(player)
+        if permanent in self._all_permanents(player):
+            self.ability_resolver.collect(
+                self, CardEnteredField(self.state.turn_player, permanent)
+            )
+            self.ability_resolver.resolve_all(self)
 
     def _declare_attack(self, action: Attack) -> None:
         player = self.active_player()
         forward = player.forwards[action.forward_index]
 
         forward.attacked_turn = self.state.turn
-        if not forward.card.has_keyword("Brave"):
+        if not has_keyword(forward, "Brave", self.state.turn):
             forward.dull = True
         self.state.attacker = forward
         self.state.step = Step.BLOCKER_DECLARATION
         self.state.phase = Phase.ATTACK
         self.state.record(f"{player.name} attacks with {forward.card.code}")
+        self.ability_resolver.collect(
+            self, CardAttacked(self.state.turn_player, forward)
+        )
+        self.ability_resolver.resolve_all(self)
 
     def _declare_block(self, action: Block) -> None:
         defender = self.opponent()
@@ -375,6 +463,11 @@ class Game:
         for game_player in state.players:
             for permanent in self._all_permanents(game_player):
                 permanent.damage = 0
+                permanent.temporary_keywords = {
+                    keyword: expires
+                    for keyword, expires in permanent.temporary_keywords.items()
+                    if expires > state.turn
+                }
 
         state.phase = Phase.END
         if state.turn >= self.rules.max_turns:
@@ -437,8 +530,12 @@ class Game:
         for permanent in all_permanents:
             by_name.setdefault(permanent.card.name, []).append(permanent)
         for group in by_name.values():
-            if len(group) > 1:
-                for permanent in group:
+            # Cards with the generic icon have no one-per-name limit (7.7.3.1).
+            non_generic = [
+                permanent for permanent in group if not permanent.card.generic
+            ]
+            if len(non_generic) > 1:
+                for permanent in non_generic:
                     self._break(player, permanent)
 
         light_dark = [
@@ -458,8 +555,8 @@ class Game:
         blocker = self.state.blocker
         assert attacker is not None and blocker is not None
 
-        atk_first = attacker.card.has_keyword("First Strike")
-        blk_first = blocker.card.has_keyword("First Strike")
+        atk_first = has_keyword(attacker, "First Strike", self.state.turn)
+        blk_first = has_keyword(blocker, "First Strike", self.state.turn)
 
         if atk_first and blk_first:
             attacker.damage += blocker.power
