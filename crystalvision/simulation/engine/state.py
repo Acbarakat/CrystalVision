@@ -61,6 +61,10 @@ class Permanent:
     def is_backup(self) -> bool:
         return self.card.card_type == "Backup" and not self.temporary_forward
 
+    @property
+    def category(self) -> tuple[str, ...]:
+        return self.card.categories
+
     def __repr__(self) -> str:
         state = "dull" if self.dull else "active"
         return f"<{self.card.code} {self.card.name} ({state})>"
