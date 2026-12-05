@@ -188,12 +188,15 @@ rules before implementation.
 
 ### Milestones
 
-1. Engine core + win condition + random-agent self-play (no card abilities).
-2. Keyword abilities and a stack.
-3. Card text/effect subset driven by the card database.
-4. A baseline agent for the PettingZoo wrapper; add another framework adapter
+1. Engine core + win condition + random-agent self-play. Done.
+2. First ability slice + Lua card layer. Done.
+3. True priority/pass window, target-choice prompts, and a declarative effect
+   layer shared with the Lua scripts.
+4. More keyword cards (blocked triggers, static grants, activated Lua
+   abilities) driven by the card database.
+5. A baseline agent for the PettingZoo wrapper; add another framework adapter
    only when a concrete consumer needs it.
-5. Discord/UI integration (out of scope for the first pass).
+6. Discord/UI integration (out of scope for the first pass).
 
 ## Decisions needed from the owner
 
