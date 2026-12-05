@@ -313,6 +313,20 @@ def test_human_agent_chooses_by_index(monkeypatch):
     assert agent.choose(game, actions) == actions[1]
 
 
+def test_pygame_renderer_draws(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.render import PygameRenderer
+
+    game = make_game()
+    renderer = PygameRenderer(game, size=(400, 300))
+    try:
+        renderer.draw()
+        assert renderer.handle_events() is True
+    finally:
+        renderer.close()
+
+
 def test_cli_random_game(capsys):
     from crystalvision.simulate import main
 

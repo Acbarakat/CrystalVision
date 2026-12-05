@@ -83,13 +83,13 @@ Common entry points (run from the repository root):
 | Run detection | `python -m crystalvision.detection.detect --help` |
 | Watch the RAG corpus | `poetry run watchdog` |
 | Run the Discord bot | `python -m crystalvision.discordbot` |
-| Simulate a game | `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (scaffolding only, see below) |
+| Simulate a game | `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` or `--pygame`; see below) |
 
 The card images, trained models and card API JSON are not committed (`data/` is gitignored); `gather_assets` rebuilds them. Tests that need that local data are skipped when it is absent.
 
 ### Simulation
 
-The FFTCG simulation is currently scaffolding, not a playable game. See [docs/simulation.md](docs/simulation.md) for the component assessment and the proposed design.
+A basic 1v1 FFTCG engine is in place (turn phases, CP, combat, damage, field limits and loss conditions); card-specific effects are still pending. See [docs/simulation.md](docs/simulation.md) for the component assessment, rules scope and next steps.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 

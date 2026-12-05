@@ -33,6 +33,11 @@ def build_parser() -> ArgumentParser:
     parser.add_argument(
         "--verbose", action="store_true", help="Print every action and state"
     )
+    parser.add_argument(
+        "--pygame",
+        action="store_true",
+        help="Show the board in a pygame window (requires the simulation group)",
+    )
     return parser
 
 
@@ -63,18 +68,37 @@ def main(argv: list[str] | None = None) -> int:
         rules=GameRules(max_turns=args.max_turns),
     )
 
-    steps = 0
-    while not game.over and steps < args.max_steps:
-        actions = game.legal_actions()
-        if not actions:
-            break
-        action = agents[game.state.turn_player].choose(game, actions)
-        game.apply(action)
-        steps += 1
-        if args.verbose:
-            print(game.render())
-            print(action)
-            print()
+    renderer = None
+    if args.pygame:
+        from crystalvision.simulation.engine.render import PygameRenderer
+
+        renderer = PygameRenderer(game)
+
+    try:
+        steps = 0
+        while not game.over and steps < args.max_steps:
+            actions = game.legal_actions()
+            if not actions:
+                break
+            action = agents[game.state.turn_player].choose(game, actions)
+            game.apply(action)
+            steps += 1
+            if args.verbose:
+                print(game.render())
+                print(action)
+                print()
+            if renderer is not None:
+                if not renderer.handle_events():
+                    break
+                renderer.draw()
+                renderer.tick()
+
+        if renderer is not None:
+            renderer.draw()
+            renderer.tick()
+    finally:
+        if renderer is not None:
+            renderer.close()
 
     print(game.render())
     if game.state.draw:
