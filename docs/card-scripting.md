@@ -69,3 +69,15 @@ first 15 cards are expressible as data.
 Revisit Lua (`lupa`) only if non-Python contributors or hot-reloaded,
 user-authored card scripts become a goal. Adding Lua later is feasible because
 the engine interface, not the script language, carries the rules.
+
+The Dependency updates bot reviewed this and reached the same ranking:
+pydantic v2 (or stdlib dataclasses) for effect data, interpreted by the engine,
+with trusted per-card Python handlers as escape hatches; Lark only if a custom
+text syntax is wanted. It warned that `lupa` is a C extension bundling
+Lua/LuaJIT (source builds need a compiler and the right Lua library, and Lua
+versions differ), and that Lua sandboxing is not automatic: strip
+`os`/`io`/`package`/`debug`, disable bytecode, restrict metatables, cap
+memory/CPU/instructions, and never expose raw mutable engine objects.
+`RestrictedPython`, `asteval` and `simpleeval` are not security boundaries;
+for untrusted card scripts prefer data-only effects, trusted handlers, or
+isolated processes/containers.
