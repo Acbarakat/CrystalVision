@@ -49,6 +49,8 @@ class LuaActivatedAbility:
     card_code: str
     cp_cost: tuple[str, ...] = ()
     dull_source: bool = False
+    discard_source: bool = False
+    once_per_turn: bool = False
     handler: Any = None
 
 
@@ -94,7 +96,7 @@ class LuaCardRegistry:
         self._scripts = scripts
 
     def load_script(self, path: Path) -> CardScript:
-        source = path.read_text(encoding="utf-8")
+        source = path.read_text(encoding="utf-8").replace("\x00", "")
         try:
             result = self._runtime.execute(source)
         except lupa.LuaError as err:
@@ -123,6 +125,8 @@ class LuaCardRegistry:
                     str(cp) for cp in (activated_data["cp_cost"] or {}).values()
                 ),
                 dull_source=bool(activated_data["dull_source"]),
+                discard_source=bool(activated_data["discard_source"]),
+                once_per_turn=bool(activated_data["once_per_turn"]),
                 handler=activated_data["on_resolve"],
             )
 

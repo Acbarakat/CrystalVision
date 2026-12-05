@@ -35,6 +35,10 @@ class Permanent:
     damage: int = 0
     power_bonus: int = 0
     temporary_keywords: dict[str, int] = field(default_factory=dict)
+    temporary_forward: bool = False
+    forward_expires_end_of_turn: bool = False
+    forward_restore_zone: list | None = None
+    abilities_used_turn: int | None = None
 
     @property
     def power(self) -> int:
@@ -51,7 +55,7 @@ class Permanent:
 
     @property
     def is_forward(self) -> bool:
-        return self.card.card_type == "Forward"
+        return self.card.card_type == "Forward" or self.temporary_forward
 
     @property
     def is_backup(self) -> bool:

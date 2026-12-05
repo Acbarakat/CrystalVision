@@ -25,6 +25,7 @@ from .abilities import (
     CardEnteredField,
     PermanentRef,
     TargetSelector,
+    NO_EXPIRY,
     activated_actions,
     has_keyword,
     resolve_activation,
@@ -230,7 +231,7 @@ class Game:
         payments = []
         for indices in itertools.permutations(available, len(cp_cost)):
             if all(
-                required in player.backups[index].card.elements
+                required == "any" or required in player.backups[index].card.elements
                 for required, index in zip(cp_cost, indices)
             ):
                 payment = Payment(backups=indices)
@@ -255,7 +256,9 @@ class Game:
             if not 0 <= index < len(player.backups) or index == excluded_backup:
                 return False
             backup = player.backups[index]
-            if backup.dull or required not in backup.card.elements:
+            if backup.dull:
+                return False
+            if required != "any" and required not in backup.card.elements:
                 return False
         return True
 
@@ -481,13 +484,15 @@ class Game:
         while len(player.hand) > self.rules.hand_limit:
             player.hand.pop()
         for game_player in state.players:
+            self._revert_end_of_turn_forwards(game_player)
             for permanent in self._all_permanents(game_player):
                 permanent.damage = 0
                 permanent.power_bonus = 0
+                permanent.abilities_used_turn = None
                 permanent.temporary_keywords = {
                     keyword: expires
                     for keyword, expires in permanent.temporary_keywords.items()
-                    if expires > state.turn
+                    if expires > state.turn or expires == NO_EXPIRY
                 }
 
         state.phase = Phase.END
@@ -538,6 +543,43 @@ class Game:
     def break_permanent(self, player: PlayerState, permanent: Permanent) -> None:
         """Break a field permanent (public helper for card scripts)."""
         self._break(player, permanent)
+
+    def become_forward(
+        self,
+        permanent: Permanent,
+        power: int | None = None,
+        expire_end_of_turn: bool = False,
+    ) -> None:
+        """Turn a field permanent into a Forward (printed power if not given).
+
+        The permanent keeps its identity, controller and dull state; if it was
+        not already a Forward it is appended to its owner's Forward row. Name
+        and one-Light/Dark limits are re-checked afterwards. By default the
+        conversion lasts; `expire_end_of_turn=True` reverts at end of turn.
+        """
+        for player in self.state.players:
+            for permanents in (player.forwards, player.backups, player.monsters):
+                for index, candidate in enumerate(permanents):
+                    if candidate is not permanent:
+                        continue
+                    if permanent.is_forward:
+                        pass
+                    else:
+                        permanents.pop(index)
+                        player.forwards.append(permanent)
+                    permanent.power_bonus = 0
+                    if power is not None:
+                        permanent.power_bonus = int(power) - permanent.card.power
+                    permanent.temporary_forward = True
+                    permanent.forward_expires_end_of_turn = expire_end_of_turn
+                    if permanent.card.card_type != "Forward":
+                        permanent.forward_restore_zone = permanents
+                    else:
+                        permanent.forward_restore_zone = None
+                    self.state.record(f"{permanent.card.code} becomes a Forward")
+                    self._apply_rule_processes()
+                    self._enforce_field_limits(player)
+                    return
 
     def _enforce_field_limits(self, player: PlayerState) -> None:
         if not self.rules.enforce_field_limits:
@@ -619,6 +661,22 @@ class Game:
         self.state.record(f"{player.name} takes {amount} damage ({player.damage})")
         if player.damage >= self.rules.damage_to_lose:
             self._win(1 - player_index)
+
+    def _revert_end_of_turn_forwards(self, player: PlayerState) -> None:
+        """Undo end-of-turn Forward conversions before end-phase cleanup."""
+        for permanent in list(player.forwards):
+            if not (
+                permanent.temporary_forward and permanent.forward_expires_end_of_turn
+            ):
+                continue
+            player.forwards.remove(permanent)
+            permanent.temporary_forward = False
+            permanent.power_bonus = 0
+            permanent.forward_expires_end_of_turn = False
+            restore_zone = permanent.forward_restore_zone
+            permanent.forward_restore_zone = None
+            if restore_zone is not None:
+                restore_zone.append(permanent)
 
     def _apply_rule_processes(self) -> None:
         """Apply break checks and loss conditions before priority (12.3)."""

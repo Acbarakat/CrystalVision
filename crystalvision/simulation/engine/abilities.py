@@ -82,6 +82,9 @@ class PendingAbility:
 
 EVENT_NAMES = {CardEnteredField: "enter_field", CardAttacked: "attack"}
 
+# Sentinel expiry for keywords that are never removed automatically.
+NO_EXPIRY = 10**9
+
 
 class LuaTarget:
     """Card operations exposed to Lua scripts (one resolution window)."""
@@ -105,12 +108,66 @@ class LuaTarget:
     def gain_power(self, amount: int) -> None:
         self.permanent.power_bonus += int(amount)
 
-    def grant_keyword(self, keyword: str) -> None:
-        self.permanent.temporary_keywords[str(keyword)] = self.game.state.turn
+    def grant_keyword(
+        self, keyword: str, duration: str | None = None, until_turn: int | None = None
+    ) -> None:
+        """Grant a keyword for a duration.
+
+        `duration`: "end_of_turn" (default), "end_of_next_turn", "permanent",
+        or "until_turn" with `until_turn`. Grants are always additive to any
+        printed keyword; a granted keyword cannot remove a printed one.
+        """
+        keyword = str(keyword)
+        duration = duration or "end_of_turn"
+        turn = self.game.state.turn
+
+        if duration in ("permanent", "indefinite"):
+            expires = NO_EXPIRY
+        elif duration in ("end_of_next_turn", "end_of_opponent_turn"):
+            expires = turn + 1
+        elif duration in ("until_turn", "turn"):
+            expires = int(until_turn) if until_turn is not None else turn
+        else:  # "end_of_turn" (default)
+            expires = turn
+
+        self.permanent.temporary_keywords[keyword] = expires
+
+    def becomes_forward(
+        self, power: int | None = None, duration: str | None = None
+    ) -> None:
+        """Make this permanent a Forward (adds to any non-Forward source).
+
+        `duration`: "end_of_turn" or "permanent" (default). Per the rules,
+        a source that entered as a non-Forward stays a Forward; whether a
+        conversion expires at end of turn is card-specific.
+        """
+        self.game.become_forward(
+            self.permanent,
+            power,
+            expire_end_of_turn=(duration or "permanent") == "end_of_turn",
+        )
 
     def destroy(self) -> None:
         player = self.game.state.players[self._player_index]
         self.game.break_permanent(player, self.permanent)
+
+    def discard_source(self) -> None:
+        """Put this permanent into its owner's break zone (not "broken")."""
+        found = self._find_source()
+        if found is None:
+            return
+        player, permanents, index = found
+        permanents.pop(index)
+        player.break_zone.append(self.permanent.card)
+        self.game.state.record(f"{self.permanent.card.code} is discarded")
+
+    def _find_source(self):
+        for player in self.game.state.players:
+            for permanents in (player.forwards, player.backups, player.monsters):
+                for index, candidate in enumerate(permanents):
+                    if candidate is self.permanent:
+                        return player, permanents, index
+        return None
 
     @property
     def _player_index(self) -> int:
@@ -142,6 +199,30 @@ class LuaEffectContext:
             return None
         return LuaTarget(self.game, self.game.resolve_permanent(reference))
 
+    def power(self) -> int:
+        return self.permanent.power
+
+    def highest_own_forward_power(self) -> int:
+        player = self.game.state.players[self.controller]
+        return max((forward.power for forward in player.forwards), default=0)
+
+    def forwards(self, scope: str | None = None) -> list:
+        """All Forwards on the field as Lua targets (mine/opponent/all)."""
+        scope = scope or "all"
+        result = []
+        players = self.game.state.players
+        indices: tuple[int, ...]
+        if scope in ("mine", "self"):
+            indices = (self.controller,)
+        elif scope in ("opponent", "opponents"):
+            indices = (1 - self.controller,)
+        else:
+            indices = (self.controller, 1 - self.controller)
+        for player_index in indices:
+            for forward in players[player_index].forwards:
+                result.append(LuaTarget(self.game, forward))
+        return result
+
     def choose_forward(self) -> LuaTarget | None:
         return self._choose(legal_targets(self.game, self.controller))
 
@@ -167,6 +248,10 @@ class LuaEffectContext:
     def draw(self, amount: int = 1) -> None:
         self.game.state.players[self.controller].draw(int(amount))
 
+    def highest_power_forward(self) -> int:
+        player = self.game.state.players[self.controller]
+        return max((forward.power for forward in player.forwards), default=0)
+
 
 def run_lua_effect(
     game: Game, handler: Any, controller: int, source: Permanent | Card
@@ -183,7 +268,8 @@ ACTIVATED_ABILITIES: dict[str, AbilityDefinition] = {}
 
 def has_keyword(permanent: Permanent, keyword: str, turn: int) -> bool:
     """Check temporary, Lua-scripted and printed keywords."""
-    if permanent.temporary_keywords.get(keyword, -1) >= turn:
+    expires = permanent.temporary_keywords.get(keyword, -1)
+    if expires == NO_EXPIRY or expires >= turn:
         return True
 
     try:
@@ -336,6 +422,16 @@ def activated_actions(game: Game) -> list[ActivateAbility]:
             continue
         excluded = source_index if zone == "backups" else None
 
+        def add_activation(ability_id, payment, target):
+            actions.append(
+                ActivateAbility(
+                    ability_id,
+                    PermanentRef(controller, zone, source_index),
+                    target,
+                    payment,
+                )
+            )
+
         for definition in ACTIVATED_ABILITIES.values():
             if definition.card_code != source.card.code:
                 continue
@@ -346,28 +442,14 @@ def activated_actions(game: Game) -> list[ActivateAbility]:
                 definition.cp_cost, excluded_backup=excluded
             ):
                 for target in ability_targets:
-                    actions.append(
-                        ActivateAbility(
-                            definition.id,
-                            PermanentRef(controller, zone, source_index),
-                            target,
-                            payment,
-                        )
-                    )
+                    add_activation(definition.id, payment, target)
 
         lua_ability = registry.activated(source.card.code) if registry else None
         if lua_ability is not None and lua_ability.handler is not None:
             for payment in game.ability_payments(
                 lua_ability.cp_cost, excluded_backup=excluded
             ):
-                actions.append(
-                    ActivateAbility(
-                        lua_ability.id,
-                        PermanentRef(controller, zone, source_index),
-                        None,
-                        payment,
-                    )
-                )
+                add_activation(lua_ability.id, payment, None)
     return actions
 
 
@@ -406,6 +488,11 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
         source.dull = True
 
     if lua_ability is not None:
+        if lua_ability.once_per_turn:
+            source.abilities_used_turn = game.state.turn
+        source_target = LuaTarget(game, source)
+        if lua_ability.discard_source:
+            source_target.discard_source()
         run_lua_effect(game, lua_ability.handler, action.source.player, source)
         return
 
