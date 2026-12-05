@@ -18,7 +18,24 @@ card database. Rule references are Comprehensive Rules v3.3.
 | (c) Blocked | 16 | Needs a missing engine feature first |
 | **Total unique** | **39** | |
 
-Deck mix: 18 Forwards, 15 Backups, 6 Summons. Every card is currently
+Researcher cross-check: all 39 codes and every card fact match
+`fftcg_data.csv`; no code in either deck is on the current ban list, has
+errata other than **1-165C Knight** (and 1-106C inside FFVII, current
+text used here), or is a Limit Break card; **8 EX Burst** unique cards (researcher counts 8 including 1-212S; my
+script scan shows 7 because `[[ex]]` + `[[/]]` spacing varies on
+1-178R);
+**5 special-ability `《S》`** cards; no party-only extras beyond 1-165C.
+
+**Format note:** both starter decks are prebuilt **limited** products
+(50 cards each, ~39 unique codes). **2016_FFX has `1-077C` twice with
+total 4 copies**, which violates constructed 3-copy (CR 8.1.1.2) but is
+fine for limited (8.1.1.1); a constructed-legality validator would reject
+that deck. 2016_FFVII respects 3-copy. 2016_FFVII.csv has no trailing
+newline; parse robustly. No LB-deck entries.
+
+Deck mix per 50-card deck: 23 Forwards, 20 Backups, 7 Summons. Across
+both decks' 39 unique cards: 18 Forwards, 15 Backups, 6 Summons. Every
+card is currently
 playable as a basic card (cost/element/power/type); "blocked" means its
 *effect* can't be expressed yet, not that it can't be in a deck.
 
@@ -60,7 +77,7 @@ Backup CP only.
 | 1-092C | Dark Knight | `gain_power` +1000 per point of damage received (track own damage received; see blocked #7) |
 | 1-120C | Monk | activated `《Earth》《Dull》`, `discard_source`, +2000 power EOT to chosen Forward |
 | 1-167C | Viking | `on_enter`, `ctx:draw(1)` |
-| 1-168C | Geomancer (Water Geomancer in these decks; note our `1-115C` script targets the Earth Geomancer `1-115C`, which is NOT in these decks) | `on_broken`, `ctx:draw(1)` — see blocked #1 |
+| 1-168C | Geomancer (Water, in **2016_FFX**; "when put from the field into the Break Zone, draw 1"; generic) | zone-move `on_leave_field` trigger + `ctx:draw(1)` — see blocked #1 |
 | 1-178R | Leviathan (Summon) | `on_play`, return chosen Forward to owner's hand (needs return-to-hand op; see blocked #2) |
 | 1-189S | Tifa | **special ability** `《S》` cost (see blocked #4); dull + 6000 damage |
 | 1-191S | Red XIII | `on_enter`, +3000 EOT to chosen Forward |
@@ -92,8 +109,11 @@ is `《S》`; see blocked #4).
    Zangan, 1-197S Brother, 1-203S Wedge, 1-204S Jessie. (Zangan also needs
    "play onto field" — see 8.)
 4. **Special abilities `《S》`.** An action ability that also discards a
-   same-name card (CR 11.7). *Cards:* 1-189S Tifa (`《S》《Fire》`),
-   1-205S Barret (`《S》`). Currently only dull/CP costs.
+   same-name card (CR 11.7.1-.2). *Cards:* 1-189S Tifa (`《S》《Fire》`),
+   1-205S Barret (`《S》`), 1-187S Cloud (`《S》《Fire》《1》《Dull》`),
+   1-191S Red XIII (`《S》《Fire》x4《Dull》`), 1-216S Wakka
+   (`《S》《Water》`, Status Reels). Currently only dull/CP costs.
+   Researcher confirms 5 `sability=true` cards in these decks.
 5. **Static/continuous effects.** `derive(card, state)` recomputation;
    effect ordering; restrictions as queries (docs/abilities.md §Continuous
    effects). *Cards:* 1-092C Dark Knight, 1-165C Knight (party), 1-187S
@@ -120,7 +140,11 @@ is `《S》`; see blocked #4).
     (on Backup break), 1-214S Yuna (on Summon cast).
 11. **Party.** Multi-Forward attacks sharing an element; party-blocking;
     damage splitting (CR 10.1.2.1, 10.1.3.4, 10.1.4.2.1). *Cards:*
-    1-165C Knight (and its damage shield).
+    1-165C Knight. **Note: this deck's Knight has the official errata
+    text** ("If a Forward forming a party with Knight is dealt damage, the
+    damage becomes 0 instead"; the old "Forwards forming a party with
+    Knight don't receive any damage" is superseded). The shield protects
+    other party members, not Knight, and needs party + replacement effects.
 12. **Damage prevention.** "damage becomes 0 instead" replacement effects
     (CR 11.11.3, 12.4.5). *Cards:* 1-165C Knight.
 13. **EX Burst.** Damage-zone triggers with optional resolution (CR 6.5.2.1,
@@ -148,7 +172,9 @@ Tifa, 1-190S Bahamut Fury, 1-197S Brother, 1-198S Valefor, 1-199S Paine,
 ## Notes for the owner
 
 - The decks' 39 unique cards are all valid; nothing needs to be removed.
-- 6 Summons in each deck (12 total occurrences per deck list, shared codes).
+- 3 unique Summons per deck, 7 occurrences each (totals preserved).
+  FFVII: 1-004C Ifrit (x2), 1-106C Golem, 1-190S Bahamut Fury.
+  FFX: 1-074R Sylph, 1-178R Leviathan, 1-198S Valefor.
 - CP note: these are all single-element cards; multi-element handling was
   separately verified against CR 11.2.
 - EX Burst appears on 8 unique deck cards; base effects can be implemented
