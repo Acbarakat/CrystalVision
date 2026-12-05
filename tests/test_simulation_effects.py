@@ -194,7 +194,8 @@ def test_single_multielement_source_pays_multi_element_cost():
 
     # adding another source that only repeats one element is not enough...
     player.backups = [
-        multi_source, Permanent(Card("FX", "FX", ("Fire",), 0, 0, "Backup"))
+        multi_source,
+        Permanent(Card("FX", "FX", ("Fire",), 0, 0, "Backup")),
     ]
     # ...when the total can't cover every required element; the greedy match
     # prefers the requirement, so check the actual rule
@@ -208,7 +209,8 @@ def test_single_multielement_source_pays_multi_element_cost():
     # any second CP source: total is 2; matching elements must still be
     # covered (the multi source supplies whichever element is still needed)
     player.backups = [
-        multi_source, Permanent(Card("EX", "EX", ("Ice",), 0, 0, "Backup"))
+        multi_source,
+        Permanent(Card("EX", "EX", ("Ice",), 0, 0, "Backup")),
     ]
     payment = game.canonical_payment(0)
     if payment is not None:
@@ -221,7 +223,10 @@ def test_single_multielement_source_pays_multi_element_cost():
 
     # two Fire+Earth sources: one multi source can't supply both elements
     # for one card... but two separate sources can each supply one
-    player.backups = [multi_source, Permanent(Card("M2", "M2", ("Fire", "Earth"), 0, 0, "Backup"))]
+    player.backups = [
+        multi_source,
+        Permanent(Card("M2", "M2", ("Fire", "Earth"), 0, 0, "Backup")),
+    ]
     payment = game.canonical_payment(0)
     assert payment is not None and len(payment.backups) == 2
 
@@ -271,6 +276,7 @@ def test_p0_trigger_source_scoping():
 
     # Black Belt attacks; Vincent must NOT gain First Strike.
     from crystalvision.simulation.engine.abilities import CardAttacked
+
     game.ability_resolver.collect(game, CardAttacked(0, other))
     game.ability_resolver.resolve_all(game)
     assert "First Strike" not in vincent.temporary_keywords
@@ -294,6 +300,7 @@ def test_p0_magus_only_triggers_for_magus():
     player.forwards = [magus, other]
     # An unrelated entry must not trigger Magus.
     from crystalvision.simulation.engine.abilities import CardEnteredField
+
     game.ability_resolver.collect(game, CardEnteredField(0, other))
     game.ability_resolver.resolve_all(game)
     assert opponent.forwards[0].damage == base_damage
@@ -321,6 +328,7 @@ def test_biggs_triggers_on_any_own_backup_leaving_field():
 
     # Discarding another own Backup into the Break Zone also triggers Biggs.
     from crystalvision.simulation.engine.abilities import LuaTarget
+
     discarded_backup = Permanent(cards.get("1-011C"))
     player.backups.append(discarded_backup)
     LuaTarget(game, discarded_backup).discard_source()
@@ -361,3 +369,51 @@ def test_geomancer_triggers_when_broken():
     player.forwards.remove(other_geomancer)
     game._queue_leave_field(player, other_geomancer, "hand", False, was_forward=True)
     assert len(player.hand) == hand_before + 1
+
+
+def test_order_own_triggers_reorders_only_own_block():
+    """CR 11.8.7: a controller orders only their own triggers."""
+    from crystalvision.simulation.engine.abilities import (
+        AbilityDefinition,
+        CardAttacked,
+        PendingAbility,
+    )
+
+    game = _game()
+    order = []
+    resolver = game.ability_resolver
+
+    def make(name, controller):
+        def effect(_g, _c, _s, _t):
+            order.append(name)
+
+        return PendingAbility(
+            AbilityDefinition(
+                id=name, card_code=name, trigger=CardAttacked, effect=effect
+            ),
+            controller,
+            game.active_player(),
+            None,
+        )
+
+    a = make("A", 0)
+    b = make("B", 0)
+    c = make("C", 1)
+    resolver.stack = [a, b, c]
+
+    # turn player (controller 0) swaps their own A/B; C untouched
+    resolver.order_own_triggers(game, 0, [1, 0])
+    assert resolver.stack == [b, a, c]
+
+    resolver.resolve_all(game)
+    # LIFO: opponent's C (placed after turn player) resolves first
+    assert order == ["C", "A", "B"]
+
+    # can't reorder another controller's triggers
+    resolver.stack = [a, b, c]
+    try:
+        resolver.order_own_triggers(game, 0, [1, 0, 2])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("must not reorder opponent triggers")

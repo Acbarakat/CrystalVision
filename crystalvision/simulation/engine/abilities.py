@@ -522,6 +522,25 @@ class AbilityResolver:
                         )
                     )
 
+    def order_own_triggers(self, game: Game, controller: int, order: list[int]) -> None:
+        """Reorder a controller's pending triggers (CR 11.8.7 any order).
+
+        `order` lists the controller's own stack indices in desired placement
+        order; other controllers' triggers keep their relative order. The
+        stack resolves LIFO afterwards.
+        """
+        own = [i for i, pending in enumerate(self.stack) if pending.controller == controller]
+        if sorted(order) != sorted(own):
+            raise ValueError("order must be a permutation of your own trigger indices")
+        reordered = [self.stack[i] for i in order]
+        # reorder only within the controller's own slots; other controllers'
+        # triggers keep their positions (turn-player-first placement order)
+        slots = sorted(own)
+        new_stack = list(self.stack)
+        for slot, pending in zip(slots, reordered):
+            new_stack[slot] = pending
+        self.stack = new_stack
+
     def resolve_all(self, game: Game) -> None:
         """Resolve pending effects from the top of the LIFO stack."""
         while self.stack:
