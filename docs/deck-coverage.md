@@ -1,7 +1,7 @@
 # Starter Deck Coverage
 
 Analysis of the two starter decks in `crystalvision/simulation/decks/`
-(`2016_FFVII.csv`, `2016_FFX.csv`; 50 cards each, 39 unique codes, all
+(`2016_FFVII.csv`, `2016_FFX.csv`; 50 cards each, 20 unique codes per deck, 40 total, all
 resolving in `fftcg_data.csv`, English `language=eg`). Goal: know, card by
 card, what works today and what the engine still needs.
 
@@ -16,26 +16,29 @@ card database. Rule references are Comprehensive Rules v3.3.
 | (a) Covered | 7 | Vanilla, keyword-only, or already Lua-scripted |
 | (b) Expressible today | 16 | Works with the current Lua API; script not yet written |
 | (c) Blocked | 16 | Needs a missing engine feature first |
-| **Total unique** | **39** | |
+| **Total unique** | **40** | |
 
-Researcher cross-check: all 39 codes and every card fact match
+Researcher cross-check: all 40 codes and every card fact match
 `fftcg_data.csv`; no code in either deck is on the current ban list, has
 errata other than **1-165C Knight in FFX** (and 1-106C inside FFVII;
 current text used here), or is a Limit Break card; **8 EX Burst** unique cards;
 **5 special-ability `《S》`** cards; no party-only extras beyond 1-165C Knight.
 
 **Format note:** both starter decks are prebuilt **limited** products
-(50 cards each, ~39 unique codes). the FFX CSV has **`1-077C` on two rows with amount 2 each = 4 copies
-total**. My owner says the official list is not 4x; the current
-`load_deck` merges amounts correctly and returns 50 cards, but the source
-CSV itself needs correction. Constructed would cap at 3 (CR 8.1.1.2);
-prebuilt limited starters are exempt (8.1.1.1). **Awaiting verified
-official lists from Game Research** before editing the CSV. 2016_FFVII respects 3-copy. 2016_FFVII.csv has no trailing
+(50 cards each, 20 unique codes per deck, 40 unique codes across both).
+FFX previously listed `1-077C` twice with amount 2 (4 copies);
+**corrected to 2x `1-077C` + 2x `1-078C Ninja`**.
+**Verified by TWO independent sources** (per owner requirement): (1)
+official Opus I page + community wiki product listing, and (2)
+Materia Hunter product JSON + ProBoards starter lists, cross-checked
+against `fftcg_data.csv`. No official machine-readable decklist PDF
+exists; Square Enix ships no 50-card PDF. Constructed would cap at 3
+(CR 8.1.1.2); prebuilt limited starters are exempt (8.1.1.1). 2016_FFVII.csv has no trailing
 newline; parse robustly. No LB-deck entries.
 
 Deck mix per 50-card deck: 23 Forwards, 20 Backups, 7 Summons. Across
-both decks' 39 unique cards: 18 Forwards, 15 Backups, 6 Summons. Every
-card is currently
+both decks' 40 unique cards (20 per deck): 19 Forwards, 15 Backups,
+6 Summons. Every card is currently
 playable as a basic card (cost/element/power/type); "blocked" means its
 *effect* can't be expressed yet, not that it can't be in a deck.
 
@@ -171,7 +174,7 @@ Tifa, 1-190S Bahamut Fury, 1-197S Brother, 1-198S Valefor, 1-199S Paine,
 
 ## Notes for the owner
 
-- The decks' 39 unique cards are all valid; nothing needs to be removed.
+- The decks' 40 unique codes cards are all valid; nothing needs to be removed.
 - 3 unique Summons per deck, 7 occurrences each (totals preserved).
   FFVII: 1-004C Ifrit (x2), 1-106C Golem, 1-190S Bahamut Fury.
   FFX: 1-074R Sylph, 1-178R Leviathan, 1-198S Valefor.

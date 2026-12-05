@@ -2,6 +2,8 @@
 -- draw 1 card.
 return {
     on_leave_field = function(ctx)
-        ctx:draw(1)
+        if ctx.event and ctx.event.zone == "break_zone" then
+            ctx:draw(1)
+        end
     end,
 }

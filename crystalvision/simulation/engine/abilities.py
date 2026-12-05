@@ -179,9 +179,21 @@ class LuaTarget:
         if found is None:
             return
         player, permanents, index = found
+        was_backup = permanents is player.backups
+        was_monster = permanents is player.monsters
+        was_forward = permanents is player.forwards
         permanents.pop(index)
         player.break_zone.append(self.permanent.card)
         self.game.state.record(f"{self.permanent.card.code} is discarded")
+        self.game._queue_leave_field(
+            player,
+            self.permanent,
+            "break_zone",
+            False,
+            was_backup=was_backup,
+            was_monster=was_monster,
+            was_forward=was_forward,
+        )
 
     def _find_source(self):
         for player in self.game.state.players:
@@ -203,10 +215,17 @@ class LuaTarget:
 class LuaEffectContext:
     """Context passed to a Lua ability handler."""
 
-    def __init__(self, game: Game, controller: int, source: Permanent | Card) -> None:
+    def __init__(
+        self,
+        game: Game,
+        controller: int,
+        source: Permanent | Card,
+        event: GameEvent | None = None,
+    ) -> None:
         self.game = game
         self.controller = controller
         self.source_card = source
+        self.event = event
 
     def source(self) -> LuaTarget | None:
         if not isinstance(self.source_card, Permanent):
@@ -298,20 +317,9 @@ def _is_self_scoped_leave(permanent: Permanent) -> bool:
     return True
 
 
-def _own_backup_leave_applies(permanent: Permanent, event) -> bool:
-    """1-206S Biggs-style: any own Backup put into the break zone."""
-    return bool(
-        event.was_backup
-        and event.player == _permanent_player(permanent, event)
-        and not _is_self_scoped_leave(permanent)
-    )
-
-
-def _permanent_player(permanent: Permanent, event) -> int:
-    # caller tracks ownership; event.player is the leaving card's controller
-    for player_index in (event.player, 1 - event.player):
-        pass
-    return event.player
+def _own_backup_leave_applies(controller: int, event: CardLeftField) -> bool:
+    """1-206S-style: any Backup controlled by this ability's controller."""
+    return event.was_backup and event.player == controller
 
 
 def _lua_key(event_name: str) -> str:
@@ -324,9 +332,13 @@ def _lua_key(event_name: str) -> str:
 
 
 def run_lua_effect(
-    game: Game, handler: Any, controller: int, source: Permanent | Card
+    game: Game,
+    handler: Any,
+    controller: int,
+    source: Permanent | Card,
+    event: GameEvent | None = None,
 ) -> None:
-    handler(LuaEffectContext(game, controller, source))
+    handler(LuaEffectContext(game, controller, source, event))
 
 
 # Cards normally live as Lua scripts in crystalvision/simulation/cards/.
@@ -436,20 +448,20 @@ class AbilityResolver:
         return EVENT_NAMES.get(type(event), "")
 
     @staticmethod
-    def _trigger_applies(permanent: Permanent, event: GameEvent, lua_key: str) -> bool:
+    def _trigger_applies(
+        permanent: Permanent, controller: int, event: GameEvent, lua_key: str
+    ) -> bool:
         """Source scoping for Lua triggers."""
         source = getattr(event, "source", None)
         self_scoped = {"enter_field", "attack", "broken"}
         if lua_key in self_scoped and source is not permanent:
             return False
         if lua_key == "leave_field" and isinstance(event, CardLeftField):
-            # Geomancer-style self trigger; a global "any own Backup leaves"
-            # trigger is a separate hook added below
             if permanent is source:
                 return True
             if _is_self_scoped_leave(permanent):
                 return False
-            return _own_backup_leave_applies(permanent, event)
+            return _own_backup_leave_applies(controller, event)
         if lua_key == "backup_broken":
             if not isinstance(event, CardLeftField) or not (
                 event.was_backup and event.broken
@@ -463,9 +475,6 @@ class AbilityResolver:
     def collect(self, game: Game, event: GameEvent) -> None:
         """Queue matching triggers in turn-player-first (APNAP) order."""
         active = game.state.turn_player
-        # record which player controls the leaving permanent for ownership checks
-        if isinstance(event, CardLeftField) and event.source is not None:
-            object.__setattr__(event, "_event_player", event.player)
         for player_index in (active, 1 - active):
             player = game.state.players[player_index]
             permanents = [*player.forwards, *player.backups, *player.monsters]
@@ -475,6 +484,7 @@ class AbilityResolver:
             if (
                 isinstance(event, CardLeftField)
                 and event.source is not None
+                and player_index == event.player
                 and event.source not in permanents
             ):
                 permanents = permanents + [event.source]
@@ -495,7 +505,7 @@ class AbilityResolver:
                 lua_key = self._lua_key_for(permanent, event)
                 lua_handler = self._lua_handler(permanent, event)
                 if lua_handler is not None and self._trigger_applies(
-                    permanent, event, lua_key
+                    permanent, player_index, event, lua_key
                 ):
                     definition = AbilityDefinition(
                         id=f"{permanent.card.code}:{lua_key}",
@@ -520,7 +530,11 @@ class AbilityResolver:
 
             if pending.lua_handler is not None:
                 run_lua_effect(
-                    game, pending.lua_handler, pending.controller, pending.source
+                    game,
+                    pending.lua_handler,
+                    pending.controller,
+                    pending.source,
+                    pending.event,
                 )
                 continue
 

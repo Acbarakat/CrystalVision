@@ -269,16 +269,13 @@ def test_p0_trigger_source_scoping():
     other = Permanent(cards.get("1-099C"), entered_turn=0)
     player.forwards = [vincent, other]
 
-    # another Forward attacks; Vincent must NOT gain First Strike
-    from crystalvision.simulation.engine.actions import Attack
-    game.apply(Attack(1))
+    # Black Belt attacks; Vincent must NOT gain First Strike.
+    from crystalvision.simulation.engine.abilities import CardAttacked
+    game.ability_resolver.collect(game, CardAttacked(0, other))
+    game.ability_resolver.resolve_all(game)
     assert "First Strike" not in vincent.temporary_keywords
 
-    # Vincent attacks; it SHOULD gain First Strike
-    game.apply(Attack(0)) if Attack(0) in game.legal_actions() else None
-    # after the first attack, a second Forward may not attack; trigger
-    # collection is what we're verifying, so check scoping directly
-    from crystalvision.simulation.engine.abilities import CardAttacked
+    # Vincent attacks; it gains First Strike until end of turn.
     game.ability_resolver.collect(game, CardAttacked(0, vincent))
     game.ability_resolver.resolve_all(game)
     assert vincent.temporary_keywords.get("First Strike") == game.state.turn
@@ -295,12 +292,16 @@ def test_p0_magus_only_triggers_for_magus():
     base_damage = opponent.forwards[0].damage
 
     player.forwards = [magus, other]
-    # an unrelated Backup entering must NOT trigger Magus's ETB AoE
-    # trigger collector directly with an unrelated event
+    # An unrelated entry must not trigger Magus.
     from crystalvision.simulation.engine.abilities import CardEnteredField
     game.ability_resolver.collect(game, CardEnteredField(0, other))
     game.ability_resolver.resolve_all(game)
     assert opponent.forwards[0].damage == base_damage
+
+    # Magus's entry damages each opponent Forward exactly once for 3000.
+    game.ability_resolver.collect(game, CardEnteredField(0, magus))
+    game.ability_resolver.resolve_all(game)
+    assert opponent.forwards[0].damage == base_damage + 3000
 
 
 def test_biggs_triggers_on_any_own_backup_leaving_field():
@@ -318,6 +319,29 @@ def test_biggs_triggers_on_any_own_backup_leaving_field():
 
     assert opponent.forwards[0].damage == base + 1000
 
+    # Discarding another own Backup into the Break Zone also triggers Biggs.
+    from crystalvision.simulation.engine.abilities import LuaTarget
+    discarded_backup = Permanent(cards.get("1-011C"))
+    player.backups.append(discarded_backup)
+    LuaTarget(game, discarded_backup).discard_source()
+    assert opponent.forwards[0].damage == base + 2000
+
+    # The opponent's Backup leaving does not trigger Biggs.
+    opposing_backup = Permanent(cards.get("1-011C"))
+    game.opponent().backups.append(opposing_backup)
+    game.opponent().backups.remove(opposing_backup)
+    game._queue_leave_field(
+        game.opponent(), opposing_backup, "break_zone", False, was_backup=True
+    )
+    assert opponent.forwards[0].damage == base + 2000
+
+    # An own Backup moved to another destination does not trigger Biggs.
+    other_backup = Permanent(cards.get("1-011C"))
+    player.backups.append(other_backup)
+    player.backups.remove(other_backup)
+    game._queue_leave_field(player, other_backup, "hand", False, was_backup=True)
+    assert opponent.forwards[0].damage == base + 2000
+
 
 def test_geomancer_triggers_when_broken():
     cards = load_card_database()
@@ -329,4 +353,11 @@ def test_geomancer_triggers_when_broken():
 
     game.break_permanent(player, geomancer)
 
+    assert len(player.hand) == hand_before + 1
+
+    # A different destination produces the event but does not satisfy its text.
+    other_geomancer = Permanent(cards.get("1-168C"), entered_turn=0)
+    player.forwards.append(other_geomancer)
+    player.forwards.remove(other_geomancer)
+    game._queue_leave_field(player, other_geomancer, "hand", False, was_forward=True)
     assert len(player.hand) == hand_before + 1

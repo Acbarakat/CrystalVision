@@ -3,6 +3,12 @@
 return {
     global_leave = true,
     on_leave_field = function(ctx)
-        ctx:deal_damage_opponent_forwards(1000)
+        if ctx.event
+            and ctx.event.zone == "break_zone"
+            and ctx.event.was_backup
+            and ctx.event.player == ctx.controller
+        then
+            ctx:deal_damage_opponent_forwards(1000)
+        end
     end,
 }
