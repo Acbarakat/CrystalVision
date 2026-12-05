@@ -21,7 +21,8 @@ new engine is independent of it.
 | `crystalvision/simulation/engine/actions.py` | Action and payment dataclasses | Working |
 | `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; abilities/stack pending |
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
-| `crystalvision/simulation/engine/render.py` | Optional pygame board renderer | Working (text tiles, no card images yet) |
+| `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
+| `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
 | `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
 | `crystalvision/simulate.py` | CLI for a basic 1v1 game using the new engine | Working: `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` to play or `--pygame` for the board view) |
 | `crystalvision/simulation/decks.py` | Deck CSV loader | Working and tested |
@@ -55,6 +56,9 @@ new engine is independent of it.
   power <= 0, then check loss conditions.
 - Optional pygame board view (`--pygame`) showing both players' zones,
   permanents, power/damage and dull state; card images are not drawn yet.
+  The renderer supports PettingZoo's `render_mode` convention (`human` or
+  `rgb_array`), and `simulation/envs/pettingzoo.py` exposes the engine as an
+  AEC environment with an observation summary and action mask.
 
 Not yet modelled: card-specific abilities, the priority/stack loop, Summon
 effects, party attacks, EX Burst, Limit Break, Warp/Priming, and card-effect

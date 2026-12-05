@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.pygame:
         from crystalvision.simulation.engine.render import PygameRenderer
 
-        renderer = PygameRenderer(game)
+        renderer = PygameRenderer(game, render_mode="human")
 
     try:
         steps = 0
@@ -90,11 +90,11 @@ def main(argv: list[str] | None = None) -> int:
             if renderer is not None:
                 if not renderer.handle_events():
                     break
-                renderer.draw()
+                renderer.render()
                 renderer.tick()
 
         if renderer is not None:
-            renderer.draw()
+            renderer.render()
             renderer.tick()
     finally:
         if renderer is not None:

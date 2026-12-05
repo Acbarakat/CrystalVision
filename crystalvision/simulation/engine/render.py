@@ -4,6 +4,10 @@ Pygame is imported lazily so the engine stays usable without the simulation
 dependency group installed. Card images are not drawn yet (the local image
 dataset is gitignored); each permanent is shown as a coloured tile with its
 code, name, power, damage and dull state.
+
+Supports the PettingZoo-style render modes ``"human"`` (a window) and
+``"rgb_array"`` (an off-screen surface returned as a numpy array), which is
+what makes it usable headlessly and in the AEC environment.
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ TEXT = (235, 235, 240)
 MUTED = (130, 130, 145)
 ACCENT = (230, 190, 80)
 DAMAGE = (220, 80, 80)
+
+RENDER_MODES = ("human", "rgb_array")
 
 ELEMENT_COLORS = {
     "Fire": (205, 80, 65),
@@ -39,22 +45,32 @@ class PygameRenderer:
     def __init__(
         self,
         game: "Game",
+        render_mode: str = "human",
         size: tuple[int, int] = (1200, 800),
         caption: str = "FFTCG Simulation",
     ) -> None:
+        if render_mode not in RENDER_MODES:
+            raise ValueError(f"render_mode must be one of {RENDER_MODES}")
+
         import pygame
 
         self.pygame = pygame
         self.game = game
+        self.render_mode = render_mode
         self.size = size
 
         pygame.init()
-        self.screen = pygame.display.set_mode(size)
-        pygame.display.set_caption(caption)
+        if render_mode == "human":
+            self.screen = pygame.display.set_mode(size)
+            pygame.display.set_caption(caption)
+            self.clock = pygame.time.Clock()
+        else:
+            self.screen = pygame.Surface(size)
+            self.clock = None
+
         self.font = pygame.font.Font(None, 26)
         self.small = pygame.font.Font(None, 20)
         self.tiny = pygame.font.Font(None, 16)
-        self.clock = pygame.time.Clock()
 
     # ------------------------------------------------------------------
     def _text(self, text: object, pos: tuple[int, int], color=TEXT, font=None):
@@ -148,10 +164,22 @@ class PygameRenderer:
             break_codes = ", ".join(card.code for card in player.break_zone[-6:])
             self._text(break_codes or "-", (x + 10, 662), MUTED, self.tiny)
 
-        pygame.display.flip()
+    def render(self):
+        """Draw the board; return an RGB array in ``rgb_array`` mode."""
+        import numpy as np
+
+        self.draw()
+        if self.render_mode == "human":
+            self.pygame.display.flip()
+            return None
+
+        array = self.pygame.surfarray.array3d(self.screen)
+        return np.transpose(array, axes=(1, 0, 2))
 
     def handle_events(self) -> bool:
-        """Return False when the window should close."""
+        """Return False when the window should close (no-op off-screen)."""
+        if self.render_mode != "human":
+            return True
         for event in self.pygame.event.get():
             if event.type == self.pygame.QUIT:
                 return False
@@ -163,7 +191,8 @@ class PygameRenderer:
         return True
 
     def tick(self, fps: int = 30) -> None:
-        self.clock.tick(fps)
+        if self.clock is not None:
+            self.clock.tick(fps)
 
     def close(self) -> None:
         self.pygame.quit()

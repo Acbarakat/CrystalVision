@@ -1,0 +1,195 @@
+"""PettingZoo AEC environment wrapping the basic FFTCG engine.
+
+The observation is a small numeric summary of the game plus an action mask;
+the action space is a padded Discrete space over the legal actions.
+"""
+
+from __future__ import annotations
+
+from typing import Sequence
+
+import gymnasium
+import numpy as np
+from gymnasium import spaces
+from pettingzoo import AECEnv
+from pettingzoo.utils.agent_selector import AgentSelector
+
+from ..engine.cards import Card
+from ..engine.rules import Game, GameRules
+
+MAX_ACTIONS = 128
+OBS_SIZE = 12
+PLAYERS = ("player_0", "player_1")
+
+
+class FFTCGAECEnv(AECEnv):
+    """Two-player FFTCG environment for PettingZoo's AEC API."""
+
+    metadata = {
+        "render_modes": ["human", "rgb_array"],
+        "name": "fftcg_v0",
+        "is_parallelizable": False,
+        "render_fps": 2,
+    }
+
+    def __init__(
+        self,
+        decks: Sequence[Sequence[Card]],
+        render_mode: str | None = None,
+        seed: int | None = None,
+        rules: GameRules | None = None,
+    ) -> None:
+        super().__init__()
+        self.decks = decks
+        self.rules = rules
+        self.seed = seed
+        self.render_mode = render_mode
+
+        self.possible_agents = list(PLAYERS)
+        self.agents = list(PLAYERS)
+        self.action_spaces = {
+            agent: spaces.Discrete(MAX_ACTIONS) for agent in self.possible_agents
+        }
+        self.observation_spaces = {
+            agent: spaces.Dict(
+                {
+                    "observation": spaces.Box(
+                        low=-1e6, high=1e6, shape=(OBS_SIZE,), dtype=np.float32
+                    ),
+                    "action_mask": spaces.Box(
+                        low=0, high=1, shape=(MAX_ACTIONS,), dtype=np.int8
+                    ),
+                }
+            )
+            for agent in self.possible_agents
+        }
+
+        self.game: Game | None = None
+        self._actions = []
+        self._agent_selector = AgentSelector(self.agents)
+        self.agent_selection = self._agent_selector.reset()
+        self.rewards = {agent: 0 for agent in self.agents}
+        self._cumulative_rewards = {agent: 0 for agent in self.agents}
+        self.terminations = {agent: False for agent in self.agents}
+        self.truncations = {agent: False for agent in self.agents}
+        self.infos = {agent: {} for agent in self.agents}
+        self.renderer = None
+
+    # ------------------------------------------------------------------
+    def observation_space(self, agent):
+        return self.observation_spaces[agent]
+
+    def action_space(self, agent):
+        return self.action_spaces[agent]
+
+    def observe(self, agent):
+        assert self.game is not None
+        state = self.game.state
+        me = self.possible_agents.index(agent)
+        mine = state.players[me]
+        theirs = state.players[1 - me]
+
+        observation = np.array(
+            [
+                float(len(mine.hand)),
+                float(len(mine.deck)),
+                float(mine.damage),
+                float(len(mine.forwards)),
+                float(len(mine.backups)),
+                float(sum(forward.power for forward in mine.forwards)),
+                float(len(theirs.hand)),
+                float(len(theirs.deck)),
+                float(theirs.damage),
+                float(len(theirs.forwards)),
+                float(len(theirs.backups)),
+                float(sum(forward.power for forward in theirs.forwards)),
+            ],
+            dtype=np.float32,
+        )
+
+        mask = np.zeros(MAX_ACTIONS, dtype=np.int8)
+        if agent == self.agent_selection:
+            for index in range(len(self._actions)):
+                mask[index] = 1
+
+        return {"observation": observation, "action_mask": mask}
+
+    # ------------------------------------------------------------------
+    def reset(self, seed=None, options=None) -> None:
+        if seed is not None:
+            self.seed = seed
+
+        self.game = Game(
+            self.decks,
+            names=self.possible_agents,
+            seed=self.seed,
+            rules=self.rules,
+        )
+        self.agents = self.possible_agents[:]
+        self.rewards = {agent: 0 for agent in self.agents}
+        self._cumulative_rewards = {agent: 0 for agent in self.agents}
+        self.terminations = {agent: False for agent in self.agents}
+        self.truncations = {agent: False for agent in self.agents}
+        self.infos = {agent: {} for agent in self.agents}
+
+        self._agent_selector = AgentSelector(self.agents)
+        self.agent_selection = self._agent_selector.reset()
+        self._actions = self.game.legal_actions()
+
+    def step(self, action: int) -> None:
+        if (
+            self.terminations[self.agent_selection]
+            or self.truncations[self.agent_selection]
+        ):
+            return self._was_dead_step(action)
+
+        assert self.game is not None
+        if action >= len(self._actions):
+            raise ValueError(f"Illegal action index: {action}")
+
+        self.game.apply(self._actions[action])
+
+        if self.game.over:
+            rewards = {agent: 0 for agent in self.agents}
+            if self.game.state.winner is not None:
+                winner = self.possible_agents[self.game.state.winner]
+                for agent in self.agents:
+                    rewards[agent] = 1 if agent == winner else -1
+            self.rewards = rewards
+            self.terminations = {agent: True for agent in self.agents}
+        else:
+            self.agent_selection = self._agent_selector.next()
+            self._actions = self.game.legal_actions()
+
+        self._accumulate_rewards()
+
+        if self.render_mode == "human":
+            self.render()
+
+    # ------------------------------------------------------------------
+    def render(self):
+        if self.render_mode is None:
+            gymnasium.logger.warn(
+                "You are calling render() without specifying any render mode."
+            )
+            return None
+        assert self.game is not None
+        if self.renderer is None:
+            from ..engine.render import PygameRenderer
+
+            self.renderer = PygameRenderer(self.game, render_mode=self.render_mode)
+        return self.renderer.render()
+
+    def close(self) -> None:
+        if self.renderer is not None:
+            self.renderer.close()
+            self.renderer = None
+
+
+def env(
+    decks: Sequence[Sequence[Card]],
+    render_mode: str | None = None,
+    seed: int | None = None,
+    rules: GameRules | None = None,
+) -> FFTCGAECEnv:
+    return FFTCGAECEnv(decks, render_mode=render_mode, seed=seed, rules=rules)

@@ -313,18 +313,64 @@ def test_human_agent_chooses_by_index(monkeypatch):
     assert agent.choose(game, actions) == actions[1]
 
 
-def test_pygame_renderer_draws(monkeypatch):
+def test_pygame_renderer_human_mode(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     pytest.importorskip("pygame")
     from crystalvision.simulation.engine.render import PygameRenderer
 
     game = make_game()
-    renderer = PygameRenderer(game, size=(400, 300))
+    renderer = PygameRenderer(game, render_mode="human", size=(400, 300))
     try:
-        renderer.draw()
+        assert renderer.render() is None
         assert renderer.handle_events() is True
     finally:
         renderer.close()
+
+
+def test_pygame_renderer_rgb_array(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.render import PygameRenderer
+
+    game = make_game()
+    renderer = PygameRenderer(game, render_mode="rgb_array", size=(320, 200))
+    try:
+        frame = renderer.render()
+        assert frame.shape == (200, 320, 3)
+    finally:
+        renderer.close()
+
+
+def test_pettingzoo_env_plays(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pettingzoo")
+    from crystalvision.simulation.envs.pettingzoo import env
+
+    decks = [
+        deck_cards(load_deck("2016_FFVII")["code"].tolist()),
+        deck_cards(load_deck("2016_FFX")["code"].tolist()),
+    ]
+    aec = env(decks, render_mode="rgb_array", seed=11, rules=GameRules(max_turns=50))
+    aec.reset(seed=11)
+
+    steps = 0
+    for agent in aec.agent_iter(max_iter=2000):
+        _, _, termination, truncation, _ = aec.last()
+        if termination or truncation:
+            aec.step(None)
+            continue
+        obs = aec.observe(agent)
+        mask = obs["action_mask"]
+        legal = [index for index, allowed in enumerate(mask) if allowed]
+        assert legal, "agent should have legal actions"
+        frame = aec.render()
+        assert frame.shape == (800, 1200, 3)
+        aec.step(legal[0])
+        steps += 1
+    aec.close()
+
+    assert steps > 0
+    assert aec.game.over
 
 
 def test_cli_random_game(capsys):
