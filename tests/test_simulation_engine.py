@@ -62,7 +62,9 @@ def test_card_database_loads_committed_csv():
     assert auron.set_name
     assert auron.ex_burst is False
     assert auron.multicard is False
+    assert auron.generic is False
     assert auron.is_multielement is False
+    assert auron.is_light_or_dark is False
 
 
 def test_card_anatomy_multielement():
@@ -77,6 +79,20 @@ def test_card_anatomy_multielement():
         in {"Fire", "Ice", "Wind", "Earth", "Lightning", "Water", "Light", "Dark"}
         for element in multi.elements
     )
+
+
+def test_card_anatomy_flags():
+    from crystalvision.simulation.engine.cards import DEFAULT_CSV
+
+    database = load_card_database(DEFAULT_CSV)
+    generic = next(card for card in database if card.generic)
+    special = next(card for card in database if card.sability)
+    light = next(card for card in database if card.is_light_or_dark)
+
+    assert generic.multicard is True
+    assert special.sability is True
+    assert "《S》" in special.text
+    assert light.elements[0] in ("Light", "Dark")
 
 
 def test_deck_cards_resolve_from_example_deck():

@@ -90,6 +90,8 @@ class Card:
     ex_burst: bool = False
     multicard: bool = False
     limit_break: bool = False
+    sability: bool = False
+    crystal_effect: bool = False
 
     @property
     def element(self) -> str | None:
@@ -98,6 +100,18 @@ class Card:
     @property
     def is_multielement(self) -> bool:
         return len(self.elements) > 1
+
+    @property
+    def generic(self) -> bool:
+        """True when the card has the generic icon (no one-per-name limit).
+
+        The card API/CSV calls this ``multicard``.
+        """
+        return self.multicard
+
+    @property
+    def is_light_or_dark(self) -> bool:
+        return bool(set(self.elements) & {"Light", "Dark"})
 
     def has_keyword(self, keyword: str) -> bool:
         return bool(re.search(rf"\b{re.escape(keyword)}\b", self.text, re.IGNORECASE))
@@ -165,6 +179,10 @@ def load_cards_from_csv(path: Path | str) -> CardDatabase:
                 ex_burst=_as_bool(row.get("ex_burst")),
                 multicard=_as_bool(row.get("multicard")),
                 limit_break=_as_bool(row.get("limit_break")),
+                sability=_as_bool(row.get("sability"))
+                or "《S》" in (row.get("text") or ""),
+                crystal_effect=_as_bool(row.get("crystal_effect"))
+                or "《C》" in (row.get("text") or ""),
             )
     return CardDatabase(cards.values())
 
@@ -199,6 +217,8 @@ def load_cards_from_json(path: Path | str) -> CardDatabase:
                 ex_burst=_as_bool(record.get("ex_burst")),
                 multicard=_as_bool(record.get("multicard")),
                 limit_break=_as_bool(record.get("limit_break")),
+                sability="《S》" in str(record.get("text_en") or ""),
+                crystal_effect="《C》" in str(record.get("text_en") or ""),
             )
         )
     return CardDatabase(cards)
