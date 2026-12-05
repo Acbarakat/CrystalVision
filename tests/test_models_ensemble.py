@@ -34,6 +34,7 @@ def test_hard_binary_vote(vote_weights, batch_size=5, samples=83):
     result = layer(x)
     print(result)
 
+    assert int(layer.labelcount.value[0]) == 2, "Binary vote should have 2 classes"
     assert result.shape == (samples,), "TensorShape mismatch"
     if vote_weights is not None:
         assert ops.equal(result, x[0]).all(), "Failed to match"
@@ -58,6 +59,7 @@ def test_hard_class_vote(vote_weights, num_classes=4, batch_size=5, samples=83):
     layer = HardClassVote(vote_weights=vote_weights)
     result = layer(x)
 
+    assert int(layer.labelcount.value[0]) == num_classes, "Wrong class count"
     assert result.shape == (samples,), "TensorShape mismatch"
     if vote_weights is not None:
         assert ops.equal(

@@ -1,6 +1,7 @@
 import os
 import time
 import json
+import asyncio
 import logging
 import uuid
 from pathlib import Path
@@ -329,9 +330,7 @@ class CorpusHandler(FileSystemEventHandler):
             return
 
 
-if __name__ == "__main__":
-    import asyncio
-
+def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -342,3 +341,7 @@ if __name__ == "__main__":
 
     watch = CorpusWatchdog(embeddings=FastEmbedEmbeddingsGPU(model_name=embed_model))
     asyncio.run(watch.run())
+
+
+if __name__ == "__main__":
+    main()

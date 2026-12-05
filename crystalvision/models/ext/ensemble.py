@@ -17,7 +17,6 @@ from sklearn.base import clone
 from sklearn.preprocessing import LabelEncoder
 from sklearn.model_selection import train_test_split
 
-
 log = logging.getLogger("ensemble")
 
 
@@ -688,8 +687,12 @@ class HardBinaryVote(Layer):
         )
         if labelcount_init:
             self.labelcount.assign_add(labelcount_init)
+        elif len(input_shape) > 2 and input_shape[-1] is not None:
+            # Classification inputs end in the number of classes; binary
+            # voting inputs only have (models, samples).
+            self.labelcount.assign_add(input_shape[-1])
         else:
-            self.labelcount.assign_add(input_shape[2])
+            self.labelcount.assign_add(2)
 
     def get_config(self):
         config = super().get_config()

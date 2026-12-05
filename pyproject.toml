@@ -22,6 +22,8 @@ aiofiles = ">=23.2.1"
 dogpile-cache = ">=1.3.1"
 swifter = {extras = ["groupby"], version = ">=1.4.0"}
 redis = ">=5.2.1"
+requests = ">=2.32.0"
+dask = {extras = ["dataframe"], version = ">=2024.1.0"}
 # valkey = ">=6.0.2"
 
 [tool.poetry.group.ml]
@@ -49,12 +51,6 @@ nvidia-cudnn-cu12 = {version=">=9.1.0.70", source="pytorch"}
 nvidia-nvjitlink-cu12 = {version=">=12.3.101", source="nvidia"}
 torch = {version="2.11.0+cu128", source="pytorch"}
 torchvision = {version="0.26.0+cu128", source="pytorch"}
-accimage = [
-    # {path = "./data/accimage-0.2.0-cp310-cp310-win_amd64.whl", platform="win32", python = "3.10.*"},
-    # {path = "./data/accimage-0.2.0-cp310-cp310-linux_x86_64.whl", platform="linux", python = "3.10.*,<3.11"},
-    # {path = "./data/accimage-0.2.0-cp311-cp311-linux_x86_64.whl", platform="linux", python = "3.11.*,<3.12"},
-    {path = "./data/accimage-0.2.0-cp312-cp312-linux_x86_64.whl", platform="linux", python = "3.12.*,<3.13"}
-]
 
 [tool.poetry.group.simulation]
 optional = true
@@ -79,6 +75,7 @@ black = ">=24.1.1"
 ruff = ">=0.1.14"
 pytest = ">=8.0.0"
 pytest-xdist = ">=3.5.0"
+psutil = ">=5.9.0"
 debugpy = "^1.8.6"
 paretoset = ">=1.2.3"
 nbdime = ">=4.0.2"
@@ -126,6 +123,7 @@ Jinja2 = ">=3.1.4"
 langchain-experimental = ">=0.3.2"
 fastembed-gpu = ">=0.4.2"
 xattr = ">=1.1.0"
+qdrant-client = ">=1.10.0"
 
 [tool.poetry.group.finetune]
 optional = true
@@ -139,6 +137,7 @@ optional = true
 
 [tool.poetry.group.discord.dependencies]
 discord-py = ">=2.4.0"
+ollama = ">=0.4.0"
 
 [tool.poetry.group.watchdog]
 optional = true
@@ -183,7 +182,12 @@ addopts = [
     "--dist=loadgroup",
     "-n=2"
 ]
-pythonpath = ["src"]
+pythonpath = ["."]
+
+[tool.ruff]
+# Notebooks are exploratory and have execution-order-dependent names; lint
+# them separately if wanted.
+extend-exclude = ["*.ipynb"]
 
 [tool.ruff.format]
 line-ending = "lf"

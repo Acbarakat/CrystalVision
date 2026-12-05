@@ -1,8 +1,8 @@
 [flake8]
 max-line-length = 100
 
-# For Black compatibility
-extend-ignore = E203
+# For Black compatibility; line length is handled by black/ruff format.
+extend-ignore = E203, E501
 
 exclude =
     # No need to traverse our git directory

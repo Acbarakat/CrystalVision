@@ -18,7 +18,7 @@ class FFTCGDealer:
         self.deck = self.deck.sample(
             frac=1, random_state=self.np_random, ignore_index=True
         )
-        self.deck.drop("index", axis=1, inplace=True)
+        self.deck.drop(columns=["index"], inplace=True, errors="ignore")
 
     def draw_cards(self, player, num):
         """Deal some cards from deck to one player
