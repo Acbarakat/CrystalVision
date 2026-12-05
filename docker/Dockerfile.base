@@ -14,3 +14,5 @@ ENV PATH="/root/.local/bin:$PATH"
 RUN poetry config cache-dir /poetry-cache
 
 WORKDIR /app/data
+
+COPY ./data/accimage-0.2.0-cp312-cp312-linux_x86_64.whl ./

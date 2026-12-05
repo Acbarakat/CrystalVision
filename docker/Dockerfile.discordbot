@@ -9,6 +9,10 @@ RUN curl -sS https://bootstrap.pypa.io/get-pip.py | python3.11
 RUN pip install poetry==2.2.1
 RUN poetry config virtualenvs.create false && poetry config cache-dir /poetry-cache
 
+WORKDIR /app/data
+
+COPY ./data/accimage-0.2.0-cp311-cp311-linux_x86_64.whl ./
+
 WORKDIR /app
 
 COPY pyproject.toml poetry.lock poetry.toml ./
