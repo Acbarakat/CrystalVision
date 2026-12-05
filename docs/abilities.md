@@ -12,7 +12,7 @@ Notation in card text: `《火》` = 1 Fire CP, `《1》` = 1 generic CP,
 | Class | Behaviour |
 | --- | --- |
 | Field (static) | Ongoing, never on the stack, applies while the card is in the stated zone (11.9.1). Recompute, never "resolve" (11.9.2). |
-| Auto | Trigger + effect (11.8.2). Triggers when the event happens but does nothing yet (11.8.7); placed on the stack at the next priority, turn player's first, resolved LIFO. |
+| Auto | Trigger + effect (11.8.2). Triggers when the event happens but does nothing yet (11.8.7); placed on the stack at the next priority, turn player's first, resolved LIFO. Your owner notes multiple triggers can be placed at once and the controlling player orders their own; LIFO then reverses within each player. Pending Game Research verification of §11.8.7 wording and edge cases. |
 | Action | `cost: effect` (11.6.2). Costs are paid simultaneously and locked, then it goes on the stack. |
 | Special | Action ability that also discards a same-name card (11.7.1). Out of scope for v1. |
 
