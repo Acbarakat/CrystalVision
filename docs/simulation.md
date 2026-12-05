@@ -8,9 +8,10 @@ turn phases, CP payment, playing characters, combat with blockers, damage,
 field limits and the loss conditions. Card-specific abilities, EX Burst,
 Limit Break, party attacks and the Summon stack are still out of scope.
 
-The older `simulation/game/` and `simulation/envs/` code is still the renamed,
-mostly commented-out rlcard UNO example. Treat it as legacy scaffolding; the
-new engine is independent of it.
+The older `simulation/game/` and `simulation/env/` code is the mostly
+commented-out rlcard UNO example. Treat it as legacy scaffolding; the new
+engine and the engine-based AEC wrapper in `simulation/envs/pettingzoo.py` are
+independent of it.
 
 ## What exists
 
@@ -166,7 +167,8 @@ rules before implementation.
 1. Engine core + win condition + random-agent self-play (no card abilities).
 2. Keyword abilities and a stack.
 3. Card text/effect subset driven by the card database.
-4. PettingZoo/rlcard adapter and a baseline agent.
+4. A baseline agent for the PettingZoo wrapper; add another framework adapter
+   only when a concrete consumer needs it.
 5. Discord/UI integration (out of scope for the first pass).
 
 ## Decisions needed from the owner

@@ -1,10 +1,13 @@
-"""Parity smoke tests between the engine AEC wrapper and the legacy rlcard one.
+"""Smoke tests comparing the engine AEC wrapper and legacy rlcard wrapper.
 
 New consumers should use ``crystalvision.simulation.envs.pettingzoo``. The
 legacy ``crystalvision.simulation.env`` wrapper is kept for compatibility and
-still runs on the stub game, so the only intended behavioural difference is
-turn progression (the stub round ends after a single action).
+still runs on the stub game. It has no legal actions, so only the engine can
+be advanced through a legal action until the legacy game is implemented.
 """
+
+import ast
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -86,3 +89,36 @@ def test_documented_turn_progression_difference(engine_env, legacy_env):
     # it cannot progress at all.
     legacy_mask = legacy_env.observe(legacy_env.agent_selection)["action_mask"]
     assert np.flatnonzero(legacy_mask).size == 0
+
+
+def test_engine_modules_do_not_import_legacy_environment():
+    """Keep engine and AEC imports independent of the rlcard compatibility API."""
+    engine_dir = Path(__file__).parents[1] / "crystalvision" / "simulation" / "engine"
+
+    for source_path in engine_dir.rglob("*.py"):
+        tree = ast.parse(
+            source_path.read_text(encoding="utf-8"), filename=str(source_path)
+        )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported = [alias.name for alias in node.names]
+                assert not any(
+                    name == "crystalvision.simulation.env"
+                    or name.startswith("crystalvision.simulation.env.")
+                    for name in imported
+                ), source_path
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                names = [alias.name for alias in node.names]
+                assert not (
+                    node.level
+                    and (
+                        module == "env"
+                        or module.startswith("env.")
+                        or (not module and "env" in names)
+                    )
+                ), source_path
+                assert not (
+                    module == "crystalvision.simulation.env"
+                    or module.startswith("crystalvision.simulation.env.")
+                ), source_path
