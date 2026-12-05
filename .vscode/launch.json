@@ -13,7 +13,7 @@
             "console": "integratedTerminal",
             "justMyCode": true,
             "env": {
-                "PYTHONPATH": "${workspaceFolder}",
+                "PYTHONPATH": "${python.pythonPath};${workspaceFolder}/crystalvision",
                 "KERAS_BACKEND": "torch",
                 "CUDA_LAUNCH_BLOCKING": "0",
                 "CUDA_VISIBLE_DEVICES": "0",
@@ -29,7 +29,7 @@
             "console": "integratedTerminal",
             "justMyCode": true,
             "env": {
-                "PYTHONPATH": "${workspaceFolder}",
+                "PYTHONPATH": "${python.pythonPath};${workspaceFolder}/crystalvision",
                 "KERAS_BACKEND": "torch",
                 "CUDA_LAUNCH_BLOCKING": "0",
                 "CUDA_VISIBLE_DEVICES": "0",
@@ -48,7 +48,7 @@
             "console": "integratedTerminal",
             "justMyCode": true,
             "env": {
-                "PYTHONPATH": "${workspaceFolder}",
+                "PYTHONPATH": "${python.pythonPath};${workspaceFolder}/crystalvision",
                 "KERAS_BACKEND": "tensorflow",
                 "TF_CPP_MIN_LOG_LEVEL": "2",
                 "TF_FORCE_GPU_ALLOW_GROWTH": "true",

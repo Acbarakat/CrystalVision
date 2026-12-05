@@ -12,6 +12,7 @@ Todo:
 """
 
 import os
+import logging
 from copy import deepcopy
 from typing import Tuple, List, Any
 
@@ -20,6 +21,8 @@ import numpy as np
 import swifter  # noqa
 from dogpile.cache import make_region
 from keras import layers, backend
+
+log = logging.getLogger(__name__)
 
 try:
     from .base import DATA_DIR
@@ -58,9 +61,9 @@ elif backend.backend() == "torch":
         import accimage  # noqa: F401
 
         set_image_backend("accimage")
-    except ImportError:
+    except ImportError as err:
         # accimage is an optional speed-up; fall back to PIL.
-        pass
+        log.warning("accimage is unavailable, falling back to PIL: %s", err)
 
 
 # Define a cache region
