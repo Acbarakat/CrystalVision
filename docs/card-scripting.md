@@ -28,6 +28,29 @@ Python; `pydantic`/`lark` are the mainstream Python DSL building blocks.
 `simpleeval`/`asteval`/`RestrictedPython` only matter if card scripts become
 untrusted input (for example LLM-generated or user-authored cards).
 
+## Corpus evidence (fftcg_data.csv, 2026-12-05)
+
+Analysis of the 4340 unique English cards:
+
+- 4318 cards have effect text, but there are **4240 unique text strings**:
+  almost every card is unique even after replacing its own name and digits
+  (4194 normalized unique texts).
+- At clause level: 9924 clauses, **6179 unique**; only 627 clauses appear
+  twice or more and only 64 appear ten or more times.
+- Effect verbs are broad and combinatorial: `choose` 2635 cards, `break`
+  1875, `damage` 1450, `put` 1107, `deal` 887, `dull` 648, `play` 591,
+  `search` 511, `draw` 432, `gain` 395, `remove` 365, `return` 332,
+  `activate` 288, `discard` 237, `reveal` 219.
+- Cards use a median of about three distinct verbs (range 0-9), so most
+  effects are compounds, not single actions.
+
+Implication: no scripting language removes the main cost, which is the
+breadth of the engine's effect primitives and target/condition machinery.
+A pure text-to-DSL parser would cover a small share and still need a handler
+for the long tail. The DSL is most valuable as a typed intermediate
+representation for the common clause shapes (and for LLM-assisted card-script
+generation followed by human review), with Python handlers doing the rest.
+
 ## Recommendation
 
 Start with the **hybrid Python DSL**:
