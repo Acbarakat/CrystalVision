@@ -22,6 +22,7 @@ independent of it.
 | `crystalvision/simulation/engine/actions.py` | Action and payment dataclasses | Working |
 | `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; abilities/stack pending |
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
+| `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
 | `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
@@ -55,6 +56,8 @@ independent of it.
   an empty deck; simultaneous defeat is a draw.
 - Rule processes after every action: break permanents at damage >= power or
   power <= 0, then check loss conditions.
+- Interactive pygame play (`--pygame --human`): the board plus an action panel
+  driven by arrow keys/Enter or mouse clicks, with a random opponent.
 - Optional pygame board view (`--pygame`) showing both players' zones,
   permanents, power/damage and dull state; card images are not drawn yet.
   The renderer supports PettingZoo's `render_mode` convention (`human` or

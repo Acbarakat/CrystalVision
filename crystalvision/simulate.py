@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"Deck {name} references an unknown card: {err}")
 
     agents = [RandomAgent(args.seed), RandomAgent(args.seed + 1)]
-    if args.human:
+    if args.human and not args.pygame:
         agents[0] = HumanAgent()
 
     game = Game(
@@ -67,6 +67,18 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         rules=GameRules(max_turns=args.max_turns),
     )
+
+    if args.pygame and args.human:
+        from crystalvision.simulation.engine.ui import PygameUI
+
+        PygameUI(
+            game,
+            human_player=0,
+            ai_delay_ms=300,
+            max_steps=args.max_steps,
+        ).play()
+        print(game.render())
+        return 0 if game.over else 1
 
     renderer = None
     if args.pygame:

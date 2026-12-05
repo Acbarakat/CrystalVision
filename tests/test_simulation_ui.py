@@ -1,0 +1,140 @@
+"""Tests for the interactive pygame UI of the FFTCG engine."""
+
+import pytest
+
+from crystalvision.simulation.decks import load_deck
+from crystalvision.simulation.engine.actions import (
+    Attack,
+    Block,
+    EndTurn,
+    Pass,
+    Payment,
+    PlayCard,
+)
+from crystalvision.simulation.engine.agents import RandomAgent
+from crystalvision.simulation.engine.cards import Card, deck_cards
+from crystalvision.simulation.engine.rules import Game, GameRules
+from crystalvision.simulation.engine.state import Permanent
+
+
+def make_card(
+    code: str,
+    card_type: str = "Forward",
+    element: str = "Fire",
+    cost: int = 1,
+    power: int = 1000,
+) -> Card:
+    return Card(
+        code=code,
+        name=f"Card {code}",
+        elements=(element,),
+        cost=cost,
+        power=power,
+        card_type=card_type,
+    )
+
+
+def make_deck(prefix: str, size: int = 50) -> list[Card]:
+    return [make_card(f"{prefix}-{index:03}") for index in range(size)]
+
+
+def make_game(seed: int = 1) -> Game:
+    return Game([make_deck("A"), make_deck("B")], seed=seed)
+
+
+@pytest.fixture
+def ui(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    player = game.active_player()
+    player.hand = [make_card("HAND", cost=0)]
+    player.backups = [Permanent(make_card("BK", card_type="Backup"))]
+    player.forwards = [Permanent(make_card("FWD", power=3000), entered_turn=0)]
+
+    instance = PygameUI(
+        game,
+        choice_agent=RandomAgent(seed=1),
+        ai_delay_ms=0,
+        end_delay_ms=0,
+    )
+    yield instance
+    instance.renderer.pygame.quit()
+
+
+def test_action_labels(ui):
+    from crystalvision.simulation.engine.ui import action_label
+
+    game = ui.game
+    opponent = game.opponent()
+    opponent.forwards = [Permanent(make_card("BLK", power=1000))]
+
+    assert action_label(game, PlayCard(0, Payment())).startswith("Play HAND")
+    assert action_label(game, Attack(0)).startswith("Attack with FWD")
+    assert action_label(game, Block(0)).startswith("Block with BLK")
+    assert action_label(game, Pass()) == "Pass"
+    assert action_label(game, EndTurn()) == "End turn"
+
+
+def test_event_navigation_and_choice(ui):
+    pygame = ui.renderer.pygame
+    actions = [Pass(), EndTurn()]
+
+    _, choice = ui._process_event(
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), actions
+    )
+    assert (ui.selected, choice) == (1, None)
+
+    _, choice = ui._process_event(
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP), actions
+    )
+    assert (ui.selected, choice) == (0, None)
+
+    quit_game, choice = ui._process_event(
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN), actions
+    )
+    assert (quit_game, choice) == (False, actions[0])
+
+    quit_game, choice = ui._process_event(
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE), actions
+    )
+    assert (quit_game, choice) == (True, None)
+
+
+def test_mouse_click_selects_row(ui):
+    pygame = ui.renderer.pygame
+    actions = [Pass(), EndTurn()]
+    ui.row_rects = [pygame.Rect(0, 0, 100, 20), pygame.Rect(0, 30, 100, 20)]
+
+    _, choice = ui._process_event(
+        pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(10, 35)),
+        actions,
+    )
+
+    assert choice == actions[1]
+
+
+def test_ui_plays_a_full_game(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    decks = [
+        deck_cards(load_deck("2016_FFVII")["code"].tolist()),
+        deck_cards(load_deck("2016_FFX")["code"].tolist()),
+    ]
+    game = Game(decks, seed=3, rules=GameRules(max_turns=20))
+    ui = PygameUI(
+        game,
+        choice_agent=RandomAgent(seed=3),
+        ai_delay_ms=0,
+        end_delay_ms=0,
+        max_steps=3000,
+    )
+
+    winner = ui.play()
+
+    assert game.over
+    assert winner in (None, 0, 1)

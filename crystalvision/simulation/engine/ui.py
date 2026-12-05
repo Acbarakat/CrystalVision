@@ -1,0 +1,223 @@
+"""Interactive pygame play loop for the basic FFTCG engine.
+
+The board is drawn by :class:`~crystalvision.simulation.engine.render.PygameRenderer`;
+this module adds an action panel the human can drive with the keyboard or the
+mouse. When it is the opponent's turn a random agent answers after a short
+delay.
+"""
+
+from __future__ import annotations
+
+from typing import Sequence
+
+from .actions import Action, Attack, Block, EndTurn, Pass, PlayCard
+from .agents import RandomAgent
+from .render import PygameRenderer
+from .rules import Game
+
+ROW_HEIGHT = 28
+PANEL_WIDTH = 900
+PANEL_MARGIN = 40
+
+
+def action_label(game: Game, action: Action) -> str:
+    """Short human-readable label for an action."""
+    player = game.active_player()
+    match action:
+        case PlayCard():
+            card = player.hand[action.hand_index]
+            paid = []
+            if action.payment.backups:
+                paid.append(f"dull {len(action.payment.backups)} backup(s)")
+            if action.payment.discards:
+                paid.append(f"discard {len(action.payment.discards)}")
+            suffix = f" ({', '.join(paid)})" if paid else ""
+            return f"Play {card.code} {card.name}{suffix}"
+        case Attack():
+            card = player.forwards[action.forward_index].card
+            return f"Attack with {card.code} {card.name}"
+        case Block():
+            card = game.opponent().forwards[action.forward_index].card
+            return f"Block with {card.code} {card.name}"
+        case Pass():
+            return "Pass"
+        case EndTurn():
+            return "End turn"
+    return repr(action)
+
+
+class PygameUI:
+    """Play a game in a pygame window, one human seat and one random agent."""
+
+    def __init__(
+        self,
+        game: Game,
+        human_player: int = 0,
+        screen_height: int = 1200,
+        fps: int = 30,
+        ai_delay_ms: int = 400,
+        max_steps: int = 5000,
+        choice_agent=None,
+        end_delay_ms: int = 1500,
+    ) -> None:
+        self.game = game
+        self.human_player = human_player
+        self.fps = fps
+        self.ai_delay_ms = ai_delay_ms
+        self.max_steps = max_steps
+        self.end_delay_ms = end_delay_ms
+        # When set, human decisions come from this agent instead of input
+        # (used by the headless tests and demos).
+        self.choice_agent = choice_agent
+        self.ai = RandomAgent()
+        self.renderer = PygameRenderer(
+            game, render_mode="human", screen_height=screen_height
+        )
+        self.selected = 0
+        self.row_rects: list = []
+
+    # ------------------------------------------------------------------
+    # Drawing
+    # ------------------------------------------------------------------
+    def _draw(self, actions: Sequence[Action] | None = None) -> None:
+        self.renderer.inner.render_game(self.game.state)
+        if actions is not None:
+            self._draw_action_panel(actions)
+
+        if self.game.over:
+            self._draw_game_over()
+
+        self.renderer.pygame.display.flip()
+
+    def _draw_action_panel(self, actions: Sequence[Action]) -> None:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+
+        panel_width = min(PANEL_WIDTH, width - 2 * PANEL_MARGIN)
+        panel_height = min(height - 2 * PANEL_MARGIN, len(actions) * ROW_HEIGHT + 90)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 215))
+        screen.blit(panel, (x, y))
+
+        title = "Your turn - arrows + Enter, or click an action"
+        self.renderer.inner.blit_text(title, x + 16, y + 10, size=22)
+
+        self.row_rects = []
+        for index, action in enumerate(actions):
+            row = pygame.Rect(
+                x + 10, y + 44 + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+            )
+            self.row_rects.append(row)
+            if index == self.selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            label = action_label(self.game, action)
+            self.renderer.inner.blit_text(label, row.x + 8, row.y + 5, size=18)
+
+    def _draw_game_over(self) -> None:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+
+        panel = pygame.Surface((520, 120), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 225))
+        x, y = (width - 520) // 2, (height - 120) // 2
+        screen.blit(panel, (x, y))
+
+        if self.game.state.draw:
+            result = "Draw"
+        else:
+            result = f"{self.game.state.players[self.game.state.winner].name} wins"
+        self.renderer.inner.blit_text(result, x + 24, y + 20, size=34)
+        self.renderer.inner.blit_text("Q / Esc to quit", x + 24, y + 70, size=20)
+
+    # ------------------------------------------------------------------
+    # Input
+    # ------------------------------------------------------------------
+    def _process_event(self, event, actions: Sequence[Action]):
+        """Return ``(quit, choice)`` for one pygame event."""
+        pygame = self.renderer.pygame
+        if event.type == pygame.QUIT:
+            return True, None
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                return True, None
+            if event.key in (pygame.K_DOWN, pygame.K_s):
+                self.selected = (self.selected + 1) % len(actions)
+            elif event.key in (pygame.K_UP, pygame.K_w):
+                self.selected = (self.selected - 1) % len(actions)
+            elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                return False, actions[self.selected]
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for index, rect in enumerate(self.row_rects):
+                if rect.collidepoint(event.pos):
+                    self.selected = index
+                    return False, actions[index]
+        if event.type == pygame.MOUSEMOTION:
+            for index, rect in enumerate(self.row_rects):
+                if rect.collidepoint(event.pos):
+                    self.selected = index
+        return False, None
+
+    def _choose(self, actions: Sequence[Action]) -> Action | None:
+        if self.choice_agent is not None:
+            return self.choice_agent.choose(self.game, actions)
+
+        pygame = self.renderer.pygame
+        self.selected %= len(actions)
+        while True:
+            self._draw(actions)
+            event = pygame.event.wait()
+            quit_game, choice = self._process_event(event, actions)
+            if quit_game:
+                return None
+            if choice is not None:
+                return choice
+
+    def _wait(self, milliseconds: int) -> bool:
+        """Keep the window responsive for a short delay; False on quit."""
+        elapsed = 0
+        while elapsed < milliseconds:
+            elapsed += self.renderer.clock.tick(self.fps)
+            if not self.renderer.handle_events():
+                return False
+        return True
+
+    # ------------------------------------------------------------------
+    # Main loop
+    # ------------------------------------------------------------------
+    def play(self) -> int | None:
+        """Play until the game ends or the window closes."""
+        game = self.game
+        steps = 0
+        try:
+            while not game.over and steps < self.max_steps:
+                actions = game.legal_actions()
+                if not actions:
+                    break
+
+                if not self.renderer.handle_events():
+                    return None
+
+                if game.state.turn_player == self.human_player:
+                    choice = self._choose(actions)
+                else:
+                    self._draw()
+                    if not self._wait(self.ai_delay_ms):
+                        return None
+                    choice = self.ai.choose(game, actions)
+
+                if choice is None:
+                    return None
+
+                game.apply(choice)
+                steps += 1
+
+            self._draw()
+            self._wait(self.end_delay_ms)
+            return game.state.winner
+        finally:
+            self.renderer.close()
