@@ -313,7 +313,9 @@
                 "crystalvision.simulate",
                 "2016_FFVII",
                 "2016_FFX",
-                "--showdown"
+                "--showdown",
+                "--human",
+                "--pygame"
             ],
             "problemMatcher": []
         }
