@@ -105,7 +105,11 @@ class Game:
         self._start_turn(first=True)
 
     def mulligan(self, player_index: int) -> None:
-        """Put the whole opening hand on the bottom and draw a new one (once)."""
+        """Put the whole opening hand on the deck bottom in hand order, then redraw.
+
+        The current UI does not expose bottom ordering, so preserving the
+        opening hand's order gives a deterministic interpretation of CR 8.2.1.4.
+        """
         if self._started:
             raise IllegalAction("Mulligan must happen before the first turn")
         if self._mulligans[player_index]:

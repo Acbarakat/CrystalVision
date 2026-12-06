@@ -257,27 +257,27 @@ class PygameUI:
         """Offer a Keep / Mulligan dialogue before the first turn.
 
         Requires the game to have been constructed with ``auto_start=False``.
-        The human seat is asked first; then the opponent (random agent) may
-        mulligan; then the game starts. Full hand only, once per player.
+        The first-turn player decides first, followed by the other player.
+        Each decision replaces the whole opening hand at most once.
         """
         game = self.game
         if game._started:
             raise RuntimeError("Game already started; cannot offer mulligan")
 
-        human = game.state.players[self.human_player]
-        self._draw_mulligan_dialogue(human, f"Your opening hand ({human.name})")
-        if self._choose_mulligan():
-            game.mulligan(self.human_player)
-            self._draw_mulligan_dialogue(
-                human, f"New hand after mulligan ({human.name})", final=True
-            )
-
-        opponent = game.state.players[1 - self.human_player]
-        # Opponent (random agent) mulligans if its opening hand has no
-        # playable card at all; it never sees the human's hand.
-        opponent_has_playable = any(card.cost == 0 for card in opponent.hand)
-        if not opponent_has_playable:
-            game.mulligan(1 - self.human_player)
+        first = game.state.turn_player
+        for player_index in (first, 1 - first):
+            player = game.state.players[player_index]
+            is_human = player_index == self.human_player
+            if is_human:
+                self._draw_mulligan_dialogue(
+                    player, f"Your opening hand ({player.name})"
+                )
+            if self._choose_mulligan(player_index):
+                game.mulligan(player_index)
+                if is_human:
+                    self._draw_mulligan_dialogue(
+                        player, f"New hand after mulligan ({player.name})", final=True
+                    )
 
         game.start()
 
@@ -294,7 +294,9 @@ class PygameUI:
         y = (height - panel_h) // 2
 
         panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
-        panel.fill((0, 0, 0, 225))
+        panel.fill((0, 0, 0, 0))
+        pygame.draw.rect(panel, (13, 25, 34, 238), panel.get_rect(), border_radius=12)
+        pygame.draw.rect(panel, (214, 177, 92, 255), panel.get_rect(), 2, border_radius=12)
         screen.blit(panel, (x, y))
 
         self.renderer.inner.blit_text(
@@ -312,7 +314,7 @@ class PygameUI:
         self.renderer.inner.blit_text(hint, x + 20, y + panel_h - 46, size=20)
         if not final:
             self.renderer.inner.blit_text(
-                "Left-click / ENTER: Keep      Right-click / M / Esc-letter: Mulligan",
+                "Left-click / ENTER: Keep      Right-click / M: Mulligan",
                 x + 20,
                 y + panel_h - 24,
                 size=16,
@@ -320,12 +322,18 @@ class PygameUI:
             )
         pygame.display.flip()
 
-    def _choose_mulligan(self) -> bool:
-        """Return True to mulligan. Uses choice_agent if set (headless)."""
-        if self.choice_agent is not None:
-            # choice_agent may expose choose_mulligan; default keep
-            if hasattr(self.choice_agent, "choose_mulligan"):
-                return bool(self.choice_agent.choose_mulligan(self.game))
+    def _choose_mulligan(self, player_index: int | None = None) -> bool:
+        """Return whether the specified seat replaces its opening hand."""
+        player_index = self.human_player if player_index is None else player_index
+        agent = self.choice_agent if player_index == self.human_player else self.ai
+        if agent is not None and hasattr(agent, "choose_mulligan"):
+            import inspect
+
+            callback = agent.choose_mulligan
+            if len(inspect.signature(callback).parameters) >= 2:
+                return bool(callback(self.game, player_index))
+            return bool(callback(self.game))
+        if player_index != self.human_player:
             return False
 
         pygame = self.renderer.pygame

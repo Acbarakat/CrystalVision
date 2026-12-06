@@ -46,7 +46,9 @@ independent of it.
 ### What the engine models today
 
 - Two players, 50-card decks, opening hand of five, optional full-hand
-  mulligan before the first turn.
+  mulligan before the first turn. The first-turn player decides first; each
+  player can replace the full hand once. Since the UI has no ordering control,
+  mulliganed cards go to the deck bottom in their opening-hand order.
 - Turn phases: Active, Draw (2 cards; 1 on the first turn), Main 1, Attack,
   Main 2, End phase (discard to five, clear field damage).
 - CP payment: dull Backups (1 CP of their element) or discard cards

@@ -13,7 +13,7 @@ from crystalvision.simulation.engine.actions import (
 )
 from crystalvision.simulation.engine.agents import RandomAgent
 from crystalvision.simulation.engine.cards import Card, deck_cards
-from crystalvision.simulation.engine.rules import Game, GameRules
+from crystalvision.simulation.engine.rules import Game, GameRules, IllegalAction
 from crystalvision.simulation.engine.state import Permanent
 
 
@@ -171,11 +171,10 @@ def test_start_with_mulligan_keep(monkeypatch):
     pytest.importorskip("pygame")
     from crystalvision.simulation.engine.ui import PygameUI
 
-    game = make_game()
-    game._started = False
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
     ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
     try:
-        ui._choose_mulligan = lambda: False  # keep
+        ui._choose_mulligan = lambda player_index: False  # keep
         ui.start_with_mulligan()
         assert game._started is True
         assert len(game.state.players[0].hand) >= 5
@@ -189,11 +188,10 @@ def test_start_with_mulligan_mulligan(monkeypatch):
     pytest.importorskip("pygame")
     from crystalvision.simulation.engine.ui import PygameUI
 
-    game = make_game()
-    game._started = False
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
     ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
     try:
-        ui._choose_mulligan = lambda: True  # mulligan
+        ui._choose_mulligan = lambda player_index: player_index == 0
         ui.start_with_mulligan()
         assert game._started is True
         # 5 after mulligan + 1 first-turn draw in start(); total handled by
@@ -202,9 +200,59 @@ def test_start_with_mulligan_mulligan(monkeypatch):
         assert len(game.state.players[0].hand) == 5 + (
             1 if game.state.turn_player == 0 else 0
         )
-        assert game._mulligans[1] in (True, False)
+        assert game._mulligans == [True, False]
     finally:
         ui.renderer.pygame.quit()
+
+
+@pytest.mark.parametrize("first_player,human_player", [(0, 0), (1, 0)])
+def test_mulligan_decisions_follow_first_player_and_only_start_after_both(
+    monkeypatch, first_player, human_player
+):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = Game(
+        [make_deck("A"), make_deck("B")],
+        seed=8,
+        first_player=first_player,
+        auto_start=False,
+    )
+    decisions = []
+
+    class Decisions:
+        def choose_mulligan(self, observed_game, player_index):
+            assert observed_game is game
+            assert not observed_game._started
+            decisions.append(player_index)
+            return player_index == 1
+
+    ui = PygameUI(game, human_player=human_player, choice_agent=Decisions())
+    ui.ai = Decisions()
+    try:
+        ui.start_with_mulligan()
+        assert decisions == [first_player, 1 - first_player]
+        assert game._started
+        assert game._mulligans == [False, True]
+        assert len(game.state.players[1].hand) == 5 + (1 if first_player == 1 else 0)
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_mulligan_puts_full_hand_on_bottom_in_stable_order():
+    game = Game([make_deck("A", 12), make_deck("B", 12)], seed=1, auto_start=False)
+    player = game.state.players[0]
+    opening = list(player.hand)
+    old_deck_size = len(player.deck)
+
+    game.mulligan(0)
+
+    assert len(player.hand) == 5
+    assert len(player.deck) == old_deck_size
+    assert player.deck[-5:] == opening
+    with pytest.raises(IllegalAction, match="Already mulliganed"):
+        game.mulligan(0)
 
 
 def test_start_with_mulligan_requires_not_started(monkeypatch):

@@ -17,6 +17,10 @@ class RandomAgent:
     def choose(self, game, actions: Sequence[Action]) -> Action:
         return self.rng.choice(list(actions))
 
+    def choose_mulligan(self, game, player_index: int) -> bool:
+        """Mulligan a hand with no zero-cost play, without seeing another hand."""
+        return not any(card.cost == 0 for card in game.state.players[player_index].hand)
+
 
 class HumanAgent:
     """Prompt for an action on the terminal."""

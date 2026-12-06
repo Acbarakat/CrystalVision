@@ -498,7 +498,9 @@ class FFTCGRender:
             header += f" - {state.players[state.winner].name} wins"
         elif state.draw:
             header += " - Draw"
-        self.blit_text(header, 16, self.screen_height // 2 - 14, size=22)
+        header_box = pygame.Rect(0, self.screen_height // 2 - 20, self.screen_width, 40)
+        pygame.draw.rect(self.screen, (10, 35, 28), header_box)
+        self.blit_text(header, 16, header_box.y + 8, size=22, color=(245, 220, 150))
 
     def render_engine_player(self, i: int, player, state) -> None:
         marker = "  <- turn" if state.turn_player == i else ""
@@ -530,17 +532,25 @@ class FFTCGRender:
             for permanent in permanents:
                 width = self.blit_card(permanent.card.code, x, y, height)
                 if permanent.card.is_forward:
-                    self.blit_text(f"{permanent.power}", x + 4, y + height - 18, 16)
+                    self.blit_text(f"POWER {permanent.power:,}", x + 4, y + height - 20, 14)
                     if permanent.damage:
                         self.blit_text(
-                            f"-{permanent.damage}",
-                            x + width - 24,
-                            y + height - 18,
-                            16,
+                            f"DMG {permanent.damage:,}",
+                            x + 4,
+                            y + height - 38,
+                            13,
                             (255, 120, 120),
                         )
                 if permanent.dull:
-                    self.blit_text("dull", x + 4, y + 2, 14, (255, 220, 120))
+                    shade = pygame.Surface((width, height), pygame.SRCALPHA)
+                    shade.fill((22, 24, 30, 145))
+                    self.screen.blit(shade, (x, y))
+                    self.blit_text("DULL", x + 4, y + 2, 14, (255, 220, 120))
+                else:
+                    pygame.draw.rect(self.screen, (110, 225, 155), (x, y, width, height), 2)
+                    self.blit_text("ACTIVE", x + 4, y + 2, 12, (180, 255, 200))
+                if permanent.is_backup:
+                    self.blit_text("CP 1", x + 4, y + height - 18, 13, (255, 240, 135))
                 x += width + 6
             distance += height + 14
 
