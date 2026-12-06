@@ -392,6 +392,38 @@ def test_name_limit_breaks_duplicates():
     assert len(player.break_zone) >= 2
 
 
+def test_duplicate_non_generic_name_not_legal():
+    """A non-generic name already on your field can't be deployed again."""
+    game = make_game()
+    player = game.active_player()
+    existing = make_card("AURON", multicard=False)
+    player.forwards = [Permanent(existing)]
+    player.hand = [
+        Card(
+            code="AURON-REPRINT",
+            name="AURON",
+            elements=("Fire",),
+            cost=0,
+            power=1000,
+            card_type="Forward",
+            multicard=False,
+        )
+    ]
+
+    assert not any(
+        isinstance(action, PlayCard) for action in game.legal_actions()
+    ), "duplicate non-generic name should not be a legal play"
+
+
+def test_duplicate_non_generic_name_not_legal_same_code():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [Permanent(make_card("SAME"))]
+    player.hand = [make_card("SAME", cost=0)]
+
+    assert not any(isinstance(action, PlayCard) for action in game.legal_actions())
+
+
 def test_generic_icon_is_exempt_from_name_limit():
     game = make_game()
     player = game.active_player()

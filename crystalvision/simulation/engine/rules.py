@@ -578,6 +578,9 @@ class Game:
             actions: list[GameAction] = []
             for index in range(len(player.hand)):
                 card = player.hand[index]
+                # CR 7.7.3/12.4.6: cannot deploy a duplicate non-generic name
+                if self._duplicate_name_blocked(player, card):
+                    continue
                 spec = self.card_payment_spec(card, index)
                 if self.payment_options_for_spec(spec, limit=1):
                     actions.append(PlayCard(index))
@@ -910,6 +913,15 @@ class Game:
                     self._apply_rule_processes()
                     self._enforce_field_limits(player)
                     return
+
+    def _duplicate_name_blocked(self, player: PlayerState, card: Card) -> bool:
+        """CR 7.7.3/12.4.6: a non-generic name can't repeat under control."""
+        if not self.rules.enforce_field_limits or card.generic:
+            return False
+        return any(
+            permanent.card.name == card.name
+            for permanent in self._all_permanents(player)
+        )
 
     def _enforce_field_limits(self, player: PlayerState) -> None:
         if not self.rules.enforce_field_limits:
