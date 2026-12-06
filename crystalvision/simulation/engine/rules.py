@@ -4,10 +4,10 @@ Implements the core game loop from Comprehensive Rules v3.3: setup and
 mulligan hook, turn phases, CP payment, playing characters, combat with
 blockers, damage, field limits and the loss conditions.
 
-Out of scope for this first version: card-specific abilities, EX Burst,
-Limit Break, party attacks, Warp/Priming, and the priority/stack loop for
-Summon effects. Brave, Haste and First Strike are honored because they change
-the core loop. Summons can be played but have no effect yet.
+Out of scope for this first version: Limit Break, party attacks, Warp/Priming,
+and the priority/stack loop for Summon effects. Damage-revealed EX Bursts
+resolve immediately; Summons played from hand still resolve without responses.
+Brave, Haste, First Strike and Freeze affect the core loop.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 import itertools
 import random
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 from .actions import Action, Attack, Block, EndTurn, Pass, Payment, PlayCard
 from .abilities import (
@@ -55,10 +55,12 @@ class GameRules:
     hand_limit: int = 5
     max_turns: int = 100
     enforce_field_limits: bool = True
+    ex_burst_on_lethal_damage: bool = True
 
 
 def _is_light_or_dark(card: Card) -> bool:
     return bool(set(card.elements) & LIGHT_DARK)
+
 
 class Game:
     """A two-player basic FFTCG game."""
@@ -72,12 +74,20 @@ class Game:
         first_player: int = 0,
         auto_start: bool = True,
         target_selector: TargetSelector | None = None,
+        ex_burst_selector: Callable[[Game, int, Card], bool] | None = None,
+        discard_selector: (
+            Callable[[Game, int, tuple[Card, ...]], int | None] | None
+        ) = None,
     ) -> None:
         if len(decks) != 2:
             raise ValueError("Exactly two decks are required")
 
         self.rules = rules or GameRules()
         self.ability_resolver = AbilityResolver(target_selector)
+        self.ex_burst_selector = ex_burst_selector or (
+            lambda _game, _player, _card: True
+        )
+        self.discard_selector = discard_selector or (lambda _game, _player, _hand: None)
         self.rng = random.Random(seed)
         self.state = GameState(
             players=[
@@ -142,7 +152,7 @@ class Game:
         if permanent.dull or permanent.attacked_turn == self.state.turn:
             return False
         if permanent.entered_turn == self.state.turn:
-            return has_keyword(permanent, "Haste", self.state.turn)
+            return has_keyword(permanent, "Haste", self.state.turn, self)
         return True
 
     # ------------------------------------------------------------------
@@ -231,13 +241,15 @@ class Game:
                 return False
         return True
 
-
     def _pay(self, player: PlayerState, payment: Payment) -> None:
         for index in payment.backups:
             player.backups[index].dull = True
 
     def ability_payments(
-        self, cp_cost: Sequence[str], excluded_backup: int | None = None
+        self,
+        cp_cost: Sequence[str],
+        excluded_backup: int | None = None,
+        special_discard_code: str | None = None,
     ) -> list[Payment]:
         """Enumerate Backup-only CP payments for an activated ability."""
         player = self.active_player()
@@ -255,11 +267,26 @@ class Game:
                 required == "any" or required in player.backups[index].card.elements
                 for required, index in zip(cp_cost, indices)
             ):
-                payment = Payment(backups=indices)
-                if payment not in payments:
-                    payments.append(payment)
+                if special_discard_code is not None:
+                    for hand_index, card in enumerate(player.hand):
+                        if card.code == special_discard_code:
+                            payment = Payment(
+                                backups=indices, special_discard=hand_index
+                            )
+                            if payment not in payments:
+                                payments.append(payment)
+                else:
+                    payment = Payment(backups=indices)
+                    if payment not in payments:
+                        payments.append(payment)
         if not cp_cost:
-            return [Payment()]
+            if special_discard_code is None:
+                return [Payment()]
+            return [
+                Payment(special_discard=hand_index)
+                for hand_index, card in enumerate(player.hand)
+                if card.code == special_discard_code
+            ]
         return payments
 
     def can_pay_ability(
@@ -267,8 +294,11 @@ class Game:
         cp_cost: Sequence[str],
         payment: Payment,
         excluded_backup: int | None = None,
+        special_discard_code: str | None = None,
     ) -> bool:
         if payment.discards or len(payment.backups) != len(cp_cost):
+            return False
+        if (payment.special_discard is None) != (special_discard_code is None):
             return False
         if len(set(payment.backups)) != len(payment.backups):
             return False
@@ -281,6 +311,12 @@ class Game:
                 return False
             if required != "any" and required not in backup.card.elements:
                 return False
+        if special_discard_code is not None:
+            index = payment.special_discard
+            if index is None or not 0 <= index < len(player.hand):
+                return False
+            if player.hand[index].code != special_discard_code:
+                return False
         return True
 
     def pay_ability(self, payment: Payment) -> None:
@@ -288,6 +324,10 @@ class Game:
         player = self.active_player()
         for index in payment.backups:
             player.backups[index].dull = True
+        if payment.special_discard is not None:
+            card = player.hand.pop(payment.special_discard)
+            player.break_zone.append(card)
+            self.state.record(f"{card.code} is discarded to pay an ability cost")
 
     def resolve_permanent(self, reference: PermanentRef) -> Permanent:
         """Resolve a field reference produced by the ability action API."""
@@ -450,7 +490,7 @@ class Game:
         """Run a Summon's Lua effect, then put it in its owner's Break Zone.
 
         There is no priority window or stack response yet; the effect resolves
-        immediately. EX Burst is not modelled.
+        immediately.
         """
         try:
             from .scripting import get_registry
@@ -468,7 +508,7 @@ class Game:
         forward = player.forwards[action.forward_index]
 
         forward.attacked_turn = self.state.turn
-        if not has_keyword(forward, "Brave", self.state.turn):
+        if not has_keyword(forward, "Brave", self.state.turn, self):
             forward.dull = True
         self.state.attacker = forward
         self.state.step = Step.BLOCKER_DECLARATION
@@ -534,7 +574,10 @@ class Game:
 
         state.phase = Phase.ACTIVE
         for permanent in self._all_permanents(player):
-            permanent.dull = False
+            if permanent.frozen:
+                permanent.frozen = False
+            else:
+                permanent.dull = False
 
         state.phase = Phase.DRAW
         draw_amount = 2
@@ -567,8 +610,13 @@ class Game:
         player.break_zone.append(permanent.card)
         self.state.record(f"{permanent.card.code} breaks")
         self._queue_leave_field(
-            player, permanent, "break_zone", True,
-            was_backup=was_backup, was_monster=was_monster, was_forward=was_forward,
+            player,
+            permanent,
+            "break_zone",
+            True,
+            was_backup=was_backup,
+            was_monster=was_monster,
+            was_forward=was_forward,
         )
 
     def _queue_leave_field(
@@ -588,8 +636,14 @@ class Game:
             return
         player_index = self.state.players.index(player)
         event = CardLeftField(
-            player_index, permanent, permanent.card, zone=zone, broken=broken,
-            was_backup=was_backup, was_monster=was_monster, was_forward=was_forward,
+            player_index,
+            permanent,
+            permanent.card,
+            zone=zone,
+            broken=broken,
+            was_backup=was_backup,
+            was_monster=was_monster,
+            was_forward=was_forward,
         )
         self.ability_resolver.collect(self, event)
         self.ability_resolver.resolve_all(self)
@@ -676,8 +730,8 @@ class Game:
         blocker = self.state.blocker
         assert attacker is not None and blocker is not None
 
-        atk_first = has_keyword(attacker, "First Strike", self.state.turn)
-        blk_first = has_keyword(blocker, "First Strike", self.state.turn)
+        atk_first = has_keyword(attacker, "First Strike", self.state.turn, self)
+        blk_first = has_keyword(blocker, "First Strike", self.state.turn, self)
 
         if atk_first and blk_first:
             attacker.damage += blocker.power
@@ -708,13 +762,74 @@ class Game:
 
     def _damage_player(self, player_index: int, amount: int = 1) -> None:
         player = self.state.players[player_index]
+        burst_cards: list[Card] = []
+        dealt = 0
         for _ in range(amount):
-            if player.take_damage() is None:
+            card = player.take_damage()
+            if card is None:
                 self._win(1 - player_index)
                 return
-        self.state.record(f"{player.name} takes {amount} damage ({player.damage})")
+            dealt += 1
+            reaches_loss = player.damage >= self.rules.damage_to_lose
+            if card.ex_burst and not (
+                reaches_loss and not self.rules.ex_burst_on_lethal_damage
+            ):
+                burst_cards.append(card)
+            # CR 6.5.3 ends this damage resolution at the loss threshold.
+            if reaches_loss:
+                break
+        # Place the whole damage batch first, then resolve its EX Bursts in
+        # the order revealed. EX Bursts are optional and do not use the stack.
+        for card in burst_cards:
+            self._resolve_ex_burst(player_index, card)
+        self.state.record(f"{player.name} takes {dealt} damage ({player.damage})")
         if player.damage >= self.rules.damage_to_lose:
             self._win(1 - player_index)
+
+    def _resolve_ex_burst(self, player_index: int, card: Card) -> bool:
+        """Resolve an optional EX Burst immediately, outside the ability stack."""
+        if not card.ex_burst or not self.ex_burst_selector(self, player_index, card):
+            return False
+        try:
+            from .scripting import get_registry
+        except ImportError:
+            return False
+        registry = get_registry()
+        handler = (
+            registry.handler(card.code, "play")
+            if card.card_type == "Summon"
+            else registry.handler(card.code, "ex_burst")
+        )
+        if handler is None:
+            return False
+        self.state.record(f"{card.code} EX Burst resolves")
+        run_lua_effect(self, handler, player_index, card)
+        return True
+
+    def put_card_in_damage_zone(
+        self, player_index: int, card: Card, *, by_damage: bool = False
+    ) -> None:
+        """Move a card to Damage Zone; only damage-caused placement checks EX.
+
+        Effects that deal damage should pass ``by_damage=True``. A plain zone
+        move must not produce an EX Burst.
+        """
+        self.put_cards_in_damage_zone(player_index, (card,), by_damage=by_damage)
+
+    def put_cards_in_damage_zone(
+        self,
+        player_index: int,
+        cards: Sequence[Card],
+        *,
+        by_damage: bool = False,
+    ) -> None:
+        """Place a batch in Damage Zone, then resolve eligible EX Bursts in order."""
+        player = self.state.players[player_index]
+        batch = tuple(cards)
+        player.damage_zone.extend(batch)
+        if by_damage:
+            for card in batch:
+                self._resolve_ex_burst(player_index, card)
 
     def _revert_end_of_turn_forwards(self, player: PlayerState) -> None:
         """Undo end-of-turn Forward conversions before end-phase cleanup."""

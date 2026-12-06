@@ -16,9 +16,10 @@ class Payment:
 
     backups: tuple[int, ...] = ()
     discards: tuple[int, ...] = ()
+    special_discard: int | None = None
 
     def __bool__(self) -> bool:
-        return bool(self.backups or self.discards)
+        return bool(self.backups or self.discards or self.special_discard is not None)
 
 
 @dataclass(frozen=True)

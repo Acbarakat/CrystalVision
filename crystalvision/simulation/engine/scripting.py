@@ -38,6 +38,7 @@ HANDLER_KEYS = {
     "on_enter": "enter_field",
     "on_attack": "attack",
     "on_play": "play",
+    "on_ex_burst": "ex_burst",
     # zone-move triggers (CR 11.8.16); on_broken/on_backup_broken are
     # scoped variants of on_leave_field. Registered under their own keys;
     # the resolver prefers on_leave_field when present.
@@ -57,6 +58,7 @@ class LuaActivatedAbility:
     dull_source: bool = False
     discard_source: bool = False
     once_per_turn: bool = False
+    special_discard: bool = False
     handler: Any = None
 
 
@@ -67,6 +69,7 @@ class CardScript:
     handlers: dict[str, Any] = None  # event name -> Lua function
     activated: LuaActivatedAbility | None = None
     data: Any = None
+    static_grants: tuple[tuple[str, str | None, int | None], ...] = ()
 
     def __post_init__(self) -> None:
         if self.handlers is None:
@@ -133,8 +136,25 @@ class LuaCardRegistry:
                 dull_source=bool(activated_data["dull_source"]),
                 discard_source=bool(activated_data["discard_source"]),
                 once_per_turn=bool(activated_data["once_per_turn"]),
+                special_discard=bool(activated_data["special_discard"]),
                 handler=activated_data["on_resolve"],
             )
+
+        static_grants = []
+        static_data = result["static_grants"]
+        if static_data is not None:
+            for _, grant in static_data.items():
+                static_grants.append(
+                    (
+                        str(grant["keyword"]),
+                        str(grant["card_name"]) if grant["card_name"] else None,
+                        (
+                            int(grant["max_cost"])
+                            if grant["max_cost"] is not None
+                            else None
+                        ),
+                    )
+                )
 
         return CardScript(
             code=code,
@@ -142,6 +162,7 @@ class LuaCardRegistry:
             handlers=handlers,
             activated=activated,
             data=result,
+            static_grants=tuple(static_grants),
         )
 
     def get(self, code: str) -> CardScript | None:

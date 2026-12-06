@@ -462,13 +462,18 @@ class FFTCGRender:
 
     def blit_card(self, card_code: str, x: int, y: int, height: int) -> int:
         """Draw a card image scaled to ``height``; return its width."""
-        img = self.get_card_image(card_code)
-        ratio = height / img.get_height()
-        img = pygame.transform.smoothscale(
-            img, (max(1, int(img.get_width() * ratio)), height)
-        )
+        img = self.get_scaled_card_image(card_code, height)
         self.screen.blit(img, (x, y))
         return img.get_width()
+
+    @cache
+    def get_scaled_card_image(self, card_code: str, height: int) -> pygame.Surface:
+        """Cache the display-sized card surface used by engine board rows."""
+        img = self.get_card_image(card_code)
+        ratio = height / img.get_height()
+        return pygame.transform.smoothscale(
+            img, (max(1, int(img.get_width() * ratio)), height)
+        )
 
     def _row_y(self, i: int, distance: int, height: int) -> int:
         """Y of a row's top, measured ``distance`` from the outer edge."""

@@ -5,8 +5,9 @@
 A **basic playable 1v1 engine** now lives in `crystalvision/simulation/engine/`.
 It implements the core loop from Comprehensive Rules v3.3: setup and mulligan,
 turn phases, CP payment, playing characters, combat with blockers, damage,
-field limits and the loss conditions. Card-specific abilities, EX Burst,
-Limit Break, party attacks and the Summon stack are still out of scope.
+field limits and the loss conditions. A starter slice of Lua card abilities
+and damage-revealed EX Bursts is implemented; Limit Break, party attacks and
+the priority/stack loop remain out of scope.
 
 The older `simulation/game/` and `simulation/env/` code is the mostly
 commented-out rlcard UNO example. Treat it as legacy scaffolding; the new
@@ -76,9 +77,13 @@ independent of it.
   `rgb_array`), and `simulation/envs/pettingzoo.py` exposes the engine as an
   AEC environment with an observation summary and action mask.
 
-Not yet modelled: card-specific abilities, the priority/stack loop, Summon
-effects, party attacks, EX Burst, Limit Break, Warp/Priming, and card-effect
-driven power/damage changes. Summons are playable but resolve as no-ops.
+Not yet modelled: the priority/stack loop for played Summons and abilities,
+party attacks, Limit Break, Warp/Priming, and many card-specific effects.
+Several starter-deck effects and damage-revealed EX Bursts are implemented as
+Lua scripts. EX Bursts resolve after the complete damage batch, in reveal order,
+without a response window. `GameRules.ex_burst_on_lethal_damage` defaults to the
+official behavior; the custom `--showdown` mode disables the EX Burst on its
+final, lethal damage point.
 
 ### Test coverage
 

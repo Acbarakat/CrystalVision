@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from argparse import ArgumentParser
+from dataclasses import replace
 
 from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
@@ -19,6 +20,11 @@ def build_parser() -> ArgumentParser:
         help="Two deck names from crystalvision/simulation/decks (without .csv)",
     )
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument(
+        "--showdown",
+        action="store_true",
+        help="Start both players one damage below defeat",
+    )
     parser.add_argument(
         "--human",
         action="store_true",
@@ -39,6 +45,22 @@ def build_parser() -> ArgumentParser:
         help="Show the board in a pygame window (requires the simulation group)",
     )
     return parser
+
+
+def _deal_showdown_damage(game: Game) -> None:
+    """Deal each player to one below defeat."""
+    # Showdown is a local variant: the damage that reaches the loss threshold
+    # does not open EX Burst. Normal games retain the official default.
+    game.rules = replace(game.rules, ex_burst_on_lethal_damage=False)
+    for player in game.state.players:
+        for _ in range(max(0, game.rules.damage_to_lose - 1)):
+            player.take_damage()
+
+
+def _start_showdown(game: Game) -> None:
+    """Deal showdown damage, then begin the first turn."""
+    _deal_showdown_damage(game)
+    game.start()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,8 +89,16 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed,
         rules=GameRules(max_turns=args.max_turns),
         # defer starting so mulligans can be offered before turn 1
-        auto_start=not (args.pygame and args.human),
+        # Defer the first draw so showdown damage is dealt after the opening
+        # hand but before the game begins, matching the legacy mode.
+        auto_start=not ((args.pygame and args.human) or args.showdown),
     )
+
+    if args.showdown:
+        if not (args.pygame and args.human):
+            _start_showdown(game)
+        else:
+            _deal_showdown_damage(game)
 
     if args.pygame and args.human:
         from crystalvision.simulation.engine.ui import PygameUI

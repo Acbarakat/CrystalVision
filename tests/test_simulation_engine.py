@@ -495,6 +495,22 @@ def test_cli_random_game(capsys):
     assert "wins" in output or "Draw" in output
 
 
+def test_cli_showdown_starts_one_damage_from_defeat():
+    from crystalvision.simulate import _start_showdown, build_parser
+
+    args = build_parser().parse_args(["2016_FFVII", "2016_FFX", "--showdown"])
+    assert args.showdown is True
+
+    game = Game(
+        [make_deck("A"), make_deck("B")], seed=3, auto_start=False
+    )
+    _start_showdown(game)
+
+    assert [player.damage for player in game.state.players] == [6, 6]
+    assert all(player.damage_zone for player in game.state.players)
+    assert game.state.turn == 1
+
+
 def test_random_game_terminates():
     decks = [
         deck_cards(load_deck("2016_FFVII")["code"].tolist()),
