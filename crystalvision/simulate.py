@@ -66,17 +66,21 @@ def main(argv: list[str] | None = None) -> int:
         names=args.decks,
         seed=args.seed,
         rules=GameRules(max_turns=args.max_turns),
+        # defer starting so mulligans can be offered before turn 1
+        auto_start=not (args.pygame and args.human),
     )
 
     if args.pygame and args.human:
         from crystalvision.simulation.engine.ui import PygameUI
 
-        PygameUI(
+        ui = PygameUI(
             game,
             human_player=0,
             ai_delay_ms=300,
             max_steps=args.max_steps,
-        ).play()
+        )
+        ui.start_with_mulligan()  # dialogue; game.start() inside
+        ui.play()
         print(game.render())
         return 0 if game.over else 1
 

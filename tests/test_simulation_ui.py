@@ -164,3 +164,58 @@ def test_ui_plays_a_full_game(monkeypatch):
 
     assert game.over
     assert winner in (None, 0, 1)
+
+
+def test_start_with_mulligan_keep(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    game._started = False
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        ui._choose_mulligan = lambda: False  # keep
+        ui.start_with_mulligan()
+        assert game._started is True
+        assert len(game.state.players[0].hand) >= 5
+        assert len(game.state.players[0].deck) <= 45
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_start_with_mulligan_mulligan(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    game._started = False
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        ui._choose_mulligan = lambda: True  # mulligan
+        ui.start_with_mulligan()
+        assert game._started is True
+        # 5 after mulligan + 1 first-turn draw in start(); total handled by
+        # opening hand size, mulligan flag and first-player draw rule
+        assert game._mulligans[0] is True
+        assert len(game.state.players[0].hand) == 5 + (
+            1 if game.state.turn_player == 0 else 0
+        )
+        assert game._mulligans[1] in (True, False)
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_start_with_mulligan_requires_not_started(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()  # auto_start=True
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        with pytest.raises(RuntimeError):
+            ui.start_with_mulligan()
+    finally:
+        ui.renderer.pygame.quit()

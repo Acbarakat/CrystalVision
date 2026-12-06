@@ -251,6 +251,100 @@ class PygameUI:
         return True
 
     # ------------------------------------------------------------------
+    # Mulligan (CR 8.2.1.4)
+    # ------------------------------------------------------------------
+    def start_with_mulligan(self) -> None:
+        """Offer a Keep / Mulligan dialogue before the first turn.
+
+        Requires the game to have been constructed with ``auto_start=False``.
+        The human seat is asked first; then the opponent (random agent) may
+        mulligan; then the game starts. Full hand only, once per player.
+        """
+        game = self.game
+        if game._started:
+            raise RuntimeError("Game already started; cannot offer mulligan")
+
+        human = game.state.players[self.human_player]
+        self._draw_mulligan_dialogue(human, f"Your opening hand ({human.name})")
+        if self._choose_mulligan():
+            game.mulligan(self.human_player)
+            self._draw_mulligan_dialogue(
+                human, f"New hand after mulligan ({human.name})", final=True
+            )
+
+        opponent = game.state.players[1 - self.human_player]
+        # Opponent (random agent) mulligans if its opening hand has no
+        # playable card at all; it never sees the human's hand.
+        opponent_has_playable = any(card.cost == 0 for card in opponent.hand)
+        if not opponent_has_playable:
+            game.mulligan(1 - self.human_player)
+
+        game.start()
+
+    def _draw_mulligan_dialogue(self, player, title: str, final: bool = False) -> None:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+
+        # redraw board then overlay panel
+        self.renderer.inner.render_game(self.game.state)
+        panel_w = min(860, width - 80)
+        panel_h = 200 + max(1, len(player.hand)) * 22
+        x = (width - panel_w) // 2
+        y = (height - panel_h) // 2
+
+        panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 225))
+        screen.blit(panel, (x, y))
+
+        self.renderer.inner.blit_text(
+            title, x + 20, y + 14, size=26, color=(230, 190, 80)
+        )
+        for i, card in enumerate(player.hand):
+            self.renderer.inner.blit_text(
+                f"{card.code} {card.name} - {card.card_type} {card.element} "
+                f"cost {card.cost} power {card.power}",
+                x + 20,
+                y + 48 + i * 22,
+                size=18,
+            )
+        hint = "Keep this hand?" if not final else "Mulligan complete."
+        self.renderer.inner.blit_text(hint, x + 20, y + panel_h - 46, size=20)
+        if not final:
+            self.renderer.inner.blit_text(
+                "Left-click / ENTER: Keep      Right-click / M / Esc-letter: Mulligan",
+                x + 20,
+                y + panel_h - 24,
+                size=16,
+                color=(200, 200, 200),
+            )
+        pygame.display.flip()
+
+    def _choose_mulligan(self) -> bool:
+        """Return True to mulligan. Uses choice_agent if set (headless)."""
+        if self.choice_agent is not None:
+            # choice_agent may expose choose_mulligan; default keep
+            if hasattr(self.choice_agent, "choose_mulligan"):
+                return bool(self.choice_agent.choose_mulligan(self.game))
+            return False
+
+        pygame = self.renderer.pygame
+        while True:
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_k):
+                    return False  # keep
+                if event.key in (pygame.K_m, pygame.K_ESCAPE):
+                    return True  # mulligan
+            if event.type == pygame.MOUSEBUTTONDOWN:
+                if event.button == 1:
+                    return False  # left click: keep
+                if event.button == 3:
+                    return True  # right click: mulligan
+
+    # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
     def play(self) -> int | None:
