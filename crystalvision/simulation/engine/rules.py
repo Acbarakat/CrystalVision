@@ -915,11 +915,21 @@ class Game:
                     return
 
     def _duplicate_name_blocked(self, player: PlayerState, card: Card) -> bool:
-        """CR 7.7.3/12.4.6: a non-generic name can't repeat under control."""
+        """CR 7.7.3/12.4.6: a non-generic CHARACTER name can't repeat.
+
+        One non-generic Character (Forward/Backup/Monster) per name; generic
+        exempt. **Summons are not Characters** (5.2.3.1.1) and aren't on the
+        field, so a Summon doesn't count toward the limit nor is a Summon
+        blocked by a same-name Character. e.g. Bahamut Forward + Bahamut
+        Summon can coexist. (Pending Game Research verification.)
+        """
         if not self.rules.enforce_field_limits or card.generic:
+            return False
+        if card.card_type == "Summon":
             return False
         return any(
             permanent.card.name == card.name
+            and permanent.card.card_type != "Summon"
             for permanent in self._all_permanents(player)
         )
 
@@ -937,6 +947,8 @@ class Game:
         ]
         by_name: dict[str, list[Permanent]] = {}
         for permanent in all_permanents:
+            if permanent.card.card_type == "Summon":
+                continue  # Summons aren't Characters on the field (5.2.3.1.1)
             by_name.setdefault(permanent.card.name, []).append(permanent)
         for group in by_name.values():
             # Cards with the generic icon have no one-per-name limit (7.7.3.1).

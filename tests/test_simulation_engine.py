@@ -424,6 +424,29 @@ def test_duplicate_non_generic_name_not_legal_same_code():
     assert not any(isinstance(action, PlayCard) for action in game.legal_actions())
 
 
+def test_bahamut_forward_does_not_block_bahamut_summon():
+    """Only same-name CHARACTERS count; a Summon can be played anyway."""
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [Permanent(make_card("12-014R", power=8000))]
+    # same name "Bahamut", different type (Summon); make a real name match
+    player.forwards[0] = Permanent(
+        Card("12-014R", "Bahamut", ("Fire",), 4, 8000, "Forward")
+    )
+    player.hand = [Card("1-018L", "Bahamut", ("Fire",), 0, 0, "Summon")]
+
+    assert any(isinstance(action, PlayCard) for action in game.legal_actions())
+
+
+def test_duplicate_character_name_still_blocked():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [Permanent(Card("A", "X", ("Fire",), 1, 1000, "Forward"))]
+    player.hand = [Card("B", "X", ("Fire",), 0, 1000, "Forward")]
+
+    assert not any(isinstance(action, PlayCard) for action in game.legal_actions())
+
+
 def test_generic_icon_is_exempt_from_name_limit():
     game = make_game()
     player = game.active_player()
