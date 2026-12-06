@@ -123,7 +123,7 @@ def test_summon_effect_breaks_forward_and_goes_to_break_zone():
     player.backups = [Permanent(cards.get("1-130C")) for _ in range(7)]
     game.state.players[1].forwards = [target]
 
-    payment = game.canonical_payment(0)
+    payment = game.payment_options(0)[0]
     assert payment is not None
     game.apply(PlayCard(0, payment))
 
@@ -145,7 +145,7 @@ def test_monster_enter_effect_draws():
     player.hand = [apkallu]
     player.backups = [Permanent(water_backup)]
 
-    payment = game.canonical_payment(0)
+    payment = game.payment_options(0)[0]
     assert payment is not None
     game.apply(PlayCard(0, payment))
 

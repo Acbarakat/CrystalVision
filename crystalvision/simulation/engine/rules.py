@@ -4,21 +4,33 @@ Implements the core game loop from Comprehensive Rules v3.3: setup and
 mulligan hook, turn phases, CP payment, playing characters, combat with
 blockers, damage, field limits and the loss conditions.
 
-Out of scope for this first version: card-specific abilities, EX Burst,
-Limit Break, party attacks, Warp/Priming, and the priority/stack loop for
-Summon effects. Brave, Haste and First Strike are honored because they change
-the core loop. Summons can be played but have no effect yet.
+Out of scope for this first version: Limit Break, party attacks, Warp/Priming,
+and the priority/stack loop for Summon effects. Damage-revealed EX Bursts
+resolve immediately; Summons played from hand still resolve without responses.
+Brave, Haste, First Strike and Freeze affect the core loop.
 """
 
 from __future__ import annotations
 
 import itertools
 import random
+import re
+from collections import Counter
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
-from .actions import Action, Attack, Block, EndTurn, Pass, Payment, PlayCard
+from .actions import (
+    Action,
+    Attack,
+    Block,
+    EndTurn,
+    Pass,
+    Payment,
+    PaymentSpec,
+    PlayCard,
+)
 from .abilities import (
+    ACTIVATED_ABILITIES,
     AbilityResolver,
     ActivateAbility,
     CardAttacked,
@@ -28,6 +40,7 @@ from .abilities import (
     NO_EXPIRY,
     activated_actions,
     has_keyword,
+    _lua_registry,
     resolve_activation,
     run_lua_effect,
 )
@@ -55,10 +68,12 @@ class GameRules:
     hand_limit: int = 5
     max_turns: int = 100
     enforce_field_limits: bool = True
+    ex_burst_on_lethal_damage: bool = True
 
 
 def _is_light_or_dark(card: Card) -> bool:
     return bool(set(card.elements) & LIGHT_DARK)
+
 
 class Game:
     """A two-player basic FFTCG game."""
@@ -72,12 +87,20 @@ class Game:
         first_player: int = 0,
         auto_start: bool = True,
         target_selector: TargetSelector | None = None,
+        ex_burst_selector: Callable[[Game, int, Card], bool] | None = None,
+        discard_selector: (
+            Callable[[Game, int, tuple[Card, ...]], int | None] | None
+        ) = None,
     ) -> None:
         if len(decks) != 2:
             raise ValueError("Exactly two decks are required")
 
         self.rules = rules or GameRules()
         self.ability_resolver = AbilityResolver(target_selector)
+        self.ex_burst_selector = ex_burst_selector or (
+            lambda _game, _player, _card: True
+        )
+        self.discard_selector = discard_selector or (lambda _game, _player, _hand: None)
         self.rng = random.Random(seed)
         self.state = GameState(
             players=[
@@ -133,6 +156,78 @@ class Game:
     def opponent(self) -> PlayerState:
         return self.state.players[1 - self.state.turn_player]
 
+    @property
+    def decision_player(self) -> int:
+        """Seat that makes the current decision (defender during block step)."""
+        if self.state.step is Step.BLOCKER_DECLARATION:
+            return 1 - self.state.turn_player
+        return self.state.turn_player
+
+    @staticmethod
+    def _has_temporary_keyword(permanent: Permanent, keyword: str, turn: int) -> bool:
+        expiry = permanent.temporary_keywords.get(keyword, -1)
+        return expiry == NO_EXPIRY or expiry >= turn
+
+    @staticmethod
+    def _text_clauses(card: Card) -> list[str]:
+        text = re.sub(r"\[\[/?(?:br|i|ex|s)[^]]*\]\]", " ", card.text or "")
+        text = re.sub(r"<[^>]+>", " ", text)
+        return [
+            clause.strip().rstrip(".").lower()
+            for clause in re.split(r"[\n;.]", text)
+            if clause.strip()
+        ]
+
+    def _has_unconditional_block_text(self, permanent: Permanent, phrase: str) -> bool:
+        """Recognize direct printed cannot-block clauses, excluding qualifiers."""
+        names = {permanent.card.name.lower(), "this forward", "it"}
+        for clause in self._text_clauses(permanent.card):
+            for name in names:
+                prefix = f"{name} {phrase}"
+                if clause.startswith(prefix):
+                    qualifier = clause[len(prefix) :]
+                    if not qualifier.startswith(
+                        " by a forward"
+                    ) and not qualifier.startswith(" a forward"):
+                        return True
+        return False
+
+    def _is_block_legal(self, attacker: Permanent, blocker: Permanent) -> bool:
+        turn = self.state.turn
+        if not blocker.is_forward or blocker.dull:
+            return False
+        if self._has_temporary_keyword(blocker, "Cannot Block", turn):
+            return False
+        if self._has_unconditional_block_text(blocker, "cannot block"):
+            return False
+        if self._has_temporary_keyword(attacker, "Cannot Be Blocked", turn):
+            return False
+        if self._has_unconditional_block_text(attacker, "cannot be blocked"):
+            return False
+
+        # Common printed cost/power limitations from CR 10.1.3.1.2.
+        for clause in self._text_clauses(attacker.card):
+            if "cannot be blocked by a forward" not in clause:
+                continue
+            cost_limit = re.search(r"cost (\d+) or more", clause)
+            if cost_limit and blocker.card.cost >= int(cost_limit.group(1)):
+                return False
+            if "power greater than his" in clause and blocker.power > attacker.power:
+                return False
+            if "power greater than hers" in clause and blocker.power > attacker.power:
+                return False
+        for clause in self._text_clauses(blocker.card):
+            if "cannot block a forward" not in clause:
+                continue
+            cost_limit = re.search(r"cost (\d+) or more", clause)
+            if cost_limit and attacker.card.cost >= int(cost_limit.group(1)):
+                return False
+            if "power greater than his" in clause and attacker.power > blocker.power:
+                return False
+            if "power greater than hers" in clause and attacker.power > blocker.power:
+                return False
+        return True
+
     def _all_permanents(self, player: PlayerState) -> Iterable[Permanent]:
         yield from player.forwards
         yield from player.backups
@@ -142,35 +237,25 @@ class Game:
         if permanent.dull or permanent.attacked_turn == self.state.turn:
             return False
         if permanent.entered_turn == self.state.turn:
-            return has_keyword(permanent, "Haste", self.state.turn)
+            return has_keyword(permanent, "Haste", self.state.turn, self)
         return True
 
     # ------------------------------------------------------------------
     # Cost payment
     # ------------------------------------------------------------------
-    @staticmethod
-    def _declare_element(card: Card, needed: list[str]) -> str:
-        if not card.elements:
-            return "Colorless"
-        for element in card.elements:
-            if element in needed:
-                return element
-        return card.elements[0]
-
-    def _cp_from_payment(
-        self, player: PlayerState, payment: Payment, card: Card
-    ) -> list[str]:
-        needed = list(card.elements)
+    def _cp_from_payment(self, player: PlayerState, payment: Payment) -> list[str]:
+        if len(payment.backup_elements) != len(payment.backups):
+            raise IllegalAction("Declare the element produced by each Backup")
+        if len(payment.discard_elements) != len(payment.discards):
+            raise IllegalAction("Declare the element produced by each discarded card")
         cp: list[str] = []
-        for index in payment.backups:
-            element = self._declare_element(player.backups[index].card, needed)
-            if element in needed:
-                needed.remove(element)
+        for index, element in zip(payment.backups, payment.backup_elements):
+            if element not in player.backups[index].card.elements:
+                raise IllegalAction(f"Backup {index} cannot produce {element} CP")
             cp.append(element)
-        for index in payment.discards:
-            element = self._declare_element(player.hand[index], needed)
-            if element in needed:
-                needed.remove(element)
+        for index, element in zip(payment.discards, payment.discard_elements):
+            if element not in player.hand[index].elements:
+                raise IllegalAction(f"Discard {index} cannot produce {element} CP")
             cp.extend([element] * self.rules.cp_per_discard)
         return cp
 
@@ -183,6 +268,13 @@ class Game:
             raise IllegalAction("Duplicate discard in payment")
         if hand_index is not None and hand_index in payment.discards:
             raise IllegalAction("Cannot discard the card being played")
+        if payment.special_discard is not None:
+            if not 0 <= payment.special_discard < len(player.hand):
+                raise IllegalAction("Special ability discard is not in hand")
+            if payment.special_discard == hand_index:
+                raise IllegalAction("Cannot discard the card being played")
+            if payment.special_discard in payment.discards:
+                raise IllegalAction("One card cannot pay both discard costs")
 
         for index in payment.backups:
             if not 0 <= index < len(player.backups):
@@ -194,100 +286,272 @@ class Game:
                 raise IllegalAction(f"No card in hand at index {index}")
             if set(player.hand[index].elements) & LIGHT_DARK:
                 raise IllegalAction("Light/Dark cards cannot be discarded for CP")
+        if len(payment.backup_elements) != len(payment.backups):
+            raise IllegalAction("Declare the element produced by each Backup")
+        if len(payment.discard_elements) != len(payment.discards):
+            raise IllegalAction("Declare the element produced by each discarded card")
+        for index, element in zip(payment.backups, payment.backup_elements):
+            if element not in player.backups[index].card.elements:
+                raise IllegalAction(f"Backup {index} cannot produce {element} CP")
+        for index, element in zip(payment.discards, payment.discard_elements):
+            if element not in player.hand[index].elements:
+                raise IllegalAction(f"Discard {index} cannot produce {element} CP")
+
+    @staticmethod
+    def _covers_requirements(spent: Sequence[str], required: Sequence[str]) -> bool:
+        available = Counter(spent)
+        for element in required:
+            if element == "any":
+                if not any(available.values()):
+                    return False
+                chosen = next(key for key, count in available.items() if count)
+                available[chosen] -= 1
+            elif available[element] > 0:
+                available[element] -= 1
+            else:
+                return False
+        return True
+
+    def _can_pay_spec(self, spec: PaymentSpec, payment: Payment) -> bool:
+        player = self.active_player()
+        try:
+            self._validate_payment(player, payment, spec.excluded_hand)
+        except IllegalAction:
+            return False
+        if (spec.special_discard_code is None) != (payment.special_discard is None):
+            return False
+        if payment.special_discard is not None:
+            if player.hand[payment.special_discard].code != spec.special_discard_code:
+                return False
+        if spec.excluded_backup in payment.backups:
+            return False
+        if len(payment.spent_cp) != spec.required_total:
+            return False
+        if spec.required_total == 0:
+            return not payment.backups and not payment.discards and not payment.spent_cp
+        try:
+            generated = self._cp_from_payment(player, payment)
+        except IllegalAction:
+            return False
+        available = Counter(generated)
+        spent = Counter(payment.spent_cp)
+        if any(count > available[element] for element, count in spent.items()):
+            return False
+        return self._covers_requirements(payment.spent_cp, spec.required_elements)
 
     def can_pay(
         self, card: Card, payment: Payment, hand_index: int | None = None
     ) -> bool:
-        player = self.active_player()
-        try:
-            self._validate_payment(player, payment, hand_index)
-        except IllegalAction:
-            return False
+        return self._can_pay_spec(self.card_payment_spec(card, hand_index), payment)
 
-        # no CP generated: only payable if the total cost is 0;
-        # if the cost is reduced to zero, pay nothing (CR 11.2.2.1)
-        if not payment.backups and not payment.discards:
-            return card.cost == 0
+    def can_pay_action(self, action: Action, payment: Payment) -> bool:
+        return self._can_pay_spec(self.payment_spec_for_action(action), payment)
 
-        cp = self._cp_from_payment(player, payment, card)
-        # exact total; a multi-element card needs one CP of every element,
-        # so the minimum total is max(cost, number of elements) (CR 11.2.2.1)
-        required_total = max(card.cost, len(card.elements))
-        if len(cp) != required_total:
-            return False
-
-        if (
-            required_total
-            and self.rules.require_matching_element
-            and card.elements
-            and not set(card.elements) & LIGHT_DARK
-            and not _is_light_or_dark(card)  # CR 11.2.2 / 11.2.1.1
-        ):
-            # element coverage uses the element on each generated CP token,
-            # not the sources' full element lists; one CP satisfies exactly
-            # one requirement (CR 11.2.2, 11.2.2.1). `cp` already reflects
-            # the declared element chosen per source.
-            if not all(element in cp for element in card.elements):
-                return False
-        return True
-
+    def card_payment_spec(
+        self, card: Card, hand_index: int | None = None
+    ) -> PaymentSpec:
+        required_total = 0 if card.cost == 0 else max(card.cost, len(card.elements))
+        requirements = (
+            ()
+            if (
+                required_total == 0
+                or not self.rules.require_matching_element
+                or _is_light_or_dark(card)
+            )
+            else card.elements
+        )
+        return PaymentSpec(required_total, requirements, excluded_hand=hand_index)
 
     def _pay(self, player: PlayerState, payment: Payment) -> None:
         for index in payment.backups:
             player.backups[index].dull = True
 
-    def ability_payments(
-        self, cp_cost: Sequence[str], excluded_backup: int | None = None
+    def payment_options_for_spec(
+        self,
+        spec: PaymentSpec,
+        *,
+        include_extra_sources: bool = False,
+        limit: int | None = None,
     ) -> list[Payment]:
-        """Enumerate Backup-only CP payments for an activated ability."""
-        player = self.active_player()
-        available = [
-            index
-            for index, backup in enumerate(player.backups)
-            if not backup.dull and index != excluded_backup
-        ]
-        if len(cp_cost) > len(available):
-            return []
+        """Enumerate legal declared payments for agents and headless callers.
 
-        payments = []
-        for indices in itertools.permutations(available, len(cp_cost)):
-            if all(
-                required == "any" or required in player.backups[index].card.elements
-                for required, index in zip(cp_cost, indices)
-            ):
-                payment = Payment(backups=indices)
-                if payment not in payments:
-                    payments.append(payment)
-        if not cp_cost:
-            return [Payment()]
-        return payments
+        Interactive callers can instead collect sources and spent CP separately,
+        allowing deliberate over-generation. The default list keeps generated CP
+        close to the exact cost to avoid noisy agent action spaces.
+        """
+        player = self.active_player()
+        backups = [
+            index
+            for index, source in enumerate(player.backups)
+            if not source.dull and index != spec.excluded_backup
+        ]
+        discards = [
+            index
+            for index, card in enumerate(player.hand)
+            if index != spec.excluded_hand and not set(card.elements) & LIGHT_DARK
+        ]
+        special_indices = (
+            [
+                index
+                for index, card in enumerate(player.hand)
+                if card.code == spec.special_discard_code
+                and index != spec.excluded_hand
+            ]
+            if spec.special_discard_code is not None
+            else [None]
+        )
+        options: list[Payment] = []
+        for backup_count in range(len(backups) + 1):
+            for backup_indices in itertools.combinations(backups, backup_count):
+                backup_elements_options = itertools.product(
+                    *(player.backups[index].card.elements for index in backup_indices)
+                )
+                for backup_elements in backup_elements_options:
+                    for discard_count in range(len(discards) + 1):
+                        for discard_indices in itertools.combinations(
+                            discards, discard_count
+                        ):
+                            for discard_elements in itertools.product(
+                                *(
+                                    player.hand[index].elements
+                                    for index in discard_indices
+                                )
+                            ):
+                                generated = list(backup_elements)
+                                for element in discard_elements:
+                                    generated.extend(
+                                        [element] * self.rules.cp_per_discard
+                                    )
+                                if len(generated) < spec.required_total:
+                                    continue
+                                if (
+                                    not include_extra_sources
+                                    and len(generated) > spec.required_total + 1
+                                ):
+                                    continue
+                                spent_options = {
+                                    tuple(
+                                        sorted(generated[token] for token in token_ids)
+                                    )
+                                    for token_ids in itertools.combinations(
+                                        range(len(generated)), spec.required_total
+                                    )
+                                }
+                                for spent_cp in spent_options:
+                                    if not self._covers_requirements(
+                                        spent_cp, spec.required_elements
+                                    ):
+                                        continue
+                                    for special_discard in special_indices:
+                                        if (
+                                            special_discard is not None
+                                            and special_discard in discard_indices
+                                        ):
+                                            continue
+                                        payment = Payment(
+                                            backups=backup_indices,
+                                            discards=discard_indices,
+                                            backup_elements=tuple(backup_elements),
+                                            discard_elements=tuple(discard_elements),
+                                            spent_cp=spent_cp,
+                                            special_discard=special_discard,
+                                        )
+                                        if self._can_pay_spec(spec, payment):
+                                            if payment not in options:
+                                                options.append(payment)
+                                                if (
+                                                    limit is not None
+                                                    and len(options) >= limit
+                                                ):
+                                                    return options
+        return options
+
+    def payment_options(self, hand_index: int) -> list[Payment]:
+        """List declared payments for a card in hand (for non-interactive agents)."""
+        card = self.active_player().hand[hand_index]
+        return self.payment_options_for_spec(
+            self.card_payment_spec(card, hand_index), limit=256
+        )
+
+    def payment_spec_for_action(self, action: Action) -> PaymentSpec:
+        if isinstance(action, PlayCard):
+            card = self.active_player().hand[action.hand_index]
+            return self.card_payment_spec(card, action.hand_index)
+        if isinstance(action, ActivateAbility):
+            definition = ACTIVATED_ABILITIES.get(action.ability_id)
+            registry = _lua_registry()
+            lua_ability = (
+                registry.activated_by_id(action.ability_id)
+                if registry is not None
+                else None
+            )
+            if definition is None and lua_ability is None:
+                raise IllegalAction(f"Unknown activated ability: {action.ability_id}")
+            source = self.resolve_permanent(action.source)
+            cp_cost = (
+                definition.cp_cost if definition is not None else lua_ability.cp_cost
+            )
+            special = bool(lua_ability and lua_ability.special_discard)
+            excluded_backup = (
+                action.source.index if action.source.zone == "backups" else None
+            )
+            return PaymentSpec(
+                len(cp_cost),
+                tuple(cp_cost),
+                excluded_backup=excluded_backup,
+                special_discard_code=source.card.code if special else None,
+            )
+        return PaymentSpec(0)
+
+    def payment_options_for_action(self, action: Action) -> list[Payment]:
+        return self.payment_options_for_spec(
+            self.payment_spec_for_action(action), limit=256
+        )
+
+    def ability_payments(
+        self,
+        cp_cost: Sequence[str],
+        excluded_backup: int | None = None,
+        special_discard_code: str | None = None,
+    ) -> list[Payment]:
+        """Enumerate valid payments for a CP or same-name discard ability cost."""
+        spec = PaymentSpec(
+            len(cp_cost),
+            tuple(cp_cost),
+            excluded_backup=excluded_backup,
+            special_discard_code=special_discard_code,
+        )
+        return self.payment_options_for_spec(spec, limit=256)
 
     def can_pay_ability(
         self,
         cp_cost: Sequence[str],
         payment: Payment,
         excluded_backup: int | None = None,
+        special_discard_code: str | None = None,
     ) -> bool:
-        if payment.discards or len(payment.backups) != len(cp_cost):
-            return False
-        if len(set(payment.backups)) != len(payment.backups):
-            return False
-        player = self.active_player()
-        for required, index in zip(cp_cost, payment.backups):
-            if not 0 <= index < len(player.backups) or index == excluded_backup:
-                return False
-            backup = player.backups[index]
-            if backup.dull:
-                return False
-            if required != "any" and required not in backup.card.elements:
-                return False
-        return True
+        return self._can_pay_spec(
+            PaymentSpec(
+                len(cp_cost),
+                tuple(cp_cost),
+                excluded_backup=excluded_backup,
+                special_discard_code=special_discard_code,
+            ),
+            payment,
+        )
 
     def pay_ability(self, payment: Payment) -> None:
-        """Pay Backup CP for an ability."""
+        """Apply the already validated CP and non-CP ability costs."""
         player = self.active_player()
         for index in payment.backups:
             player.backups[index].dull = True
+        indices = set(payment.discards)
+        if payment.special_discard is not None:
+            indices.add(payment.special_discard)
+        for index in sorted(indices, reverse=True):
+            card = player.hand.pop(index)
+            player.break_zone.append(card)
+            self.state.record(f"{card.code} is discarded to pay an ability cost")
 
     def resolve_permanent(self, reference: PermanentRef) -> Permanent:
         """Resolve a field reference produced by the ability action API."""
@@ -299,44 +563,6 @@ class Game:
             raise IllegalAction(
                 "Ability source or target is no longer on the field"
             ) from error
-
-    def canonical_payment(self, hand_index: int) -> Payment | None:
-        """Find a legal payment, preferring no discards and matching Backups."""
-        player = self.active_player()
-        card = player.hand[hand_index]
-        if card.cost == 0 and len(card.elements) <= 1:
-            return Payment()
-
-        # minimum total is max(cost, number of printed elements) (CR 11.2.2.1)
-        required_total = max(card.cost, len(card.elements))
-
-        active_backups = [
-            index for index, backup in enumerate(player.backups) if not backup.dull
-        ]
-        active_backups.sort(
-            key=lambda index: player.backups[index].card.element not in card.elements
-        )
-        discard_candidates = [
-            index
-            for index in range(len(player.hand))
-            if index != hand_index and not set(player.hand[index].elements) & LIGHT_DARK
-        ]
-
-        max_discards = min(
-            len(discard_candidates), required_total // self.rules.cp_per_discard
-        )
-        for discard_count in range(max_discards + 1):
-            backup_count = required_total - discard_count * self.rules.cp_per_discard
-            if backup_count < 0 or backup_count > len(active_backups):
-                continue
-            for backups in itertools.combinations(active_backups, backup_count):
-                for discards in itertools.combinations(
-                    discard_candidates, discard_count
-                ):
-                    payment = Payment(tuple(backups), tuple(discards))
-                    if self.can_pay(card, payment, hand_index):
-                        return payment
-        return None
 
     # ------------------------------------------------------------------
     # Legal actions
@@ -351,9 +577,13 @@ class Game:
         if state.phase in (Phase.MAIN_1, Phase.MAIN_2):
             actions: list[GameAction] = []
             for index in range(len(player.hand)):
-                payment = self.canonical_payment(index)
-                if payment is not None:
-                    actions.append(PlayCard(index, payment))
+                card = player.hand[index]
+                # CR 7.7.3/12.4.6: cannot deploy a duplicate non-generic name
+                if self._duplicate_name_blocked(player, card):
+                    continue
+                spec = self.card_payment_spec(card, index)
+                if self.payment_options_for_spec(spec, limit=1):
+                    actions.append(PlayCard(index))
             if state.phase is Phase.MAIN_1:
                 actions.extend(self._attack_actions())
             actions.extend(activated_actions(self))
@@ -364,10 +594,13 @@ class Game:
             return [*self._attack_actions(), *activated_actions(self), Pass()]
 
         if state.step is Step.BLOCKER_DECLARATION:
+            attacker = state.attacker
+            if attacker is None:
+                return [Pass()]
             actions = [
                 Block(index)
                 for index, forward in enumerate(self.opponent().forwards)
-                if not forward.dull
+                if self._is_block_legal(attacker, forward)
             ]
             actions.append(Pass())
             return actions
@@ -384,11 +617,36 @@ class Game:
     # ------------------------------------------------------------------
     # Applying actions
     # ------------------------------------------------------------------
-    def apply(self, action: GameAction) -> None:
+    def apply(self, action: GameAction, player_index: int | None = None) -> None:
         if self.over:
             raise IllegalAction("The game is over")
+        if player_index is not None and player_index != self.decision_player:
+            raise IllegalAction("Action submitted by the wrong player")
 
-        if action not in self.legal_actions():
+        legal_actions = self.legal_actions()
+        if isinstance(action, PlayCard):
+            legal = any(
+                isinstance(candidate, PlayCard)
+                and candidate.hand_index == action.hand_index
+                for candidate in legal_actions
+            )
+            if legal and action.payment is None:
+                raise IllegalAction("Payment must be selected before playing the card")
+        elif isinstance(action, ActivateAbility):
+            legal = any(
+                isinstance(candidate, ActivateAbility)
+                and candidate.ability_id == action.ability_id
+                and candidate.source == action.source
+                and candidate.target == action.target
+                for candidate in legal_actions
+            )
+            if legal and not action.payment:
+                spec = self.payment_spec_for_action(action)
+                if spec.required_total or spec.special_discard_code:
+                    raise IllegalAction("Payment must be selected before activating")
+        else:
+            legal = action in legal_actions
+        if not legal:
             raise IllegalAction(f"Illegal action: {action!r}")
 
         match action:
@@ -411,15 +669,19 @@ class Game:
 
     def _play_card(self, action: PlayCard) -> None:
         player = self.active_player()
+        if action.payment is None:
+            raise IllegalAction("Payment must be selected before playing the card")
         card = player.hand[action.hand_index]
         if not self.can_pay(card, action.payment, action.hand_index):
             raise IllegalAction(f"Cannot pay for {card.code}")
 
         self._pay(player, action.payment)
+        discarded_cards = [player.hand[index] for index in action.payment.discards]
         for index in sorted(
             {action.hand_index, *action.payment.discards}, reverse=True
         ):
             player.hand.pop(index)
+        player.break_zone.extend(discarded_cards)
 
         self.state.record(f"{player.name} plays {card.code} {card.name}")
 
@@ -450,7 +712,7 @@ class Game:
         """Run a Summon's Lua effect, then put it in its owner's Break Zone.
 
         There is no priority window or stack response yet; the effect resolves
-        immediately. EX Burst is not modelled.
+        immediately.
         """
         try:
             from .scripting import get_registry
@@ -468,7 +730,7 @@ class Game:
         forward = player.forwards[action.forward_index]
 
         forward.attacked_turn = self.state.turn
-        if not has_keyword(forward, "Brave", self.state.turn):
+        if not has_keyword(forward, "Brave", self.state.turn, self):
             forward.dull = True
         self.state.attacker = forward
         self.state.step = Step.BLOCKER_DECLARATION
@@ -480,10 +742,13 @@ class Game:
         self.ability_resolver.resolve_all(self)
 
     def _declare_block(self, action: Block) -> None:
+        attacker = self.state.attacker
+        if attacker is None:
+            raise IllegalAction("There is no attacking Forward to block")
         defender = self.opponent()
         blocker = defender.forwards[action.forward_index]
-        if blocker.dull:
-            raise IllegalAction("Blocker is dull")
+        if not self._is_block_legal(attacker, blocker):
+            raise IllegalAction("Forward is not a legal blocker")
 
         self.state.blocker = blocker
         self._resolve_combat()
@@ -534,7 +799,10 @@ class Game:
 
         state.phase = Phase.ACTIVE
         for permanent in self._all_permanents(player):
-            permanent.dull = False
+            if permanent.frozen:
+                permanent.frozen = False
+            else:
+                permanent.dull = False
 
         state.phase = Phase.DRAW
         draw_amount = 2
@@ -567,8 +835,13 @@ class Game:
         player.break_zone.append(permanent.card)
         self.state.record(f"{permanent.card.code} breaks")
         self._queue_leave_field(
-            player, permanent, "break_zone", True,
-            was_backup=was_backup, was_monster=was_monster, was_forward=was_forward,
+            player,
+            permanent,
+            "break_zone",
+            True,
+            was_backup=was_backup,
+            was_monster=was_monster,
+            was_forward=was_forward,
         )
 
     def _queue_leave_field(
@@ -588,8 +861,14 @@ class Game:
             return
         player_index = self.state.players.index(player)
         event = CardLeftField(
-            player_index, permanent, permanent.card, zone=zone, broken=broken,
-            was_backup=was_backup, was_monster=was_monster, was_forward=was_forward,
+            player_index,
+            permanent,
+            permanent.card,
+            zone=zone,
+            broken=broken,
+            was_backup=was_backup,
+            was_monster=was_monster,
+            was_forward=was_forward,
         )
         self.ability_resolver.collect(self, event)
         self.ability_resolver.resolve_all(self)
@@ -635,6 +914,25 @@ class Game:
                     self._enforce_field_limits(player)
                     return
 
+    def _duplicate_name_blocked(self, player: PlayerState, card: Card) -> bool:
+        """CR 7.7.3/12.4.6: a non-generic CHARACTER name can't repeat.
+
+        One non-generic Character (Forward/Backup/Monster) per name; generic
+        exempt. **Summons are not Characters** (5.2.3.1.1) and aren't on the
+        field, so a Summon doesn't count toward the limit nor is a Summon
+        blocked by a same-name Character. e.g. Bahamut Forward + Bahamut
+        Summon can coexist. (Pending Game Research verification.)
+        """
+        if not self.rules.enforce_field_limits or card.generic:
+            return False
+        if card.card_type == "Summon":
+            return False
+        return any(
+            permanent.card.name == card.name
+            and permanent.card.card_type != "Summon"
+            for permanent in self._all_permanents(player)
+        )
+
     def _enforce_field_limits(self, player: PlayerState) -> None:
         if not self.rules.enforce_field_limits:
             return
@@ -649,6 +947,8 @@ class Game:
         ]
         by_name: dict[str, list[Permanent]] = {}
         for permanent in all_permanents:
+            if permanent.card.card_type == "Summon":
+                continue  # Summons aren't Characters on the field (5.2.3.1.1)
             by_name.setdefault(permanent.card.name, []).append(permanent)
         for group in by_name.values():
             # Cards with the generic icon have no one-per-name limit (7.7.3.1).
@@ -676,8 +976,8 @@ class Game:
         blocker = self.state.blocker
         assert attacker is not None and blocker is not None
 
-        atk_first = has_keyword(attacker, "First Strike", self.state.turn)
-        blk_first = has_keyword(blocker, "First Strike", self.state.turn)
+        atk_first = has_keyword(attacker, "First Strike", self.state.turn, self)
+        blk_first = has_keyword(blocker, "First Strike", self.state.turn, self)
 
         if atk_first and blk_first:
             attacker.damage += blocker.power
@@ -708,13 +1008,74 @@ class Game:
 
     def _damage_player(self, player_index: int, amount: int = 1) -> None:
         player = self.state.players[player_index]
+        burst_cards: list[Card] = []
+        dealt = 0
         for _ in range(amount):
-            if player.take_damage() is None:
+            card = player.take_damage()
+            if card is None:
                 self._win(1 - player_index)
                 return
-        self.state.record(f"{player.name} takes {amount} damage ({player.damage})")
+            dealt += 1
+            reaches_loss = player.damage >= self.rules.damage_to_lose
+            if card.ex_burst and not (
+                reaches_loss and not self.rules.ex_burst_on_lethal_damage
+            ):
+                burst_cards.append(card)
+            # CR 6.5.3 ends this damage resolution at the loss threshold.
+            if reaches_loss:
+                break
+        # Place the whole damage batch first, then resolve its EX Bursts in
+        # the order revealed. EX Bursts are optional and do not use the stack.
+        for card in burst_cards:
+            self._resolve_ex_burst(player_index, card)
+        self.state.record(f"{player.name} takes {dealt} damage ({player.damage})")
         if player.damage >= self.rules.damage_to_lose:
             self._win(1 - player_index)
+
+    def _resolve_ex_burst(self, player_index: int, card: Card) -> bool:
+        """Resolve an optional EX Burst immediately, outside the ability stack."""
+        if not card.ex_burst or not self.ex_burst_selector(self, player_index, card):
+            return False
+        try:
+            from .scripting import get_registry
+        except ImportError:
+            return False
+        registry = get_registry()
+        handler = (
+            registry.handler(card.code, "play")
+            if card.card_type == "Summon"
+            else registry.handler(card.code, "ex_burst")
+        )
+        if handler is None:
+            return False
+        self.state.record(f"{card.code} EX Burst resolves")
+        run_lua_effect(self, handler, player_index, card)
+        return True
+
+    def put_card_in_damage_zone(
+        self, player_index: int, card: Card, *, by_damage: bool = False
+    ) -> None:
+        """Move a card to Damage Zone; only damage-caused placement checks EX.
+
+        Effects that deal damage should pass ``by_damage=True``. A plain zone
+        move must not produce an EX Burst.
+        """
+        self.put_cards_in_damage_zone(player_index, (card,), by_damage=by_damage)
+
+    def put_cards_in_damage_zone(
+        self,
+        player_index: int,
+        cards: Sequence[Card],
+        *,
+        by_damage: bool = False,
+    ) -> None:
+        """Place a batch in Damage Zone, then resolve eligible EX Bursts in order."""
+        player = self.state.players[player_index]
+        batch = tuple(cards)
+        player.damage_zone.extend(batch)
+        if by_damage:
+            for card in batch:
+                self._resolve_ex_burst(player_index, card)
 
     def _revert_end_of_turn_forwards(self, player: PlayerState) -> None:
         """Undo end-of-turn Forward conversions before end-phase cleanup."""

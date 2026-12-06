@@ -6,6 +6,7 @@ the action space is a padded Discrete space over the legal actions.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Sequence
 
 import gymnasium
@@ -15,9 +16,11 @@ from pettingzoo import AECEnv
 from pettingzoo.utils.agent_selector import AgentSelector
 
 from ..engine.cards import Card
+from ..engine.abilities import ActivateAbility
+from ..engine.actions import PlayCard
 from ..engine.rules import Game, GameRules
 
-MAX_ACTIONS = 128
+MAX_ACTIONS = 1024
 OBS_SIZE = 12
 PLAYERS = ("player_0", "player_1")
 
@@ -133,8 +136,31 @@ class FFTCGAECEnv(AECEnv):
         self.infos = {agent: {} for agent in self.agents}
 
         self._agent_selector = AgentSelector(self.agents)
-        self.agent_selection = self._agent_selector.reset()
-        self._actions = self.game.legal_actions()
+        self._agent_selector.reset()
+        self.agent_selection = self.possible_agents[self.game.decision_player]
+        self._actions = self._decision_actions()
+
+    def _decision_actions(self):
+        """Expose each explicit payment choice as a distinct discrete action."""
+        assert self.game is not None
+        actions = []
+        for action in self.game.legal_actions():
+            if isinstance(action, (PlayCard, ActivateAbility)):
+                actions.extend(
+                    replace(action, payment=payment)
+                    for payment in self.game.payment_options_for_spec(
+                        self.game.payment_spec_for_action(action),
+                        include_extra_sources=True,
+                        limit=1024,
+                    )
+                )
+            else:
+                actions.append(action)
+        if len(actions) > MAX_ACTIONS:
+            raise RuntimeError(
+                f"Payment choices exceed the AEC action space ({len(actions)} > {MAX_ACTIONS})"
+            )
+        return actions
 
     def step(self, action: int) -> None:
         if (
@@ -147,7 +173,8 @@ class FFTCGAECEnv(AECEnv):
         if action >= len(self._actions):
             raise ValueError(f"Illegal action index: {action}")
 
-        self.game.apply(self._actions[action])
+        player_index = self.possible_agents.index(self.agent_selection)
+        self.game.apply(self._actions[action], player_index=player_index)
 
         if self.game.over:
             rewards = {agent: 0 for agent in self.agents}
@@ -158,8 +185,8 @@ class FFTCGAECEnv(AECEnv):
             self.rewards = rewards
             self.terminations = {agent: True for agent in self.agents}
         else:
-            self.agent_selection = self._agent_selector.next()
-            self._actions = self.game.legal_actions()
+            self.agent_selection = self.possible_agents[self.game.decision_player]
+            self._actions = self._decision_actions()
 
         self._accumulate_rewards()
 

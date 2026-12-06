@@ -39,6 +39,7 @@ class Permanent:
     forward_expires_end_of_turn: bool = False
     forward_restore_zone: list | None = None
     abilities_used_turn: int | None = None
+    frozen: bool = False
 
     @property
     def power(self) -> int:

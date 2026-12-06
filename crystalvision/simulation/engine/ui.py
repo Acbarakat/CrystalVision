@@ -8,10 +8,11 @@ delay.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Sequence
 
 from .abilities import ActivateAbility
-from .actions import Action, Attack, Block, EndTurn, Pass, PlayCard
+from .actions import Action, Attack, Block, EndTurn, Pass, Payment, PlayCard
 from .agents import RandomAgent
 from .render import PygameRenderer
 from .rules import Game
@@ -28,9 +29,9 @@ def action_label(game: Game, action: Action) -> str:
         case PlayCard():
             card = player.hand[action.hand_index]
             paid = []
-            if action.payment.backups:
+            if action.payment is not None and action.payment.backups:
                 paid.append(f"dull {len(action.payment.backups)} backup(s)")
-            if action.payment.discards:
+            if action.payment is not None and action.payment.discards:
                 paid.append(f"discard {len(action.payment.discards)}")
             suffix = f" ({', '.join(paid)})" if paid else ""
             return f"Play {card.code} {card.name}{suffix}"
@@ -226,9 +227,301 @@ class PygameUI:
                     self.selected = index
         return False, None
 
+    def _payment_picker(self, action: PlayCard | ActivateAbility) -> Payment | None:
+        """Let the human declare CP sources and then select the CP to spend."""
+        game = self.game
+        spec = game.payment_spec_for_action(action)
+        if spec.required_total == 0 and spec.special_discard_code is None:
+            return Payment()
+
+        player = game.active_player()
+        source_rows = []
+        for index, backup in enumerate(player.backups):
+            if backup.dull or index == spec.excluded_backup:
+                continue
+            source_rows.append(
+                {
+                    "kind": "backup",
+                    "index": index,
+                    "elements": backup.card.elements,
+                    "label": f"Backup {index + 1} {backup.card.code}",
+                }
+            )
+        for index, card in enumerate(player.hand):
+            if index == spec.excluded_hand or set(card.elements) & {"Light", "Dark"}:
+                continue
+            source_rows.append(
+                {
+                    "kind": "discard",
+                    "index": index,
+                    "elements": card.elements,
+                    "label": f"Discard hand {index + 1} {card.code}",
+                }
+            )
+        if spec.special_discard_code is not None:
+            for index, card in enumerate(player.hand):
+                if (
+                    index != spec.excluded_hand
+                    and card.code == spec.special_discard_code
+                ):
+                    source_rows.append(
+                        {
+                            "kind": "special",
+                            "index": index,
+                            "elements": (),
+                            "label": f"Special cost: discard {card.code}",
+                        }
+                    )
+
+        selected_sources: set[tuple[str, int]] = set()
+        declarations = {
+            (row["kind"], row["index"]): (row["elements"] or ("Colorless",))[0]
+            for row in source_rows
+            if row["kind"] != "special"
+        }
+        special_discard = None
+        selected_tokens: set[int] = set()
+        stage = "sources"
+        selected = 0
+        error = ""
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        panel_width = min(900, screen.get_width() - 64)
+        panel_x = (screen.get_width() - panel_width) // 2
+        panel_y = 48
+        row_height = 26
+        visible_rows = max(1, min(24, (screen.get_height() - 250) // row_height))
+
+        def make_tokens():
+            tokens = []
+            for kind, index in sorted(selected_sources):
+                if kind == "special":
+                    continue
+                element = declarations[(kind, index)]
+                amount = 1 if kind == "backup" else game.rules.cp_per_discard
+                tokens.extend(
+                    {
+                        "element": element,
+                        "source": source_rows[
+                            next(
+                                row_index
+                                for row_index, row in enumerate(source_rows)
+                                if row["kind"] == kind and row["index"] == index
+                            )
+                        ]["label"],
+                        "number": token_index + 1,
+                    }
+                    for token_index in range(amount)
+                )
+            return tokens
+
+        def draw_picker(rows, heading, hint, page_error):
+            panel_height = min(
+                screen.get_height() - 96,
+                130 + visible_rows * row_height,
+            )
+            panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+            panel.fill((13, 25, 34, 245))
+            pygame.draw.rect(
+                panel, (214, 177, 92), panel.get_rect(), 2, border_radius=10
+            )
+            screen.blit(panel, (panel_x, panel_y))
+            self.renderer.inner.blit_text(
+                heading, panel_x + 18, panel_y + 14, size=24, color=(242, 220, 165)
+            )
+            start = max(0, min(selected - visible_rows + 1, len(rows) - visible_rows))
+            self.payment_row_rects = []
+            for visible_index, row_index in enumerate(
+                range(start, min(start + visible_rows, len(rows)))
+            ):
+                row = rows[row_index]
+                rect = pygame.Rect(
+                    panel_x + 12,
+                    panel_y + 48 + visible_index * row_height,
+                    panel_width - 24,
+                    row_height,
+                )
+                self.payment_row_rects.append((row_index, rect))
+                if selected == row_index:
+                    pygame.draw.rect(screen, (70, 110, 150), rect, border_radius=4)
+                self.renderer.inner.blit_text(
+                    row["label"], rect.x + 8, rect.y + 4, size=17
+                )
+            hint_y = panel_y + panel_height - 52
+            if page_error:
+                self.renderer.inner.blit_text(
+                    page_error,
+                    panel_x + 18,
+                    hint_y - 20,
+                    size=16,
+                    color=(255, 140, 130),
+                )
+            self.renderer.inner.blit_text(
+                hint, panel_x + 18, hint_y, size=15, color=(210, 210, 215)
+            )
+            pygame.display.flip()
+
+        while True:
+            if stage == "sources":
+                rows = []
+                for row in source_rows:
+                    key = (row["kind"], row["index"])
+                    if row["kind"] == "special":
+                        checked = special_discard == row["index"]
+                        label = f"[{ 'x' if checked else ' ' }] {row['label']}"
+                    else:
+                        checked = key in selected_sources
+                        label = f"[{ 'x' if checked else ' ' }] {row['label']}"
+                        if checked:
+                            amount = (
+                                1
+                                if row["kind"] == "backup"
+                                else game.rules.cp_per_discard
+                            )
+                            label += f" -> {amount} {declarations[key]} CP"
+                        else:
+                            label += " (Left/Right declares element)"
+                    rows.append({**row, "label": label})
+                heading = f"Payment sources - need {spec.required_total} CP"
+                hint = "Up/Down select, Space toggle, Left/Right declare, Enter choose CP, Esc cancel"
+            else:
+                tokens = make_tokens()
+                rows = [
+                    {
+                        "label": (
+                            f"[{ 'x' if index in selected_tokens else ' ' }] Spend "
+                            f"{token['element']} CP from {token['source']}"
+                        )
+                    }
+                    for index, token in enumerate(tokens)
+                ]
+                required_elements = (
+                    f"; must include {', '.join(spec.required_elements)}"
+                    if spec.required_elements
+                    else ""
+                )
+                heading = (
+                    f"Spend exactly {spec.required_total} CP"
+                    f"{required_elements} ({len(selected_tokens)} selected)"
+                )
+                hint = "Up/Down select, Space toggle CP, Enter confirm, Backspace edit sources, Esc cancel"
+            draw_picker(rows, heading, hint, error)
+            error = ""
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                clicked = next(
+                    (
+                        row_index
+                        for row_index, rect in self.payment_row_rects
+                        if rect.collidepoint(event.pos)
+                    ),
+                    None,
+                )
+                if clicked is not None:
+                    selected = clicked
+                    event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE)
+            if event.type != pygame.KEYDOWN:
+                continue
+            if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                return None
+            rows_count = len(source_rows) if stage == "sources" else len(make_tokens())
+            if event.key in (pygame.K_DOWN, pygame.K_s):
+                selected = (selected + 1) % max(1, rows_count)
+            elif event.key in (pygame.K_UP, pygame.K_w):
+                selected = (selected - 1) % max(1, rows_count)
+            elif stage == "sources" and event.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                if rows_count:
+                    row = source_rows[selected]
+                    if row["kind"] != "special" and row["elements"]:
+                        key = (row["kind"], row["index"])
+                        elements = row["elements"]
+                        offset = elements.index(declarations[key])
+                        delta = -1 if event.key == pygame.K_LEFT else 1
+                        declarations[key] = elements[(offset + delta) % len(elements)]
+            elif event.key == pygame.K_SPACE and rows_count:
+                if stage == "sources":
+                    row = source_rows[selected]
+                    key = (row["kind"], row["index"])
+                    if row["kind"] == "special":
+                        special_discard = (
+                            None if special_discard == row["index"] else row["index"]
+                        )
+                        if special_discard is not None:
+                            selected_sources.discard(("discard", special_discard))
+                    elif key in selected_sources:
+                        selected_sources.remove(key)
+                    else:
+                        if row["kind"] == "discard" and special_discard == row["index"]:
+                            special_discard = None
+                        selected_sources.add(key)
+                else:
+                    if selected in selected_tokens:
+                        selected_tokens.remove(selected)
+                    else:
+                        selected_tokens.add(selected)
+            elif event.key in (pygame.K_BACKSPACE, pygame.K_LEFT) and stage == "spent":
+                stage = "sources"
+                selected = 0
+            elif event.key in (pygame.K_RETURN, pygame.K_SPACE) and stage == "sources":
+                stage = "spent"
+                selected_tokens.clear()
+                selected = 0
+            elif event.key == pygame.K_RETURN and stage == "spent":
+                tokens = make_tokens()
+                payment = Payment(
+                    backups=tuple(
+                        sorted(
+                            index
+                            for kind, index in selected_sources
+                            if kind == "backup"
+                        )
+                    ),
+                    discards=tuple(
+                        sorted(
+                            index
+                            for kind, index in selected_sources
+                            if kind == "discard"
+                        )
+                    ),
+                    backup_elements=tuple(
+                        declarations[("backup", index)]
+                        for index in sorted(
+                            index
+                            for kind, index in selected_sources
+                            if kind == "backup"
+                        )
+                    ),
+                    discard_elements=tuple(
+                        declarations[("discard", index)]
+                        for index in sorted(
+                            index
+                            for kind, index in selected_sources
+                            if kind == "discard"
+                        )
+                    ),
+                    spent_cp=tuple(
+                        tokens[index]["element"] for index in sorted(selected_tokens)
+                    ),
+                    special_discard=special_discard,
+                )
+                if game.can_pay_action(action, payment):
+                    return payment
+                error = "Payment invalid: select exact required CP and cover required elements."
+
     def _choose(self, actions: Sequence[Action]) -> Action | None:
         if self.choice_agent is not None:
-            return self.choice_agent.choose(self.game, actions)
+            action = self.choice_agent.choose(self.game, actions)
+            if (
+                isinstance(action, (PlayCard, ActivateAbility))
+                and action.payment is None
+            ):
+                callback = getattr(self.choice_agent, "choose_payment", None)
+                if callback is None:
+                    raise TypeError("Choice agents must implement choose_payment")
+                return callback(self.game, action)
+            return action
 
         pygame = self.renderer.pygame
         self.selected %= len(actions)
@@ -239,6 +532,11 @@ class PygameUI:
             if quit_game:
                 return None
             if choice is not None:
+                if isinstance(choice, (PlayCard, ActivateAbility)):
+                    payment = self._payment_picker(choice)
+                    if payment is None:
+                        continue
+                    return replace(choice, payment=payment)
                 return choice
 
     def _wait(self, milliseconds: int) -> bool:
@@ -296,7 +594,9 @@ class PygameUI:
         panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
         panel.fill((0, 0, 0, 0))
         pygame.draw.rect(panel, (13, 25, 34, 238), panel.get_rect(), border_radius=12)
-        pygame.draw.rect(panel, (214, 177, 92, 255), panel.get_rect(), 2, border_radius=12)
+        pygame.draw.rect(
+            panel, (214, 177, 92, 255), panel.get_rect(), 2, border_radius=12
+        )
         screen.blit(panel, (x, y))
 
         self.renderer.inner.blit_text(
@@ -368,7 +668,8 @@ class PygameUI:
                 if not self.renderer.handle_events():
                     return None
 
-                if game.state.turn_player == self.human_player:
+                decision_player = game.decision_player
+                if decision_player == self.human_player:
                     choice = self._choose(actions)
                 else:
                     self._draw()
@@ -379,7 +680,7 @@ class PygameUI:
                 if choice is None:
                     return None
 
-                game.apply(choice)
+                game.apply(choice, player_index=decision_player)
                 steps += 1
 
             self._draw()
