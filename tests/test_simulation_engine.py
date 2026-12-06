@@ -1,0 +1,508 @@
+"""Core rules tests for the basic FFTCG engine."""
+
+import pytest
+
+from crystalvision.simulation.decks import load_deck
+from crystalvision.simulation.engine.actions import (
+    Attack,
+    Block,
+    EndTurn,
+    Pass,
+    Payment,
+    PlayCard,
+)
+from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
+from crystalvision.simulation.engine.cards import Card, deck_cards, load_card_database
+from crystalvision.simulation.engine.rules import Game, GameRules, IllegalAction
+from crystalvision.simulation.engine.state import Permanent, Phase
+
+
+def make_card(
+    code: str,
+    card_type: str = "Forward",
+    element: str = "Fire",
+    cost: int = 1,
+    power: int = 1000,
+    text: str = "",
+    multicard: bool = False,
+) -> Card:
+    return Card(
+        code=code,
+        name=code,
+        elements=(element,),
+        cost=cost,
+        power=power,
+        card_type=card_type,
+        text=text,
+        multicard=multicard,
+    )
+
+
+def make_deck(prefix: str, size: int = 50) -> list[Card]:
+    return [make_card(f"{prefix}-{index:03}") for index in range(size)]
+
+
+def make_game(seed: int = 1) -> Game:
+    return Game([make_deck("A"), make_deck("B")], seed=seed)
+
+
+def test_card_database_loads_committed_csv():
+    from crystalvision.simulation.engine.cards import DEFAULT_CSV
+
+    database = load_card_database(DEFAULT_CSV)
+
+    assert len(database) > 1000
+    auron = database.get("1-001H")
+    assert auron.name == "Auron"
+    assert auron.card_type == "Forward"
+    assert auron.cost == 6
+    assert auron.elements == ("Fire",)
+    assert auron.power == 9000
+    assert auron.job == "Guardian"
+    assert auron.categories == ("X",)
+    assert auron.rarity == "H"
+    assert auron.set_name
+    assert auron.ex_burst is False
+    assert auron.multicard is False
+    assert auron.generic is False
+    assert auron.is_multielement is False
+    assert auron.is_light_or_dark is False
+
+
+def test_card_anatomy_multielement():
+    from crystalvision.simulation.engine.cards import DEFAULT_CSV
+
+    database = load_card_database(DEFAULT_CSV)
+    multi = next(card for card in database if card.is_multielement and card.cost)
+
+    assert len(multi.elements) > 1
+    assert all(
+        element
+        in {"Fire", "Ice", "Wind", "Earth", "Lightning", "Water", "Light", "Dark"}
+        for element in multi.elements
+    )
+
+
+def test_card_anatomy_flags():
+    from crystalvision.simulation.engine.cards import DEFAULT_CSV
+
+    database = load_card_database(DEFAULT_CSV)
+    generic = next(card for card in database if card.generic)
+    special = next(card for card in database if card.sability)
+    light = next(card for card in database if card.is_light_or_dark)
+
+    assert generic.multicard is True
+    assert special.sability is True
+    assert "《S》" in special.text
+    assert light.elements[0] in ("Light", "Dark")
+
+
+def test_deck_cards_resolve_from_example_deck():
+    deck = load_deck("2016_FFVII")
+    cards = deck_cards(deck["code"].tolist())
+
+    assert len(cards) == 50
+    assert all(card.code == code for card, code in zip(cards, deck["code"]))
+
+
+def test_setup_draws_opening_hands_and_first_player_draws_one():
+    game = make_game()
+
+    assert [len(player.hand) for player in game.state.players] == [6, 5]
+    assert [len(player.deck) for player in game.state.players] == [44, 45]
+    assert game.state.phase is Phase.MAIN_1
+
+
+def test_mulligan_before_start():
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
+
+    game.mulligan(0)
+    assert len(game.state.players[0].hand) == 5
+    assert len(game.state.players[0].deck) == 45
+    with pytest.raises(IllegalAction):
+        game.mulligan(0)
+
+    game.start()
+    assert game.state.phase is Phase.MAIN_1
+
+
+def test_second_player_draws_two():
+    game = make_game()
+
+    game.apply(EndTurn())
+
+    assert len(game.state.players[1].hand) == 7
+
+
+def test_play_forward_dulls_matching_backup():
+    game = make_game()
+    player = game.active_player()
+    forward = make_card("FWD", cost=1, element="Fire")
+    player.hand = [forward]
+    player.backups = [
+        Permanent(make_card("BK-FIRE", card_type="Backup", element="Fire")),
+        Permanent(make_card("BK-ICE", card_type="Backup", element="Ice")),
+    ]
+
+    payment = game.canonical_payment(0)
+    assert payment == Payment((0,), ())
+
+    game.apply(PlayCard(0, payment))
+
+    assert player.hand == []
+    assert [played.card.code for played in player.forwards] == ["FWD"]
+    assert player.backups[0].dull is True
+    assert player.backups[1].dull is False
+
+
+def test_backup_enters_dull():
+    game = make_game()
+    player = game.active_player()
+    player.hand = [make_card("BK", card_type="Backup", cost=0)]
+    player.backups = []
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert len(player.backups) == 1
+    assert player.backups[0].dull is True
+
+
+def test_discard_gives_two_cp():
+    game = make_game()
+    player = game.active_player()
+    card = make_card("FIRE2", cost=2, element="Fire")
+    spare = make_card("SPARE", element="Fire")
+    player.hand = [card, spare]
+    player.backups = []
+
+    payment = game.canonical_payment(0)
+    assert payment == Payment((), (1,))
+
+    game.apply(PlayCard(0, payment))
+
+    assert [played.card.code for played in player.forwards] == ["FIRE2"]
+    assert player.hand == []
+
+
+def test_element_requirement_rejects_wrong_backup():
+    game = make_game()
+    player = game.active_player()
+    fire_card = make_card("FIRE", cost=3, element="Fire")
+    player.hand = [fire_card, make_card("SPARE", element="Fire")]
+    player.backups = [Permanent(make_card("BK-ICE", card_type="Backup", element="Ice"))]
+
+    assert game.can_pay(fire_card, Payment((0,))) is False
+    assert game.can_pay(fire_card, Payment((0,), (1,))) is True
+
+
+def test_unblocked_attack_deals_damage():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    forward = Permanent(make_card("ATK", power=5000), entered_turn=0)
+    player.forwards = [forward]
+
+    game.apply(Attack(0))
+    game.apply(Pass())
+
+    assert opponent.damage == 1
+    assert forward.dull is True
+
+
+def test_weaker_blocker_breaks():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    attacker = Permanent(make_card("ATK", power=5000), entered_turn=0)
+    blocker = Permanent(make_card("BLK", power=1000))
+    player.forwards = [attacker]
+    opponent.forwards = [blocker]
+
+    game.apply(Attack(0))
+    game.apply(Block(0))
+
+    assert opponent.forwards == []
+    assert [card.code for card in opponent.break_zone] == ["BLK"]
+    assert player.forwards == [attacker]
+
+
+def test_first_strike_survives_equal_power_block():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    attacker = Permanent(
+        make_card("ATK", power=3000, text="First Strike"), entered_turn=0
+    )
+    blocker = Permanent(make_card("BLK", power=3000))
+    player.forwards = [attacker]
+    opponent.forwards = [blocker]
+
+    game.apply(Attack(0))
+    game.apply(Block(0))
+
+    assert opponent.forwards == []
+    assert player.forwards == [attacker]
+
+
+def test_brave_does_not_dull_but_still_attacks_once():
+    game = make_game()
+    player = game.active_player()
+    forward = Permanent(make_card("BRAVE", text="Brave"), entered_turn=0)
+    player.forwards = [forward]
+
+    game.apply(Attack(0))
+    game.apply(Pass())
+
+    assert forward.dull is False
+    assert Attack(0) not in game.legal_actions()
+
+
+def test_seven_damage_wins():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    player.forwards = [Permanent(make_card("ATK", power=5000), entered_turn=0)]
+    opponent.damage_zone = [make_card(f"D{index}") for index in range(6)]
+
+    game.apply(Attack(0))
+    game.apply(Pass())
+
+    assert opponent.damage == 7
+    assert game.state.winner == 0
+
+
+def test_end_phase_discards_and_clears_damage():
+    game = make_game()
+    player = game.active_player()
+    forward = Permanent(make_card("SURVIVOR", power=5000), damage=1000)
+    player.forwards = [forward]
+    player.hand = [make_card(f"H{index}") for index in range(7)]
+
+    game.apply(EndTurn())
+
+    assert len(player.hand) == 5
+    assert forward.damage == 0
+
+
+def test_backup_limit_breaks_extra():
+    game = make_game()
+    player = game.active_player()
+    player.backups = [
+        Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(5)
+    ]
+    player.hand = [make_card("BK-NEW", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert len(player.backups) == 5
+    assert len(player.break_zone) == 1
+
+
+def test_name_limit_breaks_duplicates():
+    game = make_game()
+    player = game.active_player()
+    duplicate = make_card("SAME", power=1000)
+    player.forwards = [Permanent(duplicate), Permanent(duplicate)]
+    player.hand = [make_card("TRIGGER", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert player.forwards == []
+    assert len(player.break_zone) >= 2
+
+
+def test_generic_icon_is_exempt_from_name_limit():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [
+        Permanent(make_card("SAME")),
+        Permanent(make_card("SAME", multicard=True)),
+        Permanent(make_card("SAME", multicard=True)),
+    ]
+    player.hand = [make_card("TRIGGER", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    # A non-generic card may coexist with generic same-name cards (7.7.3.1).
+    assert len(player.forwards) == 3
+    assert sum(1 for permanent in player.forwards if not permanent.card.generic) == 1
+
+
+def test_non_generic_duplicates_all_break():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [
+        Permanent(make_card("SAME")),
+        Permanent(make_card("SAME")),
+        Permanent(make_card("SAME", multicard=True)),
+    ]
+    player.hand = [make_card("TRIGGER", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert [permanent.card.code for permanent in player.forwards] == ["SAME"]
+    assert player.forwards[0].card.generic is True
+
+
+def test_deck_out_loses_on_draw():
+    game = make_game()
+    opponent = game.opponent()
+    opponent.deck.clear()
+
+    game.apply(EndTurn())
+
+    assert game.state.winner == 0
+
+
+def test_zero_power_permanent_breaks_as_rule_process():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [Permanent(make_card("ZERO", power=0))]
+    player.hand = [make_card("TRIGGER", card_type="Backup", cost=0)]
+
+    game.apply(PlayCard(0, Payment()))
+
+    assert player.forwards == []
+    assert "ZERO" in [card.code for card in player.break_zone]
+
+
+def test_simultaneous_seven_damage_is_draw():
+    game = make_game()
+    for player in game.state.players:
+        player.damage_zone = [make_card(f"{player.name}-{index}") for index in range(7)]
+
+    game.apply(EndTurn())
+
+    assert game.state.draw is True
+
+
+def test_human_agent_chooses_by_index(monkeypatch):
+    agent = HumanAgent()
+    game = make_game()
+    actions = [Pass(), EndTurn()]
+    monkeypatch.setattr("builtins.input", lambda prompt: "1")
+
+    assert agent.choose(game, actions) == actions[1]
+
+
+def test_pygame_renderer_human_mode(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.render import PygameRenderer
+
+    game = make_game()
+    renderer = PygameRenderer(game, render_mode="human", screen_height=400)
+    try:
+        assert renderer.render() is None
+        assert renderer.handle_events() is True
+    finally:
+        renderer.close()
+
+
+def test_pygame_renderer_rgb_array(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    import pygame
+
+    from crystalvision.simulation.engine.render import PygameRenderer
+
+    game = make_game()
+    renderer = PygameRenderer(game, render_mode="rgb_array", screen_height=400)
+    try:
+        # rgb_array must not create a display.
+        assert pygame.display.get_surface() is None
+
+        frame = renderer.render()
+        # screen_width = 400/20 + 3.5 * 400/2 = 720
+        assert frame.shape == (400, 720, 3)
+        # Channel order is RGB: the corner is the green table color.
+        assert tuple(frame[0, 0]) == (7, 99, 36)
+    finally:
+        renderer.close()
+
+
+def test_engine_render_import_does_not_import_pygame():
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; import crystalvision.simulation.engine.render; "
+        "assert 'pygame' not in sys.modules, "
+        "sorted(m for m in sys.modules if 'pygame' in m); print('ok')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_renderer_placeholder_for_missing_card(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.render import FFTCGRender
+
+    renderer = FFTCGRender(400, render_mode="rgb_array")
+
+    source = renderer.get_card_source("ZZ-NOPE")
+    assert source.get_size() == (179, 250)
+
+    scaled = renderer.get_card_image("ZZ-NOPE")
+    assert scaled.get_height() == renderer.tile_size
+    # Repeated calls return equal-sized copies, not a growing cached surface.
+    assert renderer.get_card_image("ZZ-NOPE").get_size() == scaled.get_size()
+
+
+def test_pettingzoo_env_plays(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pettingzoo")
+    from crystalvision.simulation.envs.pettingzoo import env
+
+    decks = [
+        deck_cards(load_deck("2016_FFVII")["code"].tolist()),
+        deck_cards(load_deck("2016_FFX")["code"].tolist()),
+    ]
+    aec = env(decks, render_mode="rgb_array", seed=11, rules=GameRules(max_turns=50))
+    aec.reset(seed=11)
+
+    steps = 0
+    for agent in aec.agent_iter(max_iter=2000):
+        _, _, termination, truncation, _ = aec.last()
+        if termination or truncation:
+            aec.step(None)
+            continue
+        obs = aec.observe(agent)
+        mask = obs["action_mask"]
+        legal = [index for index, allowed in enumerate(mask) if allowed]
+        assert legal, "agent should have legal actions"
+        frame = aec.render()
+        assert frame.shape == (1200, 2160, 3)
+        aec.step(legal[0])
+        steps += 1
+    aec.close()
+
+    assert steps > 0
+    assert aec.game.over
+
+
+def test_cli_random_game(capsys):
+    from crystalvision.simulate import main
+
+    exit_code = main(["2016_FFVII", "2016_FFX", "--seed", "3"])
+    output = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert "wins" in output or "Draw" in output
+
+
+def test_random_game_terminates():
+    decks = [
+        deck_cards(load_deck("2016_FFVII")["code"].tolist()),
+        deck_cards(load_deck("2016_FFX")["code"].tolist()),
+    ]
+    game = Game(decks, seed=7, rules=GameRules(max_turns=100))
+
+    winner = game.play_out(RandomAgent(seed=7))
+
+    assert game.over
+    assert winner in (0, 1) or game.state.draw

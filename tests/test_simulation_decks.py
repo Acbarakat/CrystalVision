@@ -18,6 +18,24 @@ def test_load_deck(deck_name):
     assert deck["code"].notna().all()
 
 
+def test_official_opus_i_starters_load_and_play():
+    """All three official Opus I starter decks are 50 cards and playable."""
+    from crystalvision.simulation.engine.agents import RandomAgent
+    from crystalvision.simulation.engine.cards import deck_cards, load_card_database
+    from crystalvision.simulation.engine.rules import Game, GameRules
+
+    database = load_card_database()
+    for name in ("2016_FFVII", "2016_FFX", "2016_FFXIII"):
+        deck = load_deck(name)
+        assert len(deck) == 50, name
+        cards = deck_cards(deck["code"].tolist(), database)
+        assert len(cards) == 50, name
+
+        game = Game([cards, cards], seed=1, rules=GameRules(max_turns=50))
+        game.play_out(RandomAgent(1))
+        assert game.over, name
+
+
 def test_load_deck_rejects_wrong_size(tmp_path):
     (tmp_path / "bad.csv").write_text("amount,code\n49,1-001C\n")
 

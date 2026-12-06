@@ -1,0 +1,127 @@
+# Card Scripting: Lua vs Python DSL
+
+Decision notes for implementing individual card abilities. This is a first
+recommendation, not final; the owner should confirm it.
+
+## Options
+
+| Option | What it looks like | Pros | Cons |
+| --- | --- | --- | --- |
+| Per-card Python handlers | `@register("1-021H")` functions calling engine effects | Full power, pytest-native, type-checked, no new runtime | Card scripts can do anything; no data separation |
+| Declarative effect DSL | `Ability(trigger=ENTER_FIELD, effect=[DealDamage(target, 4000)])` | Data-shaped, easy to test/serialize, safe | Complex cards need an escape hatch |
+| Lua via `lupa` | Per-card `.lua` scripts executed by a host API | Proven in other TCGs, hot reload, non-Python contributors | Second language + C extension, weak typing, needs sandboxing |
+| Hybrid | DSL for common effects, Python handler fallback | Covers most cards declaratively, keeps an escape hatch | Two paths to document |
+
+## Library maintenance (checked 2026-12-05)
+
+| Library | Latest | Last release | Repo activity | Stars | Open issues | License |
+| --- | --- | --- | --- | --- | --- | --- |
+| lupa | 2.8 | 2026-04-15 | pushed 2026-11-12 | 1.2k | 65 | MIT |
+| simpleeval | 1.0.8 | 2026-09-12 | pushed 2026-10-25 | 619 | 27 | MIT |
+| asteval | 1.0.10 | 2026-08-21 | pushed 2026-11-25 | 226 | 0 | MIT |
+| RestrictedPython | 9.0 | recent | pushed 2026-11-04 | 750 | 15 | ZPL |
+| lark | 1.3.1 | 2025-10-27 | pushed 2026-12-04 | 6k | 209 | MIT |
+| pydantic | 2.14.4 | 2026-11-19 | pushed 2026-12-05 | 30k | 665 | MIT |
+
+All are actively maintained. `lupa` is the only serious Lua embedding for
+Python; `pydantic`/`lark` are the mainstream Python DSL building blocks.
+`simpleeval`/`asteval`/`RestrictedPython` only matter if card scripts become
+untrusted input (for example LLM-generated or user-authored cards).
+
+## Corpus evidence (fftcg_data.csv, 2026-12-05)
+
+Analysis of the 4340 unique English cards:
+
+- 4318 cards have effect text, but there are **4240 unique text strings**:
+  almost every card is unique even after replacing its own name and digits
+  (4194 normalized unique texts).
+- At clause level: 9924 clauses, **6179 unique**; only 627 clauses appear
+  twice or more and only 64 appear ten or more times.
+- Effect verbs are broad and combinatorial: `choose` 2635 cards, `break`
+  1875, `damage` 1450, `put` 1107, `deal` 887, `dull` 648, `play` 591,
+  `search` 511, `draw` 432, `gain` 395, `remove` 365, `return` 332,
+  `activate` 288, `discard` 237, `reveal` 219.
+- Cards use a median of about three distinct verbs (range 0-9), so most
+  effects are compounds, not single actions.
+
+Implication: no scripting language removes the main cost, which is the
+breadth of the engine's effect primitives and target/condition machinery.
+A pure text-to-DSL parser would cover a small share and still need a handler
+for the long tail. The DSL is most valuable as a typed intermediate
+representation for the common clause shapes (and for LLM-assisted card-script
+generation followed by human review), with Python handlers doing the rest.
+
+## Recommendation
+
+Start with the **hybrid Python DSL**:
+
+1. Typed effect objects (dataclasses or pydantic models) for the common
+   patterns: draw, damage, power change, dull/activate, restrictions,
+   search, break.
+2. A trigger/resolver layer keyed by event windows (see `docs/abilities.md`).
+3. Per-card Python handlers registered by card code for the long tail.
+
+Reasons: card scripts stay first-party code, so sandboxing is not the primary
+problem; pytest and type checking cover the whole card library; there is no
+second language or C extension to build on Windows/Linux; and most of the
+first 15 cards are expressible as data.
+
+**P0 fix:** trigger source scoping. Self `on_enter` fires only for the
+entering permanent and self `on_attack` only for the attacking permanent;
+`on_leave_field`/`on_broken`/`on_backup_broken` are zone-move triggers
+(CR 11.8.16), with a source that has already left its zone still able to
+trigger its own ability (CR 11.5.4); "when broken" (damage/power break,
+CR 15.1.1.3.1-.2) is distinct from "put into the Break Zone"; a global
+`global_leave = true` hook covers any own Backup leaving (e.g. Biggs).
+
+**Owner decision (2026-12-05): go with Lua** to keep the engine and card
+definitions separate. Implemented so far: `lupa` is in the simulation group,
+and card scripts live in `crystalvision/simulation/cards/*.lua`, loaded by
+`engine/scripting.py` with hot reload. Scripts declare keywords and simple
+event handlers:
+
+```lua
+-- 1-142R Lightning
+return {
+    keywords = { "Haste" },
+    on_enter = function(ctx)
+        local target = ctx:choose_opponent_forward()
+        if target then target:dull() end
+    end,
+}
+```
+
+Activated abilities and Summons are scripted too:
+
+```lua
+-- 1-121C Red Mage
+return {
+    activated = {
+        cp_cost = { "Lightning" },
+        dull_source = true,
+        on_resolve = function(ctx) ... end,
+    },
+}
+```
+
+The Lua context exposes `choose_forward`, `choose_opponent_forward`,
+`choose_backup`, `draw`, and `source`; targets expose `dull`, `activate`,
+`deal_damage`, `gain_power`, `grant_keyword` and `destroy`. Scripted cards
+include Brave/Haste/First Strike examples plus Lightning (ETB dull), Sephiroth
+(ETB break), Garland (attack power), Vincent (attack First Strike), Geomancer
+(ETB Brave), Red Mage (activated Haste), Odin (Summon: break a Forward) and
+Apkallu (Monster ETB draw). Scripts are first-party code and are not
+sandboxed yet.
+
+The Dependency updates bot had reviewed the alternatives and ranked the
+Python DSL first; its risk notes still apply to the Lua path:
+pydantic v2 (or stdlib dataclasses) for effect data, interpreted by the engine,
+with trusted per-card Python handlers as escape hatches; Lark only if a custom
+text syntax is wanted. It warned that `lupa` is a C extension bundling
+Lua/LuaJIT (source builds need a compiler and the right Lua library, and Lua
+versions differ), and that Lua sandboxing is not automatic: strip
+`os`/`io`/`package`/`debug`, disable bytecode, restrict metatables, cap
+memory/CPU/instructions, and never expose raw mutable engine objects.
+`RestrictedPython`, `asteval` and `simpleeval` are not security boundaries;
+for untrusted card scripts prefer data-only effects, trusted handlers, or
+isolated processes/containers.

@@ -2,19 +2,35 @@
 
 ## Short version
 
-There is **no playable FFTCG simulation** in the repository yet. What exists is
-a renamed and mostly commented-out copy of rlcard's UNO example, plus two
-example deck lists. The rules engine is a stub: a round ends after a single
-action, there are no legal actions, no phases, no card effects and no winner.
-This document maps the scaffolding and proposes a design instead of silently
-inventing rules.
+A **basic playable 1v1 engine** now lives in `crystalvision/simulation/engine/`.
+It implements the core loop from Comprehensive Rules v3.3: setup and mulligan,
+turn phases, CP payment, playing characters, combat with blockers, damage,
+field limits and the loss conditions. Card-specific abilities, EX Burst,
+Limit Break, party attacks and the Summon stack are still out of scope.
+
+The older `simulation/game/` and `simulation/env/` code is the mostly
+commented-out rlcard UNO example. Treat it as legacy scaffolding; the new
+engine and the engine-based AEC wrapper in `simulation/envs/pettingzoo.py` are
+independent of it.
 
 ## What exists
 
 | Path | What it is | State |
 | --- | --- | --- |
-| `crystalvision/simulate.py` | CLI that loads deck CSVs and is meant to run a PettingZoo-style match | Broken: imports `crystalvision.simulation.env.fftcg_1v1`, which does not exist |
-| `crystalvision/simulation/decks.py` | Deck CSV loader (extracted from `simulate.py` in this pass) | Working and tested |
+| `crystalvision/simulation/engine/cards.py` | Card definitions loaded from `data/cards.json` or the committed `fftcg_data.csv` | Working and tested |
+| `crystalvision/simulation/engine/state.py` | Game state: players, zones, permanents, phases/steps | Working |
+| `crystalvision/simulation/engine/actions.py` | Action and payment dataclasses | Working |
+| `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; abilities/stack pending |
+| `crystalvision/simulation/engine/abilities.py` | Ability events, definitions, resolver and card registry | First slice working |
+| `crystalvision/simulation/engine/scripting.py` | Lua card-script registry (hot reload, keyword queries) | Working |
+| `crystalvision/simulation/cards/*.lua` | Card definitions as Lua scripts (keywords first) | Brave/Haste/First Strike examples |
+| `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
+| `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
+| `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
+| `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
+| `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
+| `crystalvision/simulate.py` | CLI for a basic 1v1 game using the new engine | Working: `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` to play or `--pygame` for the board view) |
+| `crystalvision/simulation/decks.py` | Deck CSV loader | Working and tested |
 | `crystalvision/simulation/decks/*.csv` | Two 50-card example decks (`2016_FFVII`, `2016_FFX`) | Data only |
 | `crystalvision/simulation/envs/fftcg.py` | `FFTCGRLCardEnv`, an rlcard `Env` wrapper with a zero observation tensor | Skeleton: observation encoding is commented out |
 | `crystalvision/simulation/game/game.py` | `FFTCGGame`: players, decks, payoffs, step/step_back | Partial: step-back references `self.dealer`, which is never set |
@@ -27,36 +43,98 @@ inventing rules.
 | `crystalvision/simulation/game/utils.py` | UNO action space/colour/trait encoding, loaded from the installed `rlcard` UNO package | Wrong game; couples the simulation to rlcard internals |
 | `crystalvision/simulation/game/jsondata/action_space.json` | Local copy of the UNO action space | Unused by the code |
 
-### What it models today
+### What the engine models today
 
-- Two players, each with a DataFrame deck and zones (hand, break, damage,
-  removed-from-game, stack).
-- Opening hand of five cards; optional "showdown" mode that deals six damage
-  to each player.
-- A round that ends after one action, with no legal actions and no winner.
+- Two players, 50-card decks, opening hand of five, optional full-hand
+  mulligan before the first turn. The first-turn player decides first; each
+  player can replace the full hand once. Since the UI has no ordering control,
+  mulliganed cards go to the deck bottom in their opening-hand order.
+- Turn phases: Active, Draw (2 cards; 1 on the first turn), Main 1, Attack,
+  Main 2, End phase (discard to five, clear field damage).
+- CP payment: dull Backups (1 CP of their element) or discard cards
+  (2 CP of a declared element); exact cost; one CP of every printed element;
+  one CP satisfies one requirement; multi-element sources produce one CP;
+  Light/Dark cannot be discarded for CP (CR 11.2).
+- Playing Forward/Backup/Monster/Summon cards, Backups entering dull,
+  field limits (five Backups, one per name, one Light/Dark).
+- Combat: attack declaration, blockers, simultaneous damage, First Strike,
+  Brave, Haste, break at damage >= power.
+- Loss conditions: 7 damage, drawing from an empty deck, taking damage with
+  an empty deck; simultaneous defeat is a draw.
+- First ability slice: enter-the-field and attack triggers collected
+  turn-player-first (APNAP) and resolved LIFO, activated abilities with CP +
+  dull costs, temporary keywords until end of turn, and a code-indexed
+  ability registry (`engine/abilities.py`). A true priority/pass window, the
+  declarative effect AST and target-choice prompts are still pending.
+- Rule processes after every action: break permanents at damage >= power or
+  power <= 0, then check loss conditions.
+- Interactive pygame play (`--pygame --human`): the board plus an action panel
+  driven by arrow keys/Enter or mouse clicks, with a random opponent.
+- Optional pygame board view (`--pygame`) showing both players' zones,
+  permanents, power/damage and dull state; card images are not drawn yet.
+  The renderer supports PettingZoo's `render_mode` convention (`human` or
+  `rgb_array`), and `simulation/envs/pettingzoo.py` exposes the engine as an
+  AEC environment with an observation summary and action mask.
 
-It does **not** model summoning, casting, CP, dulling/activating, attacking,
-blocking, damage resolution, the stack, priority, card abilities, or any
-FFTCG-specific win condition.
+Not yet modelled: card-specific abilities, the priority/stack loop, Summon
+effects, party attacks, EX Burst, Limit Break, Warp/Priming, and card-effect
+driven power/damage changes. Summons are playable but resolve as no-ops.
 
 ### Test coverage
 
-Before this pass: none. This pass adds `tests/test_simulation_decks.py`, which
-checks that every deck CSV expands to 50 cards, rejects malformed decks, and
-smoke-tests the opening deal. There are no rules tests because there are no
-rules to test.
+`tests/test_simulation_decks.py` checks deck CSV loading. `tests/test_simulation_engine.py`
+covers card database loading, setup/mulligan, the draw rule, CP payment and
+element requirements, discard-for-CP, Backups entering dull, unblocked damage,
+blocker break, First Strike, Brave, the seven-damage win, end-phase cleanup,
+field limits, deck-out and a seeded random self-play game.
+
+### Card model
+
+`crystalvision/simulation/engine/cards.py` defines an immutable `Card`:
+
+- Core: `code`, `name`, `elements`, `cost`, `power`, `card_type`, `text`.
+- Anatomy (optional): `job`, `categories`, `rarity`, `set_name`, `ex_burst`,
+  `multicard`, `limit_break`.
+- Helpers: `element`, `is_multielement`, `has_keyword(...)`, and
+  `is_forward`/`is_backup`/`is_summon`.
+
+Cards load from `data/cards.json` when present, otherwise the committed
+`fftcg_data.csv`; `CardDatabase` resolves them by code.
 
 ### Coupling
 
+- **Card definitions live in Lua** (`simulation/cards/*.lua`) and
+  **card-independent effect primitives in the engine**; no card code is
+  hardcoded in `engine/`. Lua receives a read-only `ctx` (source, event,
+  controller, targets) and calls engine ops.
 - `rlcard` is imported by `envs/fftcg.py` and `game/utils.py`; the local action
   space is rlcard's UNO space.
-- `gymnasium` and `pettingzoo` are declared in the simulation dependency group
-  but are not used by any current code.
-- `pandas` is used as the card/zone store throughout the game classes.
+- `gymnasium` and `pettingzoo` are used by the two PettingZoo wrappers
+  (`simulation/env/` and `simulation/envs/pettingzoo.py`).
+- `pandas` is used as the card/zone store throughout the legacy game classes.
 - `termcolor` is only needed by the dead `UnoCard`.
-- `simulate.py` assumes a PettingZoo AEC environment (`fftcg_1v1.env`,
-  `agent_iter`, `last`), while `envs/fftcg.py` implements an rlcard `Env`.
-  These are two different APIs; neither is complete.
+- The engine stays independent of the legacy env: `simulation/engine/` does
+  not import `simulation/env/` or `simulation/game/`.
+
+## Which wrapper to use
+
+New consumers should use the engine-based PettingZoo AEC wrapper:
+
+```python
+from crystalvision.simulation.envs.pettingzoo import env
+```
+
+It wraps the rules engine in `simulation/engine/`, exposes a numeric
+observation summary with an action mask, and supports `human` and
+`rgb_array` rendering.
+
+The wrapper in `simulation/env/` (`fftcg_1v1.py`) is **legacy compatibility**
+code around the rlcard UNO-derived stub game. It is kept only for existing
+callers and offers no legal actions, so it cannot progress a game. Migration:
+switch callers to `simulation/envs/pettingzoo.py`; once nothing imports the
+legacy wrapper, it can be deprecated and removed along with the UNO leftovers
+in `simulation/game/`. `tests/test_simulation_parity.py` documents the current
+behavioural difference between the two.
 
 ## Proposed design
 
@@ -118,11 +196,15 @@ rules before implementation.
 
 ### Milestones
 
-1. Engine core + win condition + random-agent self-play (no card abilities).
-2. Keyword abilities and a stack.
-3. Card text/effect subset driven by the card database.
-4. PettingZoo/rlcard adapter and a baseline agent.
-5. Discord/UI integration (out of scope for the first pass).
+1. Engine core + win condition + random-agent self-play. Done.
+2. First ability slice + Lua card layer. Done.
+3. True priority/pass window, target-choice prompts, and a declarative effect
+   layer shared with the Lua scripts.
+4. More keyword cards (blocked triggers, static grants, activated Lua
+   abilities) driven by the card database.
+5. A baseline agent for the PettingZoo wrapper; add another framework adapter
+   only when a concrete consumer needs it.
+6. Discord/UI integration (out of scope for the first pass).
 
 ## Decisions needed from the owner
 
