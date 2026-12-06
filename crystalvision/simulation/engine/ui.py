@@ -395,9 +395,14 @@ class PygameUI:
                     }
                     for index, token in enumerate(tokens)
                 ]
+                required_elements = (
+                    f"; must include {', '.join(spec.required_elements)}"
+                    if spec.required_elements
+                    else ""
+                )
                 heading = (
-                    f"Select exactly {spec.required_total} CP to spend "
-                    f"({len(selected_tokens)} selected)"
+                    f"Spend exactly {spec.required_total} CP"
+                    f"{required_elements} ({len(selected_tokens)} selected)"
                 )
                 hint = "Up/Down select, Space toggle CP, Enter confirm, Backspace edit sources, Esc cancel"
             draw_picker(rows, heading, hint, error)
@@ -663,7 +668,8 @@ class PygameUI:
                 if not self.renderer.handle_events():
                     return None
 
-                if game.state.turn_player == self.human_player:
+                decision_player = game.decision_player
+                if decision_player == self.human_player:
                     choice = self._choose(actions)
                 else:
                     self._draw()
@@ -674,7 +680,7 @@ class PygameUI:
                 if choice is None:
                     return None
 
-                game.apply(choice)
+                game.apply(choice, player_index=decision_player)
                 steps += 1
 
             self._draw()

@@ -71,6 +71,50 @@ def test_discard_generates_two_cp_and_unspent_cp_expires():
     assert [forward.card.code for forward in player.forwards] == ["PLAY"]
 
 
+def test_four_cp_fire_play_from_fire_and_earth_discards_in_showdown():
+    from crystalvision.simulate import _deal_showdown_damage
+    from crystalvision.simulation.engine.cards import load_card_database
+
+    filler = make_card("FILLER")
+    game = Game(
+        [[filler] * 30, [filler] * 30],
+        seed=2,
+        rules=GameRules(starting_hand=0),
+        auto_start=False,
+    )
+    player = game.active_player()
+    playable = load_card_database().get("1-020R")  # Fang, 4 CP Fire Forward
+    player.hand = [
+        playable,
+        make_card("FIRE-DISCARD", element="Fire"),
+        make_card("EARTH-DISCARD", element="Earth"),
+    ]
+    _deal_showdown_damage(game)
+    game.start()
+    payment = Payment(
+        discards=(1, 2),
+        discard_elements=("Fire", "Earth"),
+        spent_cp=("Fire", "Fire", "Earth", "Earth"),
+    )
+
+    assert [state.damage for state in game.state.players] == [6, 6]
+    assert game.can_pay(playable, payment, hand_index=0)
+    assert game._cp_from_payment(player, payment) == [
+        "Fire",
+        "Fire",
+        "Earth",
+        "Earth",
+    ]
+    game.apply(PlayCard(0, payment))
+
+    assert "1-020R" in [forward.card.code for forward in player.forwards]
+    assert {card.code for card in player.break_zone} >= {
+        "FIRE-DISCARD",
+        "EARTH-DISCARD",
+    }
+    assert player.damage == 6
+
+
 def test_payment_requires_exact_spend_and_element_coverage():
     game = make_game()
     player = game.active_player()

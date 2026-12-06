@@ -136,7 +136,8 @@ class FFTCGAECEnv(AECEnv):
         self.infos = {agent: {} for agent in self.agents}
 
         self._agent_selector = AgentSelector(self.agents)
-        self.agent_selection = self._agent_selector.reset()
+        self._agent_selector.reset()
+        self.agent_selection = self.possible_agents[self.game.decision_player]
         self._actions = self._decision_actions()
 
     def _decision_actions(self):
@@ -172,7 +173,8 @@ class FFTCGAECEnv(AECEnv):
         if action >= len(self._actions):
             raise ValueError(f"Illegal action index: {action}")
 
-        self.game.apply(self._actions[action])
+        player_index = self.possible_agents.index(self.agent_selection)
+        self.game.apply(self._actions[action], player_index=player_index)
 
         if self.game.over:
             rewards = {agent: 0 for agent in self.agents}
@@ -183,7 +185,7 @@ class FFTCGAECEnv(AECEnv):
             self.rewards = rewards
             self.terminations = {agent: True for agent in self.agents}
         else:
-            self.agent_selection = self._agent_selector.next()
+            self.agent_selection = self.possible_agents[self.game.decision_player]
             self._actions = self._decision_actions()
 
         self._accumulate_rewards()

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import itertools
 import random
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, Iterable, Sequence
@@ -154,6 +155,78 @@ class Game:
 
     def opponent(self) -> PlayerState:
         return self.state.players[1 - self.state.turn_player]
+
+    @property
+    def decision_player(self) -> int:
+        """Seat that makes the current decision (defender during block step)."""
+        if self.state.step is Step.BLOCKER_DECLARATION:
+            return 1 - self.state.turn_player
+        return self.state.turn_player
+
+    @staticmethod
+    def _has_temporary_keyword(permanent: Permanent, keyword: str, turn: int) -> bool:
+        expiry = permanent.temporary_keywords.get(keyword, -1)
+        return expiry == NO_EXPIRY or expiry >= turn
+
+    @staticmethod
+    def _text_clauses(card: Card) -> list[str]:
+        text = re.sub(r"\[\[/?(?:br|i|ex|s)[^]]*\]\]", " ", card.text or "")
+        text = re.sub(r"<[^>]+>", " ", text)
+        return [
+            clause.strip().rstrip(".").lower()
+            for clause in re.split(r"[\n;.]", text)
+            if clause.strip()
+        ]
+
+    def _has_unconditional_block_text(self, permanent: Permanent, phrase: str) -> bool:
+        """Recognize direct printed cannot-block clauses, excluding qualifiers."""
+        names = {permanent.card.name.lower(), "this forward", "it"}
+        for clause in self._text_clauses(permanent.card):
+            for name in names:
+                prefix = f"{name} {phrase}"
+                if clause.startswith(prefix):
+                    qualifier = clause[len(prefix) :]
+                    if not qualifier.startswith(
+                        " by a forward"
+                    ) and not qualifier.startswith(" a forward"):
+                        return True
+        return False
+
+    def _is_block_legal(self, attacker: Permanent, blocker: Permanent) -> bool:
+        turn = self.state.turn
+        if not blocker.is_forward or blocker.dull:
+            return False
+        if self._has_temporary_keyword(blocker, "Cannot Block", turn):
+            return False
+        if self._has_unconditional_block_text(blocker, "cannot block"):
+            return False
+        if self._has_temporary_keyword(attacker, "Cannot Be Blocked", turn):
+            return False
+        if self._has_unconditional_block_text(attacker, "cannot be blocked"):
+            return False
+
+        # Common printed cost/power limitations from CR 10.1.3.1.2.
+        for clause in self._text_clauses(attacker.card):
+            if "cannot be blocked by a forward" not in clause:
+                continue
+            cost_limit = re.search(r"cost (\d+) or more", clause)
+            if cost_limit and blocker.card.cost >= int(cost_limit.group(1)):
+                return False
+            if "power greater than his" in clause and blocker.power > attacker.power:
+                return False
+            if "power greater than hers" in clause and blocker.power > attacker.power:
+                return False
+        for clause in self._text_clauses(blocker.card):
+            if "cannot block a forward" not in clause:
+                continue
+            cost_limit = re.search(r"cost (\d+) or more", clause)
+            if cost_limit and attacker.card.cost >= int(cost_limit.group(1)):
+                return False
+            if "power greater than his" in clause and attacker.power > blocker.power:
+                return False
+            if "power greater than hers" in clause and attacker.power > blocker.power:
+                return False
+        return True
 
     def _all_permanents(self, player: PlayerState) -> Iterable[Permanent]:
         yield from player.forwards
@@ -518,10 +591,13 @@ class Game:
             return [*self._attack_actions(), *activated_actions(self), Pass()]
 
         if state.step is Step.BLOCKER_DECLARATION:
+            attacker = state.attacker
+            if attacker is None:
+                return [Pass()]
             actions = [
                 Block(index)
                 for index, forward in enumerate(self.opponent().forwards)
-                if not forward.dull
+                if self._is_block_legal(attacker, forward)
             ]
             actions.append(Pass())
             return actions
@@ -538,9 +614,11 @@ class Game:
     # ------------------------------------------------------------------
     # Applying actions
     # ------------------------------------------------------------------
-    def apply(self, action: GameAction) -> None:
+    def apply(self, action: GameAction, player_index: int | None = None) -> None:
         if self.over:
             raise IllegalAction("The game is over")
+        if player_index is not None and player_index != self.decision_player:
+            raise IllegalAction("Action submitted by the wrong player")
 
         legal_actions = self.legal_actions()
         if isinstance(action, PlayCard):
@@ -661,10 +739,13 @@ class Game:
         self.ability_resolver.resolve_all(self)
 
     def _declare_block(self, action: Block) -> None:
+        attacker = self.state.attacker
+        if attacker is None:
+            raise IllegalAction("There is no attacking Forward to block")
         defender = self.opponent()
         blocker = defender.forwards[action.forward_index]
-        if blocker.dull:
-            raise IllegalAction("Blocker is dull")
+        if not self._is_block_legal(attacker, blocker):
+            raise IllegalAction("Forward is not a legal blocker")
 
         self.state.blocker = blocker
         self._resolve_combat()

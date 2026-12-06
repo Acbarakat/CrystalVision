@@ -14,7 +14,7 @@ from crystalvision.simulation.engine.actions import (
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.cards import Card, deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules, IllegalAction
-from crystalvision.simulation.engine.state import Permanent, Phase
+from crystalvision.simulation.engine.state import Permanent, Phase, Step
 
 
 def make_card(
@@ -236,6 +236,75 @@ def test_weaker_blocker_breaks():
     assert opponent.forwards == []
     assert [card.code for card in opponent.break_zone] == ["BLK"]
     assert player.forwards == [attacker]
+
+
+def test_block_decision_belongs_to_defender_and_obeys_block_limits():
+    game = make_game()
+    attacker = Permanent(
+        make_card(
+            "LIMITED-ATTACKER",
+            power=5000,
+            text="This Forward cannot be blocked by a Forward of cost 4 or more.",
+        ),
+        entered_turn=0,
+    )
+    expensive = Permanent(
+        make_card("EXPENSIVE-BLOCKER", cost=4, power=6000), entered_turn=0
+    )
+    eligible = Permanent(
+        make_card("ELIGIBLE-BLOCKER", cost=3, power=4000), entered_turn=0
+    )
+    game.active_player().forwards = [attacker]
+    game.opponent().forwards = [expensive, eligible]
+    game.state.attacker = attacker
+    game.state.phase = Phase.ATTACK
+    game.state.step = Step.BLOCKER_DECLARATION
+
+    assert game.decision_player == 1
+    assert game.legal_actions() == [Block(1), Pass()]
+    with pytest.raises(IllegalAction, match="wrong player"):
+        game.apply(Block(1), player_index=0)
+    assert game.state.attacker is attacker
+    assert game.state.blocker is None
+
+    game.apply(Block(1), player_index=1)
+    assert game.state.attacker is None
+    assert game.state.blocker is None
+
+
+def test_invalid_block_declaration_leaves_combat_state_unchanged():
+    game = make_game()
+    attacker = Permanent(make_card("ATTACKER", power=5000), entered_turn=0)
+    blocker = Permanent(make_card("BLOCKER", power=5000), dull=True, entered_turn=0)
+    game.active_player().forwards = [attacker]
+    game.opponent().forwards = [blocker]
+    game.state.attacker = attacker
+    game.state.phase = Phase.ATTACK
+    game.state.step = Step.BLOCKER_DECLARATION
+
+    with pytest.raises(IllegalAction):
+        game.apply(Block(0), player_index=1)
+
+    assert game.state.attacker is attacker
+    assert game.state.blocker is None
+    assert blocker.dull
+
+
+@pytest.mark.parametrize("restriction", ["Cannot Block", "Cannot Be Blocked"])
+def test_temporary_block_restrictions_are_enforced(restriction):
+    game = make_game()
+    attacker = Permanent(make_card("ATTACKER", power=5000), entered_turn=0)
+    blocker = Permanent(make_card("BLOCKER", power=5000), entered_turn=0)
+    game.active_player().forwards = [attacker]
+    game.opponent().forwards = [blocker]
+    game.state.attacker = attacker
+    game.state.phase = Phase.ATTACK
+    game.state.step = Step.BLOCKER_DECLARATION
+    (blocker if restriction == "Cannot Block" else attacker).temporary_keywords[
+        restriction
+    ] = game.state.turn
+
+    assert game.legal_actions() == [Pass()]
 
 
 def test_first_strike_survives_equal_power_block():

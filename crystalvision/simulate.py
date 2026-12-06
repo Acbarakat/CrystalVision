@@ -126,8 +126,9 @@ def main(argv: list[str] | None = None) -> int:
             actions = game.legal_actions()
             if not actions:
                 break
-            action = agents[game.state.turn_player].choose(game, actions)
-            game.apply(action)
+            decision_player = game.decision_player
+            action = agents[decision_player].choose(game, actions)
+            game.apply(action, player_index=decision_player)
             steps += 1
             if args.verbose:
                 print(game.render())
