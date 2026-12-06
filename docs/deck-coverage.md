@@ -184,3 +184,62 @@ Tifa, 1-190S Bahamut Fury, 1-197S Brother, 1-198S Valefor, 1-199S Paine,
   first.
 - "Party" is the only big combat feature in a starter deck (1-165C Knight);
   everything else is standard.
+
+## Full Opus I starter inventory
+
+**Exactly THREE official Opus I starter decks** (all 2016 with Opus I,
+50 cards each, no other titles; verified against official Opus I page +
+two independent community sources + `fftcg_data.csv`; no official
+machine-readable decklist PDF exists; no banned cards; all respect
+3-copy; prebuilt limited).
+
+### FFVII Starter Set — "Fire and Earth"
+
+Current `crystalvision/simulation/decks/2016_FFVII.csv`, verified exact
+match (50 total, 20 unique). **Engine-wise it already loads and plays**;
+card effects are a separate axis (see (a)/(b)/(c) above). 4 of 20 cards
+are Lua-scripted today (`1-014C`, `1-024C`, `1-202S`, `1-206S`); the
+rest are vanilla/keyword or awaiting scripts. Already covered by the
+engine itself regardless of scripts. **Limited-format note:** a
+constructed-legality check would need no changes here.
+
+### FFX Starter Set — "Wind and Water"
+
+Current `2016_FFX.csv`, corrected (2x `1-077C` + 2x `1-078C`). **Loads
+and plays; 50 total, 20 unique.** Engine-wise it plays as basic cards.
+Fewer Lua scripts; effects pending.
+
+### FFXIII Starter Set — "Ice and Lightning" (`2016_FFXIII.csv`, NOW IN REPO AND WORKING)
+
+Per Game Research + two independent sources, exact 50-card list:
+
+```
+2x 1-036C Bard · 2x 1-038R Shiva · 2x 1-040C Summoner · 2x 1-054C Dark Knight · 2x 1-055C Dark Knight
+2x 1-123R Odin · 2x 1-133C Sage · 2x 1-138C Summoner · 2x 1-140C Magus · 2x 1-147C Dragoon
+3x 1-192S Cid Raines · 3x 1-193S Jihl Nabaat · 3x 1-194S Snow · 3x 1-195S Serah · 3x 1-196S Mog (XIII-2)
+3x 1-207S Gilgamesh · 3x 1-208S Noel · 3x 1-209S Maqui · 3x 1-210S Lightning · 3x 1-211S Rygdea
+```
+
+**All 20 codes verified present** in `fftcg_data.csv` (elements Ice/
+Lightning; 1-038R Shiva + 1-123R Odin are Summons; rest split Forward/
+Backup). **Added `crystalvision/simulation/decks/2016_FFXIII.csv`.**
+`load_deck('2016_FFXIII')` returns **50 cards; deck_cards resolves all
+50**; a seeded random-agent game against itself terminates. Verified:
+27 Forwards / 19 Backups / 4 Summons; 25 Ice / 25 Lightning.
+**Engine-wise it now loads and plays**; card effects are a separate
+axis (`1-208S.lua` Haste applies; other FFXIII cards are vanilla or
+awaiting scripts). **Correction (verified in `fftcg_data.csv`):** `1-208S` IS **Noel**,
+**Lightning Forward, starter-exclusive**, in this FFXIII deck: "Haste;
+if you control [Card Name (Serah)], Noel gains +2000 power." And my
+existing **`1-208S.lua` already scripts exactly that** (`keywords=Haste`;
+conditional power noted as pending static effects). My earlier note that
+`1-208S` wasn't in this deck was wrong; my `1-208S.lua` applies here.
+(Serah `1-195S` is the partner condition.)
+
+### Non-Opus-I starters (NOT Opus I, UNVERIFIED here)
+
+FFIX, Type-0, FFXII, FFXIV, FFVI, FFXV starters are separate later
+products (e.g. Opus III/V); not in scope for Opus I and not verified in
+this pass. Community typos seen: `1-2126 Wakka` → `1-216S`;
+`1-077C Ninja` → `1-078C`.
+
