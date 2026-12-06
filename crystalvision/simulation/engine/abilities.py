@@ -67,7 +67,7 @@ class ActivateAbility:
     ability_id: str
     source: PermanentRef
     target: PermanentRef | None
-    payment: Payment = Payment()
+    payment: Payment | None = None
 
 
 TargetSelector: TypeAlias = Callable[
@@ -806,26 +806,33 @@ def activated_actions(game: Game) -> list[ActivateAbility]:
             ability_targets = targets if definition.target_forwards else (None,)
             if definition.target_forwards and not targets:
                 continue
-            for payment in game.ability_payments(
+            payments = game.ability_payments(
                 definition.cp_cost, excluded_backup=excluded
-            ):
+            )
+            if payments:
                 for target in ability_targets:
-                    add_activation(definition.id, payment, target)
+                    add_activation(definition.id, None, target)
 
         lua_ability = registry.activated(source.card.code) if registry else None
         if lua_ability is not None and lua_ability.handler is not None:
+            if (
+                lua_ability.once_per_turn
+                and source.abilities_used_turn == game.state.turn
+            ):
+                continue
             if lua_ability.dull_source and not _may_use_dull_ability(
                 game, source, zone
             ):
                 continue
-            for payment in game.ability_payments(
+            payments = game.ability_payments(
                 lua_ability.cp_cost,
                 excluded_backup=excluded,
                 special_discard_code=(
                     source.card.code if lua_ability.special_discard else None
                 ),
-            ):
-                add_activation(lua_ability.id, payment, None)
+            )
+            if payments:
+                add_activation(lua_ability.id, None, None)
     return actions
 
 
@@ -851,6 +858,12 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
     source = game.resolve_permanent(action.source)
     cp_cost = definition.cp_cost if definition is not None else lua_ability.cp_cost
     special_discard = bool(lua_ability and lua_ability.special_discard)
+    if (
+        lua_ability is not None
+        and lua_ability.once_per_turn
+        and source.abilities_used_turn == game.state.turn
+    ):
+        raise ValueError("This ability has already been used this turn")
     dull_source = (
         definition.dull_source if definition is not None else lua_ability.dull_source
     )
@@ -868,15 +881,16 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
         ):
             raise ValueError("The ability target is no longer legal")
     excluded = action.source.index if action.source.zone == "backups" else None
+    payment = action.payment or Payment()
     if not game.can_pay_ability(
         cp_cost,
-        action.payment,
+        payment,
         excluded_backup=excluded,
         special_discard_code=source.card.code if special_discard else None,
     ):
         raise ValueError("The ability cost cannot be paid")
 
-    game.pay_ability(action.payment)
+    game.pay_ability(payment)
     if dull_source:
         source.dull = True
 

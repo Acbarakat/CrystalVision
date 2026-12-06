@@ -6,7 +6,7 @@ from crystalvision.simulation.engine.abilities import (
     CardAttacked,
     TRIGGERED_ABILITIES,
 )
-from crystalvision.simulation.engine.actions import Attack, Payment, PlayCard
+from crystalvision.simulation.engine.actions import Attack, PlayCard
 from crystalvision.simulation.engine.cards import Card, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules
 from crystalvision.simulation.engine.state import Permanent
@@ -36,7 +36,10 @@ def test_geomancer_enters_and_grants_brave_to_selected_forward():
     opponent.forwards = [Permanent(cards.get("1-029C"), entered_turn=0)]
     game.ability_resolver.target_selector = lambda _g, _p, _s, targets: targets[-1]
 
-    game.apply(PlayCard(0, Payment(backups=(0, 1))))
+    payment = next(
+        payment for payment in game.payment_options(0) if len(payment.backups) == 2
+    )
+    game.apply(PlayCard(0, payment))
 
     target = opponent.forwards[0]
     assert target.temporary_keywords["Brave"] == game.state.turn
@@ -56,8 +59,15 @@ def test_red_mage_activated_ability_pays_cp_and_dulls_source():
     action = next(
         action for action in game.legal_actions() if isinstance(action, ActivateAbility)
     )
-    assert action.payment == Payment(backups=(1,))
-    game.apply(action)
+    assert action.payment is None
+    payment = next(
+        payment
+        for payment in game.payment_options_for_action(action)
+        if payment.backups == (1,)
+    )
+    from dataclasses import replace
+
+    game.apply(replace(action, payment=payment))
 
     assert active.backups[0].dull
     assert active.backups[1].dull

@@ -268,7 +268,10 @@ def test_zangan_and_jihl_ex_effects_and_jihl_special_ability():
         for action in activated_actions(game)
         if action.ability_id == "1-193S:lua-activated"
     )
-    resolve_activation(game, action)
+    from dataclasses import replace
+
+    payment = game.payment_options_for_action(action)[0]
+    resolve_activation(game, replace(action, payment=payment))
     assert jihl.dull
     assert ice_backup.dull
     assert CARDS.get("1-193S") in game.state.players[0].break_zone

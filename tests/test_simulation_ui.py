@@ -129,6 +129,60 @@ def test_event_navigation_and_choice(ui):
     assert (quit_game, choice) == (True, None)
 
 
+def test_payment_picker_collects_sources_then_spent_cp(ui):
+    pygame = ui.renderer.pygame
+    player = ui.game.active_player()
+    player.hand = [make_card("PAY", cost=1, element="Fire")]
+    player.backups = [
+        Permanent(make_card("FIRE-BK", card_type="Backup", element="Fire"))
+    ]
+
+    pygame.event.clear()
+    for key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_RETURN):
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+
+    payment = ui._payment_picker(PlayCard(0))
+
+    assert payment is not None
+    assert payment.backups == (0,)
+    assert payment.backup_elements == ("Fire",)
+    assert payment.spent_cp == ("Fire",)
+    assert ui.game.can_pay_action(PlayCard(0), payment)
+
+
+def test_payment_picker_can_generate_extra_then_spend_exact_cost(ui):
+    pygame = ui.renderer.pygame
+    player = ui.game.active_player()
+    player.hand = [
+        make_card("PAY", cost=1, element="Fire"),
+        make_card("EXTRA", element="Ice"),
+    ]
+    player.backups = [
+        Permanent(make_card("FIRE-BK", card_type="Backup", element="Fire"))
+    ]
+
+    pygame.event.clear()
+    keys = (
+        pygame.K_SPACE,  # select the Backup
+        pygame.K_DOWN,
+        pygame.K_SPACE,  # discard the Ice card too
+        pygame.K_RETURN,
+        pygame.K_SPACE,  # spend only the Fire CP
+        pygame.K_RETURN,
+    )
+    for key in keys:
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+
+    payment = ui._payment_picker(PlayCard(0))
+
+    assert payment is not None
+    assert payment.backups == (0,)
+    assert payment.discards == (1,)
+    assert payment.spent_cp == ("Fire",)
+    assert len(ui.game._cp_from_payment(player, payment)) == 3
+    assert ui.game.can_pay_action(PlayCard(0), payment)
+
+
 def test_mouse_click_selects_row(ui):
     pygame = ui.renderer.pygame
     actions = [Pass(), EndTurn()]

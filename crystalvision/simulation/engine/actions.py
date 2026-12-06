@@ -2,30 +2,50 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
 class Payment:
     """How a cost is paid.
 
-    ``backups`` are indices into the player's backup row (each produces one CP
-    of that Backup's element). ``discards`` are indices into the player's hand
-    (each produces one CP of any element).
+    ``backups`` and ``discards`` declare the sources that produce CP.
+    ``backup_elements`` / ``discard_elements`` declare the element produced by
+    each source. Discards produce two CP each. ``spent_cp`` selects exactly
+    which generated CP pays the cost; any unselected CP expires.
     """
 
     backups: tuple[int, ...] = ()
     discards: tuple[int, ...] = ()
+    backup_elements: tuple[str, ...] = ()
+    discard_elements: tuple[str, ...] = ()
+    spent_cp: tuple[str, ...] = ()
     special_discard: int | None = None
 
     def __bool__(self) -> bool:
-        return bool(self.backups or self.discards or self.special_discard is not None)
+        return bool(
+            self.backups
+            or self.discards
+            or self.spent_cp
+            or self.special_discard is not None
+        )
+
+
+@dataclass(frozen=True)
+class PaymentSpec:
+    """CP and non-CP payment requirements for one declared action."""
+
+    required_total: int
+    required_elements: tuple[str, ...] = ()
+    excluded_hand: int | None = None
+    excluded_backup: int | None = None
+    special_discard_code: str | None = None
 
 
 @dataclass(frozen=True)
 class PlayCard:
     hand_index: int
-    payment: Payment = field(default_factory=Payment)
+    payment: Payment | None = None
 
 
 @dataclass(frozen=True)

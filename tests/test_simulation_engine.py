@@ -144,8 +144,10 @@ def test_play_forward_dulls_matching_backup():
         Permanent(make_card("BK-ICE", card_type="Backup", element="Ice")),
     ]
 
-    payment = game.canonical_payment(0)
-    assert payment == Payment((0,), ())
+    payment = game.payment_options(0)[0]
+    assert payment.backups == (0,)
+    assert payment.backup_elements == ("Fire",)
+    assert payment.spent_cp == ("Fire",)
 
     game.apply(PlayCard(0, payment))
 
@@ -175,8 +177,10 @@ def test_discard_gives_two_cp():
     player.hand = [card, spare]
     player.backups = []
 
-    payment = game.canonical_payment(0)
-    assert payment == Payment((), (1,))
+    payment = game.payment_options(0)[0]
+    assert payment.discards == (1,)
+    assert payment.discard_elements == ("Fire",)
+    assert payment.spent_cp == ("Fire", "Fire")
 
     game.apply(PlayCard(0, payment))
 
@@ -191,8 +195,16 @@ def test_element_requirement_rejects_wrong_backup():
     player.hand = [fire_card, make_card("SPARE", element="Fire")]
     player.backups = [Permanent(make_card("BK-ICE", card_type="Backup", element="Ice"))]
 
-    assert game.can_pay(fire_card, Payment((0,))) is False
-    assert game.can_pay(fire_card, Payment((0,), (1,))) is True
+    wrong = Payment(backups=(0,), backup_elements=("Ice",), spent_cp=("Ice",))
+    valid = Payment(
+        backups=(0,),
+        discards=(1,),
+        backup_elements=("Ice",),
+        discard_elements=("Fire",),
+        spent_cp=("Fire", "Fire", "Ice"),
+    )
+    assert game.can_pay(fire_card, wrong) is False
+    assert game.can_pay(fire_card, valid) is True
 
 
 def test_unblocked_attack_deals_damage():
@@ -501,9 +513,7 @@ def test_cli_showdown_starts_one_damage_from_defeat():
     args = build_parser().parse_args(["2016_FFVII", "2016_FFX", "--showdown"])
     assert args.showdown is True
 
-    game = Game(
-        [make_deck("A"), make_deck("B")], seed=3, auto_start=False
-    )
+    game = Game([make_deck("A"), make_deck("B")], seed=3, auto_start=False)
     _start_showdown(game)
 
     assert [player.damage for player in game.state.players] == [6, 6]
