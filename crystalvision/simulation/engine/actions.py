@@ -22,6 +22,9 @@ class Payment:
     spent_cp: tuple[str, ...] = ()
     special_discard: int | None = None
     sacrifice_backup: int | None = None
+    # Hand card discarded to pay a generic "discard 1 card from your hand"
+    # ability cost (any card; it produces no CP).
+    cost_discard: int | None = None
 
     def __bool__(self) -> bool:
         return bool(
@@ -30,6 +33,7 @@ class Payment:
             or self.spent_cp
             or self.special_discard is not None
             or self.sacrifice_backup is not None
+            or self.cost_discard is not None
         )
 
 
@@ -44,6 +48,13 @@ class PaymentSpec:
     special_discard_code: str | None = None
     special_discard_name: str | None = None
     sacrifice_backup: bool = False
+    # Generic "discard 1 card from your hand" cost.
+    discard_cost: bool = False
+    # 《X》 cost: ``required_total`` is the fixed CP part; the payment may spend
+    # any number of additional CP (X). ``x_max`` only bounds headless
+    # enumeration; explicit payments may declare any X.
+    x_cost: bool = False
+    x_max: int | None = None
 
 
 @dataclass(frozen=True)

@@ -245,3 +245,11 @@ products (e.g. Opus III/V); not in scope for Opus I and not verified in
 this pass. Community typos seen: `1-2126 Wakka` → `1-216S`;
 `1-077C Ninja` → `1-078C`.
 
+
+## Opus I cast-history / cost slice (issue #34)
+
+Implemented in Lua with shared primitives (per-turn cast history, Card Name
+Summon cost reduction, generic discard-1 cost, 《X》 cost, fourth activated
+ability, printed-keyword detection fix): `1-013H` Sazh, `1-043H` Snow,
+`1-082R` Hope, `1-020R` Fang, `1-022R` Firion, `1-078C` Ninja (also in the FFX
+starter), `1-111C` Tama. Tests: `tests/test_simulation_opus1_cast_cost.py`.

@@ -59,6 +59,7 @@ from .abilities import (
     has_keyword,
     static_keyword_grants,
     temporary_keyword_active,
+    _card_name_matches,
     _lua_registry,
     resolve_activation,
     run_lua_effect,
@@ -249,6 +250,9 @@ class Game:
         self.delayed_break_watches: list[
             tuple[int, Permanent, int, Permanent, str]
         ] = []
+        # Summons cast so far as (turn, controller, card); pruned at the
+        # end of each turn. Query with ``cast_this_turn``.
+        self.cast_history: list[tuple[int, int, Card]] = []
         if auto_start:
             self.start()
 
@@ -924,6 +928,16 @@ class Game:
             if payment.sacrifice_backup in payment.backups:
                 raise IllegalAction("A Backup cannot produce CP and be sacrificed")
 
+        if payment.cost_discard is not None:
+            if not 0 <= payment.cost_discard < len(player.hand):
+                raise IllegalAction("Ability discard cost is not in hand")
+            if payment.cost_discard == hand_index:
+                raise IllegalAction("Cannot discard the card being played")
+            if payment.cost_discard in payment.discards:
+                raise IllegalAction("One card cannot pay both discard costs")
+            if payment.cost_discard == payment.special_discard:
+                raise IllegalAction("One card cannot pay both discard costs")
+
         for index in payment.backups:
             if not 0 <= index < len(player.backups):
                 raise IllegalAction(f"No backup at index {index}")
@@ -989,10 +1003,15 @@ class Game:
             return False
         if spec.sacrifice_backup != (payment.sacrifice_backup is not None):
             return False
-        if len(payment.spent_cp) != spec.required_total:
+        if spec.discard_cost != (payment.cost_discard is not None):
             return False
-        if spec.required_total == 0:
-            return not payment.backups and not payment.discards and not payment.spent_cp
+        if spec.x_cost:
+            if len(payment.spent_cp) < spec.required_total:
+                return False
+        elif len(payment.spent_cp) != spec.required_total:
+            return False
+        if len(payment.spent_cp) == 0:
+            return not payment.backups and not payment.discards
         try:
             generated = self._cp_from_payment(player, payment)
         except IllegalAction:
@@ -1079,9 +1098,13 @@ class Game:
             element = reduction["element"]
             if element and str(element) not in card.elements:
                 continue
+            card_name = reduction["card_name"]
+            if card_name and not _card_name_matches(card, str(card_name)):
+                continue
             amount = int(reduction["amount"] or 0)
             floor = int(reduction["floor"] or 0)
-            required_total = max(floor, required_total - amount)
+            # A floor never raises a cost that is already below it.
+            required_total = max(min(floor, required_total), required_total - amount)
         return required_total
 
     @staticmethod
@@ -1143,6 +1166,11 @@ class Game:
         sacrifice_indices = (
             list(range(len(player.backups))) if spec.sacrifice_backup else [None]
         )
+        cost_discard_indices: list[int | None] = (
+            list(range(len(player.hand)))
+            if spec.discard_cost
+            else [None]  # type: ignore[list-item]
+        )
         options: list[Payment] = []
         for backup_count in range(len(backups) + 1):
             for backup_indices in itertools.combinations(backups, backup_count):
@@ -1176,15 +1204,33 @@ class Game:
                                     continue
                                 if (
                                     not include_extra_sources
+                                    and not spec.x_cost
                                     and len(generated) > spec.required_total + 1
                                 ):
                                     continue
+                                if spec.x_cost:
+                                    spend_sizes = range(
+                                        spec.required_total,
+                                        min(
+                                            len(generated),
+                                            spec.required_total
+                                            + (
+                                                spec.x_max
+                                                if spec.x_max is not None
+                                                else len(generated)
+                                            ),
+                                        )
+                                        + 1,
+                                    )
+                                else:
+                                    spend_sizes = (spec.required_total,)
                                 spent_options = {
                                     tuple(
                                         sorted(generated[token] for token in token_ids)
                                     )
+                                    for size in spend_sizes
                                     for token_ids in itertools.combinations(
-                                        range(len(generated)), spec.required_total
+                                        range(len(generated)), size
                                     )
                                 }
                                 for spent_cp in spent_options:
@@ -1201,27 +1247,38 @@ class Game:
                                         for sacrifice_backup in sacrifice_indices:
                                             if sacrifice_backup in backup_indices:
                                                 continue
-                                            payment = Payment(
-                                                backups=backup_indices,
-                                                discards=discard_indices,
-                                                backup_elements=tuple(backup_elements),
-                                                discard_elements=tuple(
-                                                    discard_elements
-                                                ),
-                                                spent_cp=spent_cp,
-                                                special_discard=special_discard,
-                                                sacrifice_backup=sacrifice_backup,
-                                            )
-                                            if self._can_pay_spec(
-                                                spec, payment, player_index
-                                            ):
-                                                if payment not in options:
-                                                    options.append(payment)
-                                                    if (
-                                                        limit is not None
-                                                        and len(options) >= limit
-                                                    ):
-                                                        return options
+                                            for cost_discard in cost_discard_indices:
+                                                if cost_discard is not None and (
+                                                    cost_discard in discard_indices
+                                                    or cost_discard == special_discard
+                                                    or cost_discard
+                                                    == spec.excluded_hand
+                                                ):
+                                                    continue
+                                                payment = Payment(
+                                                    backups=backup_indices,
+                                                    discards=discard_indices,
+                                                    backup_elements=tuple(
+                                                        backup_elements
+                                                    ),
+                                                    discard_elements=tuple(
+                                                        discard_elements
+                                                    ),
+                                                    spent_cp=spent_cp,
+                                                    special_discard=special_discard,
+                                                    sacrifice_backup=sacrifice_backup,
+                                                    cost_discard=cost_discard,
+                                                )
+                                                if self._can_pay_spec(
+                                                    spec, payment, player_index
+                                                ):
+                                                    if payment not in options:
+                                                        options.append(payment)
+                                                        if (
+                                                            limit is not None
+                                                            and len(options) >= limit
+                                                        ):
+                                                            return options
         return options
 
     def payment_options(self, hand_index: int) -> list[Payment]:
@@ -1263,12 +1320,21 @@ class Game:
             excluded_backup = (
                 action.source.index if action.source.zone == "backups" else None
             )
+            x_cost = bool(lua_ability and lua_ability.x_cost)
+            payer_hand = self.state.players[action.source.player].hand
             return PaymentSpec(
                 len(cp_cost),
                 tuple(cp_cost),
                 excluded_backup=excluded_backup,
                 special_discard_name=source.card.name if special else None,
                 sacrifice_backup=bool(lua_ability and lua_ability.sacrifice_backup),
+                discard_cost=bool(lua_ability and lua_ability.discard_cost),
+                x_cost=x_cost,
+                x_max=(
+                    max((card.cost for card in payer_hand), default=0)
+                    if x_cost
+                    else None
+                ),
             )
         return PaymentSpec(0)
 
@@ -1291,8 +1357,11 @@ class Game:
         special_discard_name: str | None = None,
         sacrifice_backup: bool = False,
         player_index: int | None = None,
+        discard_cost: bool = False,
+        x_cost: bool = False,
     ) -> list[Payment]:
         """Enumerate valid payments for a CP or same-name discard ability cost."""
+        payer = self.state.turn_player if player_index is None else player_index
         spec = PaymentSpec(
             len(cp_cost),
             tuple(cp_cost),
@@ -1300,6 +1369,13 @@ class Game:
             special_discard_code=special_discard_code,
             special_discard_name=special_discard_name,
             sacrifice_backup=sacrifice_backup,
+            discard_cost=discard_cost,
+            x_cost=x_cost,
+            x_max=(
+                max((c.cost for c in self.state.players[payer].hand), default=0)
+                if x_cost
+                else None
+            ),
         )
         return self.payment_options_for_spec(spec, limit=256, player_index=player_index)
 
@@ -1312,6 +1388,8 @@ class Game:
         special_discard_name: str | None = None,
         sacrifice_backup: bool = False,
         player_index: int | None = None,
+        discard_cost: bool = False,
+        x_cost: bool = False,
     ) -> bool:
         return self._can_pay_spec(
             PaymentSpec(
@@ -1321,6 +1399,8 @@ class Game:
                 special_discard_code=special_discard_code,
                 special_discard_name=special_discard_name,
                 sacrifice_backup=sacrifice_backup,
+                discard_cost=discard_cost,
+                x_cost=x_cost,
             ),
             payment,
             player_index,
@@ -1338,6 +1418,8 @@ class Game:
         indices = set(payment.discards)
         if payment.special_discard is not None:
             indices.add(payment.special_discard)
+        if payment.cost_discard is not None:
+            indices.add(payment.cost_discard)
         for index in sorted(indices, reverse=True):
             card = player.hand.pop(index)
             player.break_zone.append(card)
@@ -1950,11 +2032,22 @@ class Game:
             self.ability_resolver.resolve_all(self)
         return permanent
 
+    def cast_this_turn(self, controller: int, name: str | None = None) -> bool:
+        """True if ``controller`` cast a Summon (named ``name``) this turn."""
+        turn = self.state.turn
+        return any(
+            when == turn
+            and who == controller
+            and (name is None or _card_name_matches(cast, name))
+            for when, who, cast in self.cast_history
+        )
+
     def cast_summon(self, player: PlayerState, card: Card, controller: int) -> None:
         """Move a paid Summon to the stack (11.3.2, 11.3.11).
 
         Cast triggers (11.3.8) are placed above it at the next priority.
         """
+        self.cast_history.append((self.state.turn, controller, card))
         self.ability_resolver.collect(self, SummonCast(controller, card))
         self.ability_resolver.resolve_all(self)
         self.push_stack(
@@ -2154,6 +2247,9 @@ class Game:
                 self._prune_effect_records(permanent)
         self.delayed_break_watches = [
             watch for watch in self.delayed_break_watches if watch[0] > state.turn
+        ]
+        self.cast_history = [
+            entry for entry in self.cast_history if entry[0] > state.turn
         ]
 
         state.phase = Phase.END

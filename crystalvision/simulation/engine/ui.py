@@ -1145,6 +1145,8 @@ class PygameUI:
             and spec.special_discard_name is None
             and spec.special_discard_code is None
             and not spec.sacrifice_backup
+            and not spec.discard_cost
+            and not spec.x_cost
         ):
             return Payment()
 
@@ -1219,6 +1221,18 @@ class PygameUI:
                     }
                 )
 
+        if spec.discard_cost:
+            for index, card in enumerate(player.hand):
+                if index != spec.excluded_hand:
+                    source_rows.append(
+                        {
+                            "kind": "cost_discard",
+                            "index": index,
+                            "elements": (),
+                            "label": f"Cost: discard {card.code} {card.name}",
+                        }
+                    )
+
         selected_sources: set[tuple[str, int]] = set()
         declarations = {
             (row["kind"], row["index"]): (row["elements"] or ("Colorless",))[0]
@@ -1227,6 +1241,7 @@ class PygameUI:
         }
         special_discard = None
         sacrifice_backup = None
+        cost_discard = None
         selected_tokens: set[int] = set()
         stage = "sources"
         selected = 0
@@ -1242,7 +1257,7 @@ class PygameUI:
         def make_tokens():
             tokens = []
             for kind, index in sorted(selected_sources):
-                if kind == "special":
+                if kind in {"special", "cost_discard"}:
                     continue
                 element = declarations[(kind, index)]
                 amount = 1 if kind == "backup" else game.rules.cp_per_discard
@@ -1319,6 +1334,9 @@ class PygameUI:
                     elif row["kind"] == "sacrifice":
                         checked = sacrifice_backup == row["index"]
                         label = f"[{'x' if checked else ' '}] {row['label']}"
+                    elif row["kind"] == "cost_discard":
+                        checked = cost_discard == row["index"]
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
                     else:
                         checked = key in selected_sources
                         label = f"[{'x' if checked else ' '}] {row['label']}"
@@ -1332,7 +1350,7 @@ class PygameUI:
                         else:
                             label += " (Left/Right declares element)"
                     rows.append({**row, "label": label})
-                heading = f"Payment sources - need {spec.required_total} CP"
+                heading = f"Payment sources - need {spec.required_total}{'+X' if spec.x_cost else ''} CP"
                 hint = "Up/Down select, Space toggle, Left/Right declare, Enter choose CP, Esc cancel"
             else:
                 tokens = make_tokens()
@@ -1351,7 +1369,8 @@ class PygameUI:
                     else ""
                 )
                 heading = (
-                    f"Spend exactly {spec.required_total} CP"
+                    f"Spend {'at least' if spec.x_cost else 'exactly'} "
+                    f"{spec.required_total} CP"
                     f"{required_elements} ({len(selected_tokens)} selected)"
                 )
                 hint = "Up/Down select, Space toggle CP, Enter confirm, Backspace edit sources, Esc cancel"
@@ -1384,7 +1403,10 @@ class PygameUI:
             elif stage == "sources" and event.key in (pygame.K_LEFT, pygame.K_RIGHT):
                 if rows_count:
                     row = source_rows[selected]
-                    if row["kind"] != "special" and row["elements"]:
+                    if (
+                        row["kind"] not in {"special", "cost_discard"}
+                        and row["elements"]
+                    ):
                         key = (row["kind"], row["index"])
                         elements = row["elements"]
                         offset = elements.index(declarations[key])
@@ -1400,6 +1422,12 @@ class PygameUI:
                         )
                         if special_discard is not None:
                             selected_sources.discard(("discard", special_discard))
+                    elif row["kind"] == "cost_discard":
+                        cost_discard = (
+                            None if cost_discard == row["index"] else row["index"]
+                        )
+                        if cost_discard is not None:
+                            selected_sources.discard(("discard", cost_discard))
                     elif row["kind"] == "sacrifice":
                         sacrifice_backup = (
                             None if sacrifice_backup == row["index"] else row["index"]
@@ -1411,6 +1439,8 @@ class PygameUI:
                     else:
                         if row["kind"] == "discard" and special_discard == row["index"]:
                             special_discard = None
+                        if row["kind"] == "discard" and cost_discard == row["index"]:
+                            cost_discard = None
                         selected_sources.add(key)
                 else:
                     if selected in selected_tokens:
@@ -1462,6 +1492,7 @@ class PygameUI:
                     ),
                     special_discard=special_discard,
                     sacrifice_backup=sacrifice_backup,
+                    cost_discard=cost_discard,
                 )
                 if game.can_pay_action(action, payment, player_index=player_index):
                     return payment
