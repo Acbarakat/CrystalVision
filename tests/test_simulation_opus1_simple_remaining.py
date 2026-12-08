@@ -280,6 +280,57 @@ def test_paine_up_to_allows_choosing_fewer_and_ignores_opponent_backups():
     assert foe.dull
 
 
+def _recording_selector(game, picks):
+    """Target selector that records every Backup choice offered and answers
+    from ``picks`` (``None`` stops the up-to choice)."""
+    offered = []
+    answers = iter(picks)
+
+    def select(_game, _player, _source, refs):
+        offered.append(list(refs))
+        return next(answers)
+
+    game.ability_resolver.target_selector = select
+    return offered
+
+
+def test_paine_without_rikku_still_chooses_but_activates_nothing():
+    from crystalvision.simulation.engine.abilities import PermanentRef
+
+    game, backups = _paine_game(3)
+    offered = _recording_selector(
+        game, [PermanentRef(0, "backups", 0), PermanentRef(0, "backups", 2), None]
+    )
+    enter(game, "1-199S")
+    assert len(offered) == 3
+    assert all(ref.zone == "backups" and ref.player == 0 for ref in offered[0])
+    assert all(b.dull for b in backups)
+
+
+def test_paine_with_rikku_activates_only_the_chosen_backups():
+    from crystalvision.simulation.engine.abilities import PermanentRef
+
+    game, backups = _paine_game(4, rikku=True)
+    _recording_selector(
+        game,
+        [
+            PermanentRef(0, "backups", 0),
+            PermanentRef(0, "backups", 2),
+            PermanentRef(0, "backups", 3),
+        ],
+    )
+    enter(game, "1-199S")
+    assert [b.dull for b in backups] == [False, True, False, False]
+
+
+def test_paine_with_rikku_choosing_zero_activates_nothing():
+    game, backups = _paine_game(3, rikku=True)
+    offered = _recording_selector(game, [None])
+    enter(game, "1-199S")
+    assert len(offered) == 1
+    assert all(b.dull for b in backups)
+
+
 def test_paine_with_rikku_and_no_backups_is_a_noop():
     game, _ = _paine_game(0, rikku=True)
     enter(game, "1-199S")
