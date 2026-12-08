@@ -189,13 +189,28 @@ class PygameUI:
         if detail:
             header, text = detail
             detail_y = y + 44 + len(actions) * ROW_HEIGHT + 10
-            self.renderer.inner.blit_text(
-                header, x + 16, detail_y, size=18, color=(230, 190, 80)
+            card = self._card_for_action(actions[self.selected])
+            badges: list[str] = []
+            if getattr(card, "ex_burst", False):
+                badges.append("《EX-BURST》EX Burst")
+            if getattr(card, "limit_break", False):
+                badges.append("《LB》Limit Break")
+            header_markup = header + ("[[br]]" + " ".join(badges) if badges else "")
+            header_height = (
+                self.renderer.inner.render_fftcg_markup(
+                    header_markup,
+                    x + 16,
+                    detail_y,
+                    max_width=panel_width - 32,
+                    size=18,
+                    color=(230, 190, 80),
+                )
+                or 22
             )
             self.renderer.inner.render_fftcg_markup(
                 text,
                 x + 16,
-                detail_y + 22,
+                detail_y + max(22, header_height + 4),
                 max_width=panel_width - 32,
                 size=16,
                 color=(210, 210, 215),

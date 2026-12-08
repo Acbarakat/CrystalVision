@@ -526,13 +526,51 @@ def test_interactive_action_description_uses_full_fftcg_markup(monkeypatch):
 
         ui._draw_action_panel([Pass()])
 
-        assert len(rendered_markup) == 1
-        rendered_text, _x, _y, max_width, _size, _color = rendered_markup[0]
+        assert len(rendered_markup) == 2
+        assert rendered_markup[0][0] == "header"
+        rendered_text, _x, _y, max_width, _size, _color = rendered_markup[1]
         assert rendered_text == printed
         assert len(rendered_text) > 110
         assert rendered_text.endswith("printed tail")
         assert max_width > 0
         assert all("《火》《1》" not in text for text in plain_text[1:])
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_interactive_action_description_marks_ex_burst_and_limit_break(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    card = replace(
+        make_card("EXLB"),
+        name="EX Limit Break",
+        ex_burst=True,
+        limit_break=True,
+        text="Printed ability",
+    )
+    game = make_game()
+    game.active_player().hand = [card]
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        rendered_markup = []
+        monkeypatch.setattr(ui.renderer.inner, "render_game", lambda *_args: None)
+        monkeypatch.setattr(ui, "_draw_log", lambda: None)
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "render_fftcg_markup",
+            lambda text, x, y, max_width, size, color: (
+                rendered_markup.append(text) or 22
+            ),
+        )
+
+        ui._draw_action_panel([PlayCard(0)])
+
+        header = rendered_markup[0]
+        assert "《EX-BURST》EX Burst" in header
+        assert "《LB》Limit Break" in header
+        assert rendered_markup[1] == "Printed ability"
     finally:
         ui.renderer.pygame.quit()
 

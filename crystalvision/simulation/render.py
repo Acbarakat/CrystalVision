@@ -637,6 +637,8 @@ class FFTCGRender:
                 render_icon("Special", "S")
             elif name == "C":
                 render_icon("Crystal", "C")
+            elif name in ("EX", "EX-BURST"):
+                render_icon("EX", "EX", generated_icon=generated_label_icon("EX"))
             elif name == "一般":
                 render_icon(
                     "Generic",
@@ -674,7 +676,22 @@ class FFTCGRender:
         clean = printed.replace("[[br]]", "\n")
         clean = re.sub(r"\[\[(?:i|b)\]\]", "", clean)
         clean = re.sub(r"\[\[s\]\](.*?)\[\[/\]\]", r"\1", clean, flags=re.DOTALL)
-        clean = re.sub(r"\[\[ex\]\](.*?)\[\[/\]\]", r"\1", clean, flags=re.DOTALL)
+        has_ex_burst_tag = bool(re.search(r"\[\[ex\]\]", printed, re.I))
+        has_ex_burst_icon = bool(re.search(r"《EX-BURST》", printed, re.I))
+        clean = re.sub(
+            r"\[\[ex\]\](.*?)\[\[/\]\]",
+            r"《EX-BURST》 \1",
+            clean,
+            flags=re.DOTALL | re.I,
+        )
+        if not has_ex_burst_tag and not has_ex_burst_icon:
+            clean = re.sub(
+                r"\bEX BURST\b",
+                r"《EX-BURST》EX BURST",
+                clean,
+                count=1,
+                flags=re.I,
+            )
         clean = clean.replace("[[/]]", "")
         clean = clean.replace("[[s]]", "").replace("[[ex]]", "")
         clean = clean.replace("[[i]]", "").replace("[[b]]", "")
