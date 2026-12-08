@@ -95,6 +95,14 @@ independent of it.
 - Turn logs attribute effects with source card + printed ability, action +
   target, chosen targets, paid costs, power changes, damage, keywords,
   dull/activate/freeze, and break events where implemented.
+- Blocked attacks log `BLOCKER blocks ATTACKER`; party attacks list all
+  attacking + contributing Forwards. Every Forward-damage event names target
+  + source + `N applied` + `M requested`. Combat form is `TARGET takes N
+  damage from SOURCE [M requested; N applied]`; combat sources are
+  attacking/blocking Forwards. Printed-effect form is `SOURCE - PRINTED
+  ABILITY: deals damage to TARGET [M requested; N applied]`. Prevented
+  damage has `0 applied` + original `M requested`; breaks are logged
+  separately.
 - Rule processes after every action: break permanents at damage >= power or
   power <= 0, then check loss conditions.
 - Interactive pygame play (`--pygame --human`): the board plus an action panel

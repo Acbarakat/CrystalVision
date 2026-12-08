@@ -80,6 +80,12 @@ def _is_light_or_dark(card: Card) -> bool:
     return bool(set(card.elements) & LIGHT_DARK)
 
 
+def _forward_label(permanent: Permanent) -> str:
+    card = permanent.card
+    kind = "Forward" if permanent.is_forward else card.card_type
+    return f"{card.code} {card.name} ({kind})"
+
+
 class Game:
     """A two-player basic FFTCG game."""
 
@@ -1320,6 +1326,16 @@ class Game:
             raise IllegalAction("Forward is not a legal blocker")
 
         self.state.blocker = blocker
+        attacking = self._attacking_members()
+        if len(attacking) == 1:
+            blocked_label = _forward_label(attacking[0])
+        elif attacking:
+            blocked_label = "party attack by " + ", ".join(
+                _forward_label(member) for member in attacking
+            )
+        else:
+            blocked_label = "attacking Forward"
+        self.state.record(f"{_forward_label(blocker)} blocks {blocked_label}")
         from .abilities import CardBlocked
 
         self.ability_resolver.collect(
@@ -1529,6 +1545,21 @@ class Game:
         """Break a field permanent (public helper for card scripts)."""
         self._break(player, permanent)
 
+    def _deal_forward_damage(
+        self, permanent: Permanent, amount: int, source: str
+    ) -> int:
+        """Deal + log damage received by a Forward, including prevented attempts."""
+        requested = int(amount)
+        applied = self.deal_damage(permanent, requested)
+        if permanent.is_forward:
+            source_label = source or "unknown source"
+            target_label = _forward_label(permanent)
+            self.state.record(
+                f"{target_label} takes {applied} damage from {source_label}"
+                f" [{requested} requested; {applied} applied]"
+            )
+        return applied
+
     def deal_damage(self, permanent: Permanent, amount: int) -> int:
         """Deal effect damage after applying the per-turn prevention shield."""
         if amount <= 0:
@@ -1693,15 +1724,19 @@ class Game:
     # ------------------------------------------------------------------
     # Combat and damage
     # ------------------------------------------------------------------
-    def _resolve_combat(self) -> None:
-        attacker = self.state.attacker
-        blocker = self.state.blocker
+    def _attacking_members(self) -> list[Permanent]:
         party = [member for member in self.state.party if self._is_on_field(member)]
         if party:
-            members = party
-        elif attacker is not None and self._is_on_field(attacker):
-            members = [attacker]
-        else:
+            return party
+        attacker = self.state.attacker
+        if attacker is not None and self._is_on_field(attacker):
+            return [attacker]
+        return []
+
+    def _resolve_combat(self) -> None:
+        blocker = self.state.blocker
+        members = self._attacking_members()
+        if not members:
             self._clear_combat()
             return
         if blocker is None or not self._is_on_field(blocker):
@@ -1714,13 +1749,28 @@ class Game:
         )
         blk_first = has_keyword(blocker, "First Strike", self.state.turn, self)
 
-        def attack_damage() -> int:
+        def attack_damage_details() -> list[tuple[Permanent, int]]:
             living = [
                 member
                 for member in members
                 if self._is_on_field(member) and not self.is_broken(member)
             ]
-            return sum(self.power_of(member) for member in living)
+            return [(member, self.power_of(member)) for member in living]
+
+        def attack_damage() -> int:
+            return sum(amount for _member, amount in attack_damage_details())
+
+        def attack_damage_source() -> str:
+            details = attack_damage_details()
+            if not details:
+                return "no remaining attacking Forward"
+            if len(details) == 1:
+                return _forward_label(details[0][0])
+            contributions = ", ".join(
+                f"{_forward_label(member)} ({amount} power)"
+                for member, amount in details
+            )
+            return f"party attack by {contributions}"
 
         def blocker_target() -> Permanent | None:
             living = [
@@ -1734,21 +1784,25 @@ class Game:
             target = blocker_target()
             if target is None or not self._is_on_field(blocker):
                 return
-            self.deal_damage(target, self.power_of(blocker))
+            self._deal_forward_damage(
+                target, self.power_of(blocker), _forward_label(blocker)
+            )
 
         if atk_first and blk_first:
-            self.deal_damage(blocker, attack_damage())
+            self._deal_forward_damage(blocker, attack_damage(), attack_damage_source())
             blocker_hits()
         elif atk_first:
-            self.deal_damage(blocker, attack_damage())
+            self._deal_forward_damage(blocker, attack_damage(), attack_damage_source())
             if not self.is_broken(blocker):
                 blocker_hits()
         elif blk_first:
             blocker_hits()
             if any(not self.is_broken(member) for member in members):
-                self.deal_damage(blocker, attack_damage())
+                self._deal_forward_damage(
+                    blocker, attack_damage(), attack_damage_source()
+                )
         else:
-            self.deal_damage(blocker, attack_damage())
+            self._deal_forward_damage(blocker, attack_damage(), attack_damage_source())
             blocker_hits()
 
         self._clear_combat()

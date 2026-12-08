@@ -8,6 +8,7 @@ from crystalvision.simulation.engine.actions import (
     Block,
     EndTurn,
     Pass,
+    PartyAttack,
     Payment,
     PlayCard,
 )
@@ -236,6 +237,99 @@ def test_weaker_blocker_breaks():
     assert opponent.forwards == []
     assert [card.code for card in opponent.break_zone] == ["BLK"]
     assert player.forwards == [attacker]
+
+
+def test_blocked_attack_logs_blocker_attacker_and_damage_sources():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    attacker = Permanent(make_card("ATK", power=3000), entered_turn=0)
+    blocker = Permanent(make_card("BLK", power=4000))
+    player.forwards = [attacker]
+    opponent.forwards = [blocker]
+
+    game.apply(Attack(0))
+    game.apply(Block(0))
+
+    log = "\n".join(game.state.log)
+    assert "BLK BLK (Forward) blocks ATK ATK (Forward)" in log
+    assert (
+        "BLK BLK (Forward) takes 3000 damage from ATK ATK (Forward) "
+        "[3000 requested; 3000 applied]" in log
+    )
+    assert (
+        "ATK ATK (Forward) takes 4000 damage from BLK BLK (Forward) "
+        "[4000 requested; 4000 applied]" in log
+    )
+
+
+def test_party_attack_damage_log_lists_all_sources_and_contributions():
+    game = make_game()
+    first = Permanent(make_card("A", power=1000), entered_turn=0)
+    second = Permanent(make_card("B", power=2000), entered_turn=0)
+    blocker = Permanent(make_card("BLK", power=1000))
+    game.active_player().forwards = [first, second]
+    game.opponent().forwards = [blocker]
+
+    game.apply(PartyAttack((0, 1)))
+    game.apply(Block(0))
+
+    log = "\n".join(game.state.log)
+    assert (
+        "BLK BLK (Forward) blocks party attack by A A (Forward), B B (Forward)" in log
+    )
+    assert (
+        "BLK BLK (Forward) takes 3000 damage from party attack by "
+        "A A (Forward) (1000 power), B B (Forward) (2000 power) "
+        "[3000 requested; 3000 applied]" in log
+    )
+
+
+def test_prevented_forward_damage_logs_requested_and_applied():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    attacker = Permanent(make_card("ATK", power=3000), entered_turn=0)
+    blocker = Permanent(make_card("BLK", power=4000))
+    blocker.next_damage_zero_turn = game.state.turn
+    player.forwards = [attacker]
+    opponent.forwards = [blocker]
+
+    game.apply(Attack(0))
+    game.apply(Block(0))
+
+    assert (
+        "BLK BLK (Forward) takes 0 damage from ATK ATK (Forward) "
+        "[3000 requested; 0 applied]" in "\n".join(game.state.log)
+    )
+
+
+def test_printed_effect_damage_logs_source_ability_target_and_amount():
+    from crystalvision.simulation.engine.abilities import LuaEffectContext
+
+    game = make_game()
+    source = Permanent(
+        make_card(
+            "SRC",
+            text="[[s]]Printed Ability[[/]] 《S》: Deal it 1500 damage.",
+        ),
+        entered_turn=0,
+    )
+    first_target = Permanent(make_card("TGT1", power=5000))
+    second_target = Permanent(make_card("TGT2", power=5000))
+    game.state.turn_player = 0
+    game.state.players[0].forwards = [source]
+    game.state.players[1].forwards = [first_target, second_target]
+    context = LuaEffectContext(game, 0, source)
+
+    context.deal_damage_opponent_forwards(1500)
+
+    log = "\n".join(game.state.log)
+    for target in ("TGT1", "TGT2"):
+        assert (
+            f"SRC SRC - Printed Ability: deals damage to "
+            f"{target} {target} (Forward) [1500 requested; 1500 applied]" in log
+        )
 
 
 def test_block_decision_belongs_to_defender_and_obeys_block_limits():
