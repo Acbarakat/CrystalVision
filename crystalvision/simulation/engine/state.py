@@ -19,7 +19,9 @@ class Phase(str, Enum):
 
 class Step(str, Enum):
     ATTACK_DECLARATION = "attack_declaration"
+    ATTACK_RESPONSE = "attack_response"
     BLOCKER_DECLARATION = "blocker_declaration"
+    BLOCK_RESPONSE = "block_response"
     DAMAGE_RESOLUTION = "damage_resolution"
     COMBAT_END = "combat_end"
 
@@ -32,6 +34,7 @@ class Permanent:
     dull: bool = False
     entered_turn: int = 0
     attacked_turn: int | None = None
+    attacks_this_turn: int = 0
     damage: int = 0
     power_bonus: int = 0
     temporary_keywords: dict[str, int] = field(default_factory=dict)
@@ -40,10 +43,23 @@ class Permanent:
     forward_restore_zone: list | None = None
     abilities_used_turn: int | None = None
     frozen: bool = False
+    cannot_break_turn: int | None = None
+    next_damage_zero_turn: int | None = None
+    power_override: int | None = None
+    power_override_until: int | None = None
+    attack_limit: int | None = None
+    must_block_attacker: Permanent | None = None
+    abilities_suppressed_turn: int | None = None
+    auto_abilities_suppressed: bool = False
+    once_per_turn_used: dict[str, int] = field(default_factory=dict)
+    named_element: str | None = None
+    named_element_turn: int | None = None
 
     @property
     def power(self) -> int:
-        return self.card.power + self.power_bonus
+        return (
+            self.power_override if self.power_override is not None else self.card.power
+        ) + self.power_bonus
 
     @property
     def broken(self) -> bool:
@@ -81,6 +97,7 @@ class PlayerState:
     monsters: list[Permanent] = field(default_factory=list)
     break_zone: list[Card] = field(default_factory=list)
     damage_zone: list[Card] = field(default_factory=list)
+    removed_from_game: list[Card] = field(default_factory=list)
 
     def draw(self, amount: int = 1) -> list[Card]:
         drawn = []
@@ -118,6 +135,9 @@ class GameState:
     step: Step | None = None
     attacker: Permanent | None = None
     blocker: Permanent | None = None
+    party: list[Permanent] = field(default_factory=list)
+    block_response_player: int | None = None
+    block_response_passed: set[int] = field(default_factory=set)
     winner: int | None = None
     draw: bool = False
     log: list[str] = field(default_factory=list)

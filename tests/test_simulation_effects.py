@@ -87,7 +87,7 @@ def test_green_dragon_becomes_forward_until_end_of_turn():
     action = next(
         action
         for action in game.legal_actions()
-        if getattr(action, "ability_id", "").endswith("lua-activated")
+        if getattr(action, "ability_id", "").startswith("4-124C:")
     )
     from dataclasses import replace
 
@@ -103,7 +103,7 @@ def test_green_dragon_becomes_forward_until_end_of_turn():
     assert not [
         action
         for action in game.legal_actions()
-        if getattr(action, "ability_id", "").endswith("lua-activated")
+        if getattr(action, "ability_id", "").startswith("4-124C:")
     ]
 
     _end_turn(game)

@@ -6,8 +6,8 @@ A **basic playable 1v1 engine** now lives in `crystalvision/simulation/engine/`.
 It implements the core loop from Comprehensive Rules v3.3: setup and mulligan,
 turn phases, CP payment, playing characters, combat with blockers, damage,
 field limits and the loss conditions. A starter slice of Lua card abilities
-and damage-revealed EX Bursts is implemented; Limit Break, party attacks and
-the priority/stack loop remain out of scope.
+and damage-revealed EX Bursts is implemented; Limit Break and the
+priority/stack loop remain out of scope.
 
 The older `simulation/game/` and `simulation/env/` code is the mostly
 commented-out rlcard UNO example. Treat it as legacy scaffolding; the new
@@ -81,12 +81,20 @@ independent of it.
   AEC environment with an observation summary and action mask.
 
 Not yet modelled: the priority/stack loop for played Summons and abilities,
-party attacks, Limit Break, Warp/Priming, and many card-specific effects.
+Limit Break, Warp/Priming, and many card-specific effects.
 Several starter-deck effects and damage-revealed EX Bursts are implemented as
 Lua scripts. EX Bursts resolve after the complete damage batch, in reveal order,
 without a response window. `GameRules.ex_burst_on_lethal_damage` defaults to the
 official behavior; the custom `--showdown` mode disables the EX Burst on its
 final, lethal damage point.
+
+The Opus I card slice adds filtered targeting, additional activated abilities,
+block and opponent-damage trigger events, common damage-prevention hooks, party
+attacks, continuous power/static grants, and the Cosmos/Chaos, Ultimecia and
+card-cost-reduction rules. General replacement effects beyond the party-damage
+and optional removal hooks, and a complete player-choice interface remain
+outside the engine's current scope; scripts with clauses requiring those systems
+are explicitly incomplete.
 
 ### Test coverage
 
