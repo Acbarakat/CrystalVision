@@ -261,6 +261,67 @@ def test_placeholder_is_enlarged_and_artwork_is_used(renderer, pg, tmp_path):
     assert red > 150 and green < 60
 
 
+def _checker(pg, width, height, step=2):
+    surface = pg.Surface((width, height))
+    for y in range(0, height, step):
+        for x in range(0, width, step):
+            on = (x // step + y // step) % 2
+            surface.fill((255, 255, 255) if on else (0, 0, 0), (x, y, step, step))
+    return surface
+
+
+def test_preview_scales_from_full_resolution_not_thumbnail(renderer, pg, tmp_path):
+    import numpy as np
+
+    inner = renderer.inner
+    (tmp_path / "thumb").mkdir()
+    (tmp_path / "img").mkdir()
+    pg.image.save(_checker(pg, 179, 250), str(tmp_path / "thumb" / "ART_eg.jpg"))
+    pg.image.save(_checker(pg, 429, 600), str(tmp_path / "img" / "ART_eg.jpg"))
+    inner.__dict__["card_image_dir"] = str(tmp_path / "thumb")
+    inner.__dict__["full_card_image_dir"] = str(tmp_path / "img")
+    height = inner.default_preview_height()
+
+    seen = []
+    original = pg.transform.smoothscale
+
+    def spy(surface, size, *args, **kwargs):
+        seen.append(surface.get_size())
+        return original(surface, size, *args, **kwargs)
+
+    pg.transform.smoothscale = spy
+    try:
+        preview = inner.get_scaled_card_image("ART", height)
+    finally:
+        pg.transform.smoothscale = original
+    assert (429, 600) in seen and (179, 250) not in seen
+    assert preview.get_height() == height
+
+    full = pg.image.load(str(tmp_path / "img" / "ART_eg.jpg"))
+    thumb = pg.image.load(str(tmp_path / "thumb" / "ART_eg.jpg"))
+    got = pg.surfarray.array3d(preview).astype(int)
+    direct = pg.surfarray.array3d(original(full, preview.get_size())).astype(int)
+    upscaled = pg.surfarray.array3d(original(thumb, preview.get_size())).astype(int)
+    assert np.abs(got - direct).mean() < np.abs(got - upscaled).mean()
+    assert np.abs(got - direct).mean() < 1
+
+
+def test_placeholder_preview_is_drawn_at_preview_size(renderer, pg):
+    inner = renderer.inner
+    height = inner.default_preview_height()
+    calls = []
+    original = pg.transform.smoothscale
+    pg.transform.smoothscale = lambda *a, **k: calls.append(a) or original(*a, **k)
+    try:
+        preview = inner.get_scaled_card_image("NO-ART-2", height)
+    finally:
+        pg.transform.smoothscale = original
+    assert preview.get_height() == height
+    assert preview.get_width() == int(179 * height / 250)
+    assert not calls  # drawn natively, not an upscaled 179x250 placeholder
+    assert inner.get_card_source("NO-ART-2").get_size() == (179, 250)
+
+
 def test_unicode_names_empty_hands_and_field(renderer):
     game = renderer.game
     for player in game.state.players:
