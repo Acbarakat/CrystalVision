@@ -163,7 +163,7 @@ class PygameUI:
         width, height = screen.get_size()
 
         panel_width = min(PANEL_WIDTH, width - 2 * PANEL_MARGIN)
-        panel_height = min(height - 2 * PANEL_MARGIN, len(actions) * ROW_HEIGHT + 130)
+        panel_height = min(height - 2 * PANEL_MARGIN, len(actions) * ROW_HEIGHT + 230)
         x = (width - panel_width) // 2
         y = (height - panel_height) // 2
 
@@ -192,8 +192,13 @@ class PygameUI:
             self.renderer.inner.blit_text(
                 header, x + 16, detail_y, size=18, color=(230, 190, 80)
             )
-            self.renderer.inner.blit_text(
-                text[:110], x + 16, detail_y + 22, size=16, color=(210, 210, 215)
+            self.renderer.inner.render_fftcg_markup(
+                text,
+                x + 16,
+                detail_y + 22,
+                max_width=panel_width - 32,
+                size=16,
+                color=(210, 210, 215),
             )
 
     def _card_for_action(self, action: Action):

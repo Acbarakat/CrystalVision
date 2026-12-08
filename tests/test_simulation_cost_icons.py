@@ -112,3 +112,121 @@ def test_actually_render_cost_badge_pixels(renderer):
     )
     after = pygame.image.tobytes(renderer.screen, "RGBA")
     assert after != before
+
+
+def test_render_fftcg_markup_generated_icons_when_pngs_missing(renderer, monkeypatch):
+    monkeypatch.setattr(renderer, "get_scaled_markup_icon", lambda *_args: None)
+    renderer.screen.fill((0, 0, 0))
+    before = pygame.image.tobytes(renderer.screen, "RGBA")
+    renderer.render_fftcg_markup(
+        "《1》《X》《一般》《LB》《ダル》《S》《C》", 4, 4, 300
+    )
+    after = pygame.image.tobytes(renderer.screen, "RGBA")
+    assert after != before
+
+
+def test_render_fftcg_markup_real_pixels(renderer):
+    renderer.screen.fill((0, 0, 0))
+    before = pygame.image.tobytes(renderer.screen, "RGBA")
+    renderer.render_fftcg_markup(
+        "《火》《ダル》《S》《C》[[br]]Printed ability", 4, 4, 300
+    )
+    after = pygame.image.tobytes(renderer.screen, "RGBA")
+    assert after != before
+
+
+def test_render_fftcg_markup_inline_icons_markup_wrapping_and_style(
+    renderer, monkeypatch
+):
+    rendered_text: list[str] = []
+    rendered_colors: list[tuple] = []
+    icon_calls: list[tuple[str | None, int]] = []
+
+    class FakeFont:
+        def render(self, text, _antialias, color):
+            rendered_text.append(str(text))
+            rendered_colors.append(tuple(color))
+            return pygame.Surface((max(1, len(str(text)) * 4), 12))
+
+        def size(self, _text):
+            return (4, 12)
+
+        def get_height(self):
+            return 12
+
+    monkeypatch.setattr(renderer, "get_font", lambda *_args, **_kwargs: FakeFont())
+    monkeypatch.setattr(
+        renderer,
+        "get_scaled_markup_icon",
+        lambda name, size: (
+            icon_calls.append((name, size)) or pygame.Surface((size, size))
+        ),
+    )
+
+    markup = (
+        "[[ex]]EX BURST[[/]] "
+        + " ".join(
+            [
+                "《火》",
+                "《氷》",
+                "《風》",
+                "《土》",
+                "《雷》",
+                "《水》",
+                "《光》",
+                "《闇》",
+            ]
+        )
+        + "《1》《X》《ダル》《S》《C》《一般》《LB》"
+        + "[[s]]Celestial Stasis[[/]] "
+        + "[[i]]Card Name (Auron)[[/]] [[b]]bold[[/]] "
+        + "[[br]]wrapped words which are rendered inline"
+    )
+    rendered_height = renderer.render_fftcg_markup(
+        markup,
+        10,
+        10,
+        max_width=180,
+        size=16,
+        color=(1, 2, 3),
+    )
+
+    joined = "\n".join(rendered_text)
+    assert rendered_height > 0
+    for raw in ("[[", "]]", "《火》", "《ダル》", "《S》", "《C》"):
+        assert raw not in joined
+    for rendered in (
+        "EX",
+        "BURST",
+        "Celestial",
+        "Stasis",
+        "Card",
+        "Name",
+        "(Auron)",
+        "bold",
+    ):
+        assert rendered in rendered_text
+    assert "CP" not in joined
+    assert "Generic" not in joined
+    assert "Limit Break" not in joined
+    assert "1" in rendered_text
+    assert "X" in rendered_text
+    assert "LB" in rendered_text
+    assert rendered_colors
+    assert (1, 2, 3) in rendered_colors
+    assert (30, 30, 35) in rendered_colors  # generated icon inner rendering
+    icon_names = {name for name, _size in icon_calls}
+    assert {
+        "Fire",
+        "Ice",
+        "Wind",
+        "Earth",
+        "Lightning",
+        "Water",
+        "Light",
+        "Dark",
+        "Dull",
+        "Special",
+        "Crystal",
+    }.issubset(icon_names - {None})
+    assert all(size == 20 for _name, size in icon_calls)

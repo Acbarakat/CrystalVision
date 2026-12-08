@@ -496,6 +496,47 @@ def test_sacrifice_backup_payment_picker_returns_backup_cost(monkeypatch):
         ui.renderer.pygame.quit()
 
 
+def test_interactive_action_description_uses_full_fftcg_markup(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    ui = PygameUI(make_game(), choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        printed = "《火》《1》《ダル》" * 30 + "[[br]]printed tail"
+        rendered_markup = []
+        plain_text = []
+        monkeypatch.setattr(ui.renderer.inner, "render_game", lambda *_args: None)
+        monkeypatch.setattr(ui, "_draw_log", lambda: None)
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "blit_text",
+            lambda text, *_args, **_kwargs: plain_text.append(str(text)),
+        )
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "render_fftcg_markup",
+            lambda text, x, y, max_width, size, color: rendered_markup.append(
+                (text, x, y, max_width, size, color)
+            ),
+        )
+        monkeypatch.setattr(
+            ui, "_selected_detail", lambda _actions: ("header", printed)
+        )
+
+        ui._draw_action_panel([Pass()])
+
+        assert len(rendered_markup) == 1
+        rendered_text, _x, _y, max_width, _size, _color = rendered_markup[0]
+        assert rendered_text == printed
+        assert len(rendered_text) > 110
+        assert rendered_text.endswith("printed tail")
+        assert max_width > 0
+        assert all("《火》《1》" not in text for text in plain_text[1:])
+    finally:
+        ui.renderer.pygame.quit()
+
+
 def test_card_choice_panel_keyboard_fail_and_render(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     pygame = pytest.importorskip("pygame")

@@ -1,4 +1,5 @@
 import os
+import re
 from functools import cached_property, cache
 from typing import Tuple, Dict, Any, Protocol
 
@@ -489,11 +490,207 @@ class FFTCGRender:
             return None
         return pygame.transform.smoothscale(image, (max(1, size), max(1, size)))
 
+    def render_fftcg_markup(
+        self,
+        text: str,
+        x: int,
+        y: int,
+        max_width: int,
+        size: int = 16,
+        color: Tuple[int] = (210, 210, 215),
+    ) -> int:
+        """Render FFTCG printed markup with inline icons + wrapping."""
+        screen = self.screen
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), size)
+        line_height = font.get_height() + 3
+        origin_x = x
+        max_x = x + max_width
+        cursor_x = x
+        cursor_y = y
+        space_width = max(1, font.size(" ")[0])
+        icon_size = size + 4
+
+        elements = {
+            "火": "Fire",
+            "氷": "Ice",
+            "風": "Wind",
+            "土": "Earth",
+            "雷": "Lightning",
+            "水": "Water",
+            "光": "Light",
+            "闇": "Dark",
+            "Fire": "Fire",
+            "Ice": "Ice",
+            "Wind": "Wind",
+            "Earth": "Earth",
+            "Lightning": "Lightning",
+            "Water": "Water",
+            "Light": "Light",
+            "Dark": "Dark",
+        }
+        printed = str(text or "")
+
+        def newline() -> None:
+            nonlocal cursor_x, cursor_y
+            cursor_x = origin_x
+            cursor_y += line_height
+
+        def render_icon(
+            name: str | None,
+            fallback: str,
+            generated_icon: pygame.Surface | None = None,
+        ) -> None:
+            nonlocal cursor_x, cursor_y
+            if cursor_x + icon_size > max_x:
+                newline()
+            icon = self.get_scaled_markup_icon(name, icon_size) if name else None
+            if icon is None:
+                icon = generated_icon
+            if icon is not None:
+                screen.blit(icon, (cursor_x, cursor_y))
+            else:
+                fallback_surface = font.render(fallback[:4], True, color)
+                screen.blit(
+                    fallback_surface,
+                    (
+                        cursor_x,
+                        cursor_y
+                        + max(0, (icon_size - fallback_surface.get_height()) // 2),
+                    ),
+                )
+            cursor_x += icon_size + 2
+
+        def generated_label_icon(label: str) -> pygame.Surface:
+            generated = pygame.Surface((icon_size, icon_size), pygame.SRCALPHA)
+            inset = 1
+            pygame.draw.rect(
+                generated,
+                (245, 220, 150, 255),
+                (inset, inset, icon_size - 2, icon_size - 2),
+                border_radius=4,
+            )
+            pygame.draw.rect(
+                generated,
+                (75, 55, 35, 255),
+                (inset, inset, icon_size - 2, icon_size - 2),
+                1,
+                border_radius=4,
+            )
+            label_surface = font.render(label, True, (30, 30, 35))
+            max_label_size = max(1, icon_size - 4)
+            scale = min(
+                1.0,
+                max_label_size / max(1, label_surface.get_width()),
+                max_label_size / max(1, label_surface.get_height()),
+            )
+            if scale < 1.0:
+                label_surface = pygame.transform.smoothscale(
+                    label_surface,
+                    (
+                        max(1, int(label_surface.get_width() * scale)),
+                        max(1, int(label_surface.get_height() * scale)),
+                    ),
+                )
+            generated.blit(
+                label_surface,
+                (
+                    max(0, (icon_size - label_surface.get_width()) // 2),
+                    max(0, (icon_size - label_surface.get_height()) // 2),
+                ),
+            )
+            return generated
+
+        def generated_generic_icon() -> pygame.Surface:
+            generated = pygame.Surface((icon_size, icon_size), pygame.SRCALPHA)
+            card_width = max(5, icon_size // 2)
+            card_height = max(5, icon_size * 3 // 5)
+            card_width = min(card_width, icon_size - 2)
+            card_height = min(card_height, icon_size - 2)
+            for left, top in (
+                (icon_size // 4, 0),
+                (icon_size // 8, icon_size // 5),
+                (0, icon_size * 2 // 5),
+            ):
+                rect = pygame.Rect(left, top, card_width, card_height)
+                rect.clamp_ip(pygame.Rect(0, 0, icon_size, icon_size))
+                pygame.draw.rect(generated, (35, 45, 60, 255), rect)
+                pygame.draw.rect(generated, (245, 220, 150, 255), rect, 1)
+            return generated
+
+        def render_word(word: str) -> None:
+            nonlocal cursor_x, cursor_y
+            if not word:
+                return
+            surface = font.render(word, True, color)
+            if cursor_x > origin_x and cursor_x + surface.get_width() > max_x:
+                newline()
+            screen.blit(surface, (cursor_x, cursor_y))
+            cursor_x += surface.get_width()
+
+        def render_printed_token(token: str) -> None:
+            name = token[1:-1].strip()
+            if name in elements:
+                render_icon(elements[name], name[:1])
+            elif name == "ダル" or name.lower() == "dull":
+                render_icon("Dull", "D")
+            elif name == "S":
+                render_icon("Special", "S")
+            elif name == "C":
+                render_icon("Crystal", "C")
+            elif name == "一般":
+                render_icon(
+                    "Generic",
+                    "Generic Card",
+                    generated_icon=generated_generic_icon(),
+                )
+            elif name == "LB":
+                render_icon("LB", "LB", generated_icon=generated_label_icon("LB"))
+            elif name in {"0", "1", "2", "3", "4", "5", "6", "9", "X", "１"}:
+                label = "1" if name == "１" else name
+                render_icon(label, label, generated_icon=generated_label_icon(label))
+            else:
+                render_word(name)
+
+        def emit(text_to_emit: str) -> None:
+            nonlocal cursor_x, cursor_y
+            for piece in re.split(r"(\s+|《[^》]+》)", text_to_emit):
+                if not piece:
+                    continue
+                if piece.isspace():
+                    if piece == "\n":
+                        newline()
+                    else:
+                        cursor_x += space_width
+                    continue
+                if piece.startswith("《") and piece.endswith("》"):
+                    render_printed_token(piece)
+                else:
+                    render_word(piece)
+
+        # Printed markup. `[[i]]`, `[[b]]`, `[[s]]`, `[[ex]]` are not printed
+        # as raw markup; inner text is rendered. `[[br]]` breaks lines and
+        # `[[/]]` closes a printed span. Printed `《S》`, `《C》`, `《ダル》`
+        # and other `《...》` icons are handled separately above.
+        clean = printed.replace("[[br]]", "\n")
+        clean = re.sub(r"\[\[(?:i|b)\]\]", "", clean)
+        clean = re.sub(r"\[\[s\]\](.*?)\[\[/\]\]", r"\1", clean, flags=re.DOTALL)
+        clean = re.sub(r"\[\[ex\]\](.*?)\[\[/\]\]", r"\1", clean, flags=re.DOTALL)
+        clean = clean.replace("[[/]]", "")
+        clean = clean.replace("[[s]]", "").replace("[[ex]]", "")
+        clean = clean.replace("[[i]]", "").replace("[[b]]", "")
+
+        for line_index, line in enumerate(clean.split("\n")):
+            if line_index:
+                newline()
+            emit(line)
+
+        return max(0, cursor_y - y + line_height)
+
     def render_card_cost_icons(self, card, x: int, y: int, card_height: int) -> int:
         """Overlay printed cost + element icons; return badge width.
 
-        FFTCG printed costs include one icon for each printed element plus
-        generic CP; the badge shows total printed cost and printed elements.
+        FFTCG printed costs include total printed cost + printed element
+        icons; the badge shows printed numeric cost + printed elements.
         Icons are optional at runtime, with element-letter/text fallbacks.
         """
         pygame_screen = self.screen

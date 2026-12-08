@@ -99,6 +99,15 @@ independent of it.
   power <= 0, then check loss conditions.
 - Interactive pygame play (`--pygame --human`): the board plus an action panel
   driven by arrow keys/Enter or mouse clicks, with a random opponent.
+  `render_fftcg_markup` renders printed FFTCG `《...》`, `[[i]]`, `[[s]]`,
+  `[[ex]]`, `[[b]]`, `[[br]]`, `[[/]]` markup with inline icons + wrapping;
+  interactive action descriptions use it rather than raw markup +
+  110-character truncation. Inline printed
+  `《火》`, `《氷》`, `《風》`, `《土》`, `《雷》`, `《水》`, `《光》`, `《闇》`
+  + `《ダル》` + `《S》` + `《C》`, numbered/X CP markers, generic-card,
+  and Limit Break markers render icons when available + safe generated/text
+  fallbacks. Full printed card text is preserved for rendering; unknown
+  printed tokens render safe text.
 - Optional pygame board view (`--pygame`) showing both players' zones,
   permanents, power/damage and dull state. Revealed hand + field cards render
   actual artwork when local images are available, placeholder artwork
