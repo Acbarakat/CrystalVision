@@ -51,6 +51,8 @@ from .abilities import (
     NO_EXPIRY,
     ATTACK_LIMIT,
     CANNOT_BE_BROKEN,
+    GRANTED_AUTO,
+    GRANTED_SPECIAL,
     LOSES_ABILITIES,
     MUST_BLOCK,
     NEXT_DAMAGE_ZERO,
@@ -59,7 +61,7 @@ from .abilities import (
     has_keyword,
     static_keyword_grants,
     temporary_keyword_active,
-    _lua_registry,
+    lua_ability_for_action,
     resolve_activation,
     run_lua_effect,
 )
@@ -120,6 +122,15 @@ class GameRules:
     max_turns: int = 100
     enforce_field_limits: bool = True
     ex_burst_on_lethal_damage: bool = True
+
+
+def _lua_strings(value) -> tuple[str, ...]:
+    """A Lua string list (or single string / None) as a Python tuple."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    return tuple(str(item) for item in value.values())
 
 
 def _is_light_or_dark(card: Card) -> bool:
@@ -211,6 +222,13 @@ class Game:
             ]
             | None
         ) = None,
+        damage_division_selector: (
+            Callable[
+                [Game, int, Permanent | Card, tuple[Permanent, ...], int, int],
+                Sequence[int],
+            ]
+            | None
+        ) = None,
     ) -> None:
         if len(decks) != 2:
             raise ValueError("Exactly two decks are required")
@@ -231,6 +249,9 @@ class Game:
             lambda _game, _player, choices: choices[0] if choices else None
         )
         self.search_choice_selector = search_choice_selector
+        # (game, controller, source, targets, total, unit) -> amount per
+        # target for "divide N damage among them"; None = round-robin units.
+        self.damage_division_selector = damage_division_selector
         self.rng = random.Random(seed)
         self.state = GameState(
             players=[
@@ -609,6 +630,21 @@ class Game:
             # Cleanup resets only limits above 1 (see _end_turn).
             expiry = this_turn if limit > 1 else self._expiry_fields(None)
             rows.append((ATTACK_LIMIT, label, expiry))
+        if any(granted[2] >= turn for granted in permanent.granted_triggers):
+            rows.append((GRANTED_AUTO, GRANTED_AUTO, this_turn))
+        gained = [
+            granted
+            for granted in permanent.granted_abilities
+            if granted.expires_turn >= turn
+            and permanent.granted_uses_left.get(granted.group, 1) > 0
+        ]
+        if gained:
+            names = ", ".join(
+                dict.fromkeys(f"{g.card.name} ({g.card.code})" for g in gained)
+            )
+            rows.append(
+                (GRANTED_SPECIAL, f"Gains Special Ability of {names}", this_turn)
+            )
         if permanent.must_block_attacker is not None:
             attacker = permanent.must_block_attacker.card.name
             rows.append((MUST_BLOCK, f"Must block {attacker}", this_turn))
@@ -658,7 +694,7 @@ class Game:
             return 0
         if grant.element and grant.element not in self.elements_of(permanent):
             return 0
-        if grant.job and permanent.card.job != grant.job:
+        if grant.job and not self.has_job(permanent, grant.job):
             return 0
         scale = grant.scale
         if scale is None:
@@ -697,8 +733,14 @@ class Game:
             for candidate in candidates
         )
 
-    def elements_of(self, permanent: Permanent) -> tuple[str, ...]:
+    def elements_of(
+        self, permanent: Permanent, include_copied: bool = True
+    ) -> tuple[str, ...]:
         """Return current Elements: named override, else printed plus gains.
+
+        ``opponent_elements`` scripts (1-103C Kimahri) also gain the current
+        Elements of the opponent's Characters; ``include_copied=False`` skips
+        that step (used while reading those Characters).
 
         The named Element is the ``"element"`` row of :meth:`applied_effects`
         (same predicate). ``gained_elements`` come from the card's own
@@ -719,7 +761,39 @@ class Game:
         script = get_registry().get(permanent.card.code)
         if script is None:
             return permanent.card.elements
-        return tuple(dict.fromkeys((*permanent.card.elements, *script.gained_elements)))
+        elements = (*permanent.card.elements, *script.gained_elements)
+        copied = script.data["opponent_elements"] if script.data is not None else None
+        if copied is not None and include_copied:
+            # "gains Elements of all the Characters opponent controls except
+            # <excluded>": their current Elements, read without other copied
+            # Elements so two such cards cannot loop.
+            excluded = set(_lua_strings(copied["exclude"]))
+            owner = self._owner_index(permanent)
+            if owner is not None:
+                opponent = self.state.players[1 - owner]
+                for other in self._all_permanents(opponent):
+                    elements += tuple(
+                        element
+                        for element in self.elements_of(other, include_copied=False)
+                        if element not in excluded
+                    )
+        return tuple(dict.fromkeys(elements))
+
+    def has_job(self, permanent: Permanent, job: str) -> bool:
+        """Whether a field permanent has Job ``job`` (case-insensitive).
+
+        Printed Job, or every Job for a script with ``all_jobs = true``
+        ("X has all the jobs", 1-081R Bartz). That is a field ability: it
+        applies while the card is on the field and has its abilities.
+        """
+        wanted = str(job).strip().lower()
+        if (permanent.card.job or "").strip().lower() == wanted:
+            return True
+        if permanent.abilities_suppressed_turn == self.state.turn:
+            return False
+        if self._owner_index(permanent) is None:
+            return False
+        return self._script_flag(permanent, "all_jobs")
 
     def is_broken(self, permanent: Permanent) -> bool:
         power = self.power_of(permanent)
@@ -898,7 +972,9 @@ class Game:
         return cp
 
     def _backup_can_produce(self, backup: Permanent, element: str) -> bool:
-        return element in backup.card.elements or self._script_flag(
+        # A Backup produces CP of its current Elements (CR 7.3.3), including
+        # gained ones (1-103C Kimahri).
+        return element in self.elements_of(backup) or self._script_flag(
             backup, "backup_any_element"
         )
 
@@ -1148,11 +1224,13 @@ class Game:
             for backup_indices in itertools.combinations(backups, backup_count):
                 backup_elements_options = itertools.product(
                     *(
-                        ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
-                        if self._script_flag(
-                            player.backups[index], "backup_any_element"
+                        (
+                            ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
+                            if self._script_flag(
+                                player.backups[index], "backup_any_element"
+                            )
+                            else self.elements_of(player.backups[index])
                         )
-                        else player.backups[index].card.elements
                         for index in backup_indices
                     )
                 )
@@ -1247,15 +1325,14 @@ class Game:
             return self.card_payment_spec(card, action.hand_index, payer)
         if isinstance(action, ActivateAbility):
             definition = ACTIVATED_ABILITIES.get(action.ability_id)
-            registry = _lua_registry()
-            lua_ability = (
-                registry.activated_by_id(action.ability_id)
-                if registry is not None
-                else None
+            source = self.resolve_permanent(action.source)
+            lua_ability, granted = lua_ability_for_action(
+                self, action.ability_id, source
             )
             if definition is None and lua_ability is None:
                 raise IllegalAction(f"Unknown activated ability: {action.ability_id}")
-            source = self.resolve_permanent(action.source)
+            if granted is not None and granted.free:
+                return PaymentSpec(0)
             cp_cost = (
                 definition.cp_cost if definition is not None else lua_ability.cp_cost
             )
@@ -1507,7 +1584,12 @@ class Game:
         ]
         for kind, value in restricted_scopes:
             if all(
-                _member_matches_party_scope(member, kind, value) for member in party
+                (
+                    self.has_job(member, value)
+                    if kind == "job"
+                    else _member_matches_party_scope(member, kind, value)
+                )
+                for member in party
             ):
                 return True
 
@@ -2091,7 +2173,10 @@ class Game:
         from .abilities import CardBlocked
 
         self.ability_resolver.collect(
-            self, CardBlocked(1 - self.state.turn_player, blocker, attacker)
+            self,
+            CardBlocked(
+                1 - self.state.turn_player, blocker, attacker, tuple(attacking)
+            ),
         )
         self.ability_resolver.resolve_all(self)
 
@@ -2146,6 +2231,22 @@ class Game:
                 if permanent.abilities_suppressed_turn == state.turn:
                     permanent.abilities_suppressed_turn = None
                 permanent.once_per_turn_used.clear()
+                permanent.granted_triggers[:] = [
+                    granted
+                    for granted in permanent.granted_triggers
+                    if granted[2] > state.turn
+                ]
+                permanent.granted_abilities[:] = [
+                    granted
+                    for granted in permanent.granted_abilities
+                    if granted.expires_turn > state.turn
+                ]
+                live_groups = {g.group for g in permanent.granted_abilities}
+                permanent.granted_uses_left = {
+                    group: left
+                    for group, left in permanent.granted_uses_left.items()
+                    if group in live_groups
+                }
                 permanent.temporary_keywords = {
                     keyword: expires
                     for keyword, expires in permanent.temporary_keywords.items()

@@ -137,10 +137,13 @@ is `《S》`; see blocked #4).
 9. **Cast triggers.** `on_cast`/`on_summon_cast` events; "when you cast a
    Summon…", "when your opponent casts a Summon…" (CR 11.8). *Cards:*
    1-214S Yuna, 1-215S Lenne.
-10. **Other auto-ability windows.** `on_blocked`, `on_damage_dealt`,
-    `on_party`, `on_activated`, turn-start/end. *Cards:* 1-087C (First
-    Strike printed, no window needed), 1-165C Knight (party), 1-206S Biggs
-    (on Backup break), 1-214S Yuna (on Summon cast).
+10. **Other auto-ability windows.** `on_damage_dealt`, `on_party`,
+    `on_activated`, turn-start/end. *Cards:* 1-087C (First Strike printed,
+    no window needed), 1-165C Knight (party), 1-206S Biggs (on Backup
+    break), 1-214S Yuna (on Summon cast). `on_blocked` ("when X is
+    blocked", every member of a blocked party) is implemented (1-041L
+    Squall); granted until-end-of-turn auto-abilities use
+    `LuaTarget:grant_trigger` (1-141L Lightning).
 11. **Party.** Multi-Forward attacks sharing an element; party-blocking;
     damage splitting (CR 10.1.2.1, 10.1.3.4, 10.1.4.2.1). *Cards:*
     1-165C Knight. **Note: this deck's Knight has the official errata
@@ -157,7 +160,8 @@ is `《S》`; see blocked #4).
     1-212S Shuyin. (Can be deferred; base effects are often separable.)
 14. **Summon responses / priority window.** Pass/pass, stack LIFO (CR 11.3,
     11.1): implemented; Summons and abilities wait on the stack and can be
-    answered.
+    answered. `ctx:cancel_summon()` cancels a chosen Summon on the stack
+    (1-053C Summoner).
     *Cards:* 1-214S/1-215S react to Summons.
 15. **Discard effects / random discard.** `ctx:discard`, opponent discard
     (CR 11.8.13). *Cards:* 1-190S Bahamut Fury (optional discard for +7000).

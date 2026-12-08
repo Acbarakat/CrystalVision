@@ -99,6 +99,34 @@ class Step(str, Enum):
 
 
 @dataclass
+class GrantedAbility:
+    """An activated ability a permanent gained from another card.
+
+    ``ability_id`` names the original Lua ability; ``card`` is the card that
+    prints it (for labels). ``free`` waives every cost. Abilities granted
+    together share a ``group``; ``Permanent.granted_uses_left[group]`` counts
+    the uses left for the whole group (missing = unlimited) and the group is
+    removed when it reaches 0. ``expires_turn`` ends it in that turn's
+    cleanup. ``source`` is the card whose effect granted it.
+    """
+
+    ability_id: str
+    card: Card
+    expires_turn: int
+    free: bool = False
+    group: str = ""
+    source: Card | None = None
+
+    @property
+    def action_id(self) -> str:
+        """Engine action id: ``granted:<original ability id>``."""
+        return GRANTED_PREFIX + self.ability_id
+
+
+GRANTED_PREFIX = "granted:"
+
+
+@dataclass
 class Permanent:
     """A card on the field."""
 
@@ -124,8 +152,20 @@ class Permanent:
     abilities_suppressed_turn: int | None = None
     auto_abilities_suppressed: bool = False
     once_per_turn_used: dict[str, int] = field(default_factory=dict)
+    # Remaining uses per granted-ability group (see ``GrantedAbility``).
+    granted_uses_left: dict[str, int] = field(default_factory=dict)
     named_element: str | None = None
     named_element_turn: int | None = None
+    # Auto-abilities granted until end of turn: (event name, Lua handler,
+    # expiry turn, granting card), e.g. 1-141L "gains 'When X attacks ...'".
+    granted_triggers: list[tuple[str, object, int, Card | None]] = field(
+        default_factory=list, compare=False, repr=False
+    )
+    # Activated abilities copied from another card until end of turn
+    # (``GrantedAbility``), e.g. 1-102H "gains its Special Ability".
+    granted_abilities: list[GrantedAbility] = field(
+        default_factory=list, compare=False, repr=False
+    )
     # Provenance of temporary applied effects (issue #69), appended where
     # they are applied and pruned with the fields they describe. The fields
     # above stay authoritative; records only say who applied what.

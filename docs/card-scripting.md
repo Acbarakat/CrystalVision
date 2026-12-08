@@ -239,6 +239,31 @@ selector.
 The Lua layer remains trusted first-party code, and these additions do not
 change the sandboxing limitations above.
 
+## Opus I triggers/misc API (issue #34)
+
+- `on_blocked = function(ctx)`: "When X is blocked" (each blocked attacking
+  Forward, party members included). `on_block` remains "when X blocks".
+- `ctx:summons_on_stack()` / `ctx:cancel_summon()`: "Choose 1 Summon. Cancel
+  its effect." The controller picks via `search_choice_selector` when more
+  than one Summon is on the stack (default: the topmost).
+- `ctx:play_from_hand(kind, element, max_cost, dull, name, optional, scope)`:
+  `scope = "opponent"` makes the opponent the chooser and player.
+- `ctx:divide_damage(targets, total, unit)` with
+  `Game.damage_division_selector(game, controller, source, permanents, total,
+  unit) -> amounts`.
+- `ctx:search_remove_card_name(name)`, `ctx:return_source_to_field(dull)`.
+- Script data: `conditional_keywords = { { keyword = "Brave", min_damage = 6 } }`,
+  `script_keywords_only = true`, `all_jobs = true`,
+  `opponent_elements = { exclude = { "Light", "Dark" } }`.
+- `target:grant_trigger("attack", fn)` grants "gains 'When X attacks, ...'"
+  until end of turn; `fn` runs as that printed handler with the holder as
+  source.
+- `target:gain_special_abilities_of(other, free_once)`: copied Specials are
+  offered as `granted:<original ability id>` actions; conditions, windows,
+  `turn_only` and `min_controller_damage` still apply, and `free_once`
+  waives all costs (CP, Special discard, dull, sacrifice, put-into-Break-Zone)
+  for a single use.
+
 ## Applied-effect provenance (issue #69)
 
 Hovering a permanent lists every effect currently applied to it, with the
