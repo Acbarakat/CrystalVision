@@ -203,6 +203,24 @@ class FFTCGRender:
     def card_image_dir(self) -> str:
         return os.path.join(os.path.dirname(__file__), "..", "..", "data", "thumb")
 
+    @cached_property
+    def full_card_image_dir(self) -> str:
+        return os.path.join(os.path.dirname(__file__), "..", "..", "data", "img")
+
+    @cache
+    def get_full_card_source(self, card_code: str) -> pygame.Surface | None:
+        """Load and cache the full-resolution artwork, or ``None`` if absent.
+
+        The returned surface is shared and must be treated as immutable.
+        """
+        card_path = os.path.join(self.full_card_image_dir, f"{card_code}_eg.jpg")
+        if os.path.exists(card_path):
+            try:
+                return get_image(card_path)
+            except (FileNotFoundError, OSError, pygame.error):
+                pass
+        return None
+
     @cache
     def get_card_source(self, card_code: str) -> pygame.Surface:
         """Load and cache the unscaled card image (or a placeholder).
@@ -226,13 +244,23 @@ class FFTCGRender:
         )
 
     @cache
-    def get_placeholder_image(self, card_code: str) -> pygame.Surface:
-        surface = pygame.Surface((179, 250))
+    def get_placeholder_image(
+        self, card_code: str, height: int = 250
+    ) -> pygame.Surface:
+        """Draw a placeholder natively at ``height`` (179:250 aspect)."""
+        unit = height / 250
+        surface = pygame.Surface((max(1, int(179 * unit)), height))
         surface.fill((55, 55, 70))
-        pygame.draw.rect(surface, (220, 220, 230), surface.get_rect(), 4)
-        font = self.get_font(os.path.join("font", "Minecraft.ttf"), 32)
+        pygame.draw.rect(
+            surface, (220, 220, 230), surface.get_rect(), max(1, int(4 * unit))
+        )
+        font = self.get_font(
+            os.path.join("font", "Minecraft.ttf"), max(8, int(32 * unit))
+        )
         text = font.render(card_code, True, (235, 235, 240))
-        surface.blit(text, text.get_rect(center=(surface.get_width() // 2, 60)))
+        surface.blit(
+            text, text.get_rect(center=(surface.get_width() // 2, int(60 * unit)))
+        )
         return surface
 
     def render_player_hand(self, i: int, hand: pd.DataFrame, tile_scale: int = 31):
@@ -964,11 +992,20 @@ class FFTCGRender:
         """Cache the display-sized card surface used by engine board rows.
 
         The returned surface is shared: callers that draw on it must copy it.
-        Heights above the board tile size (hover previews) are scaled from
-        the source artwork/placeholder so they are genuinely enlarged.
+        Heights above the board tile size (hover previews) are scaled
+        directly from the full-resolution artwork (``data/img``), never from
+        the board thumbnail; without artwork the placeholder is drawn at the
+        preview size. If only the thumbnail exists it is the best available
+        source.
         """
         if height > self.tile_size:
-            source = self.get_card_source(card_code)
+            source = self.get_full_card_source(card_code)
+            if source is None:
+                thumb_path = os.path.join(self.card_image_dir, f"{card_code}_eg.jpg")
+                if os.path.exists(thumb_path):
+                    source = self.get_card_source(card_code)
+                else:
+                    return self.get_placeholder_image(card_code, height)
             ratio = height / source.get_height()
             return pygame.transform.smoothscale(
                 source, (max(1, int(source.get_width() * ratio)), height)
