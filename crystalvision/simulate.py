@@ -44,7 +44,36 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help="Show the board in a pygame window (requires the simulation group)",
     )
+    parser.add_argument(
+        "--no-reveal",
+        action="store_true",
+        help=(
+            "With --pygame, draw only what one player may see (FFTCG CR 3.3 "
+            "7.6-7.13) instead of revealing both hands"
+        ),
+    )
+    parser.add_argument(
+        "--viewer",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        help="Player whose view --no-reveal draws (default 1; --human is player 1)",
+    )
     return parser
+
+
+def _viewer_seat(parser: ArgumentParser, args) -> int | None:
+    """Validate the visibility flags; return the 0-based viewer seat."""
+    if args.viewer is not None and not args.no_reveal:
+        parser.error("--viewer requires --no-reveal")
+    if args.no_reveal and not args.pygame:
+        parser.error("--no-reveal requires --pygame")
+    if not args.no_reveal:
+        return None
+    seat = (args.viewer or 1) - 1
+    if args.human and seat != 0:
+        parser.error("--human plays player 1, so --viewer must be 1")
+    return seat
 
 
 def _deal_showdown_damage(game: Game) -> None:
@@ -66,6 +95,7 @@ def _start_showdown(game: Game) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    viewer = _viewer_seat(parser, args)
 
     database = load_card_database()
     decks = []
@@ -108,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
             human_player=0,
             ai_delay_ms=300,
             max_steps=args.max_steps,
+            reveal_all=not args.no_reveal,
         )
         ui.start_with_mulligan()  # dialogue; game.start() inside
         ui.play()
@@ -118,7 +149,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.pygame:
         from crystalvision.simulation.engine.render import PygameRenderer
 
-        renderer = PygameRenderer(game, render_mode="human")
+        renderer = PygameRenderer(
+            game,
+            render_mode="human",
+            reveal_all=not args.no_reveal,
+            viewer=viewer,
+        )
 
     try:
         steps = 0

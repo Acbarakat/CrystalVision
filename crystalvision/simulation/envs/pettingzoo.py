@@ -2,6 +2,10 @@
 
 The observation is a small numeric summary of the game plus an action mask;
 the action space is a padded Discrete space over the legal actions.
+
+Rendering defaults to reveal-all (both hands visible; debug/spectator only).
+Pass ``reveal_all=False`` and ``viewer`` (a seat index or agent name) to
+render only what that player may see (issue #19, FFTCG CR ver.3.3).
 """
 
 from __future__ import annotations
@@ -41,12 +45,28 @@ class FFTCGAECEnv(AECEnv):
         render_mode: str | None = None,
         seed: int | None = None,
         rules: GameRules | None = None,
+        reveal_all: bool = True,
+        viewer: int | str | None = None,
     ) -> None:
         super().__init__()
         self.decks = decks
         self.rules = rules
         self.seed = seed
         self.render_mode = render_mode
+        if isinstance(viewer, str):
+            if viewer not in PLAYERS:
+                raise ValueError(f"viewer must be one of {PLAYERS}, got {viewer!r}")
+            viewer = PLAYERS.index(viewer)
+        if (not reveal_all or viewer is not None) and (
+            isinstance(viewer, bool)
+            or not isinstance(viewer, int)
+            or not 0 <= viewer < len(PLAYERS)
+        ):
+            raise ValueError(
+                f"viewer must be a seat index or agent name, got {viewer!r}"
+            )
+        self.reveal_all = reveal_all
+        self.viewer = viewer
 
         self.possible_agents = list(PLAYERS)
         self.agents = list(PLAYERS)
@@ -210,7 +230,12 @@ class FFTCGAECEnv(AECEnv):
         if self.renderer is None:
             from ..engine.render import PygameRenderer
 
-            self.renderer = PygameRenderer(self.game, render_mode=self.render_mode)
+            self.renderer = PygameRenderer(
+                self.game,
+                render_mode=self.render_mode,
+                reveal_all=self.reveal_all,
+                viewer=self.viewer,
+            )
         return self.renderer.render()
 
     def close(self) -> None:
@@ -224,5 +249,14 @@ def env(
     render_mode: str | None = None,
     seed: int | None = None,
     rules: GameRules | None = None,
+    reveal_all: bool = True,
+    viewer: int | str | None = None,
 ) -> FFTCGAECEnv:
-    return FFTCGAECEnv(decks, render_mode=render_mode, seed=seed, rules=rules)
+    return FFTCGAECEnv(
+        decks,
+        render_mode=render_mode,
+        seed=seed,
+        rules=rules,
+        reveal_all=reveal_all,
+        viewer=viewer,
+    )

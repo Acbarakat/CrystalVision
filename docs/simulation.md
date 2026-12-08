@@ -124,7 +124,8 @@ independent of it.
   fallbacks. Full printed card text is preserved for rendering; unknown
   printed tokens render safe text.
 - Optional pygame board view (`--pygame`) showing both players' zones,
-  permanents, power/damage and dull state. Revealed hand + field cards render
+  permanents, power/damage and dull state (reveal-all by default; see
+  "Visibility" below for `--no-reveal`). Revealed hand + field cards render
   actual artwork when local images are available, placeholder artwork
   otherwise. `render_card_cost_icons` overlays printed numeric cost + printed
   element icons. Source FFTCG markup PNGs live in
@@ -212,6 +213,71 @@ card-cost-reduction rules. General replacement effects beyond the party-damage
 and optional removal hooks, and a complete player-choice interface remain
 outside the engine's current scope; scripts with clauses requiring those systems
 are explicitly incomplete.
+
+### Visibility: reveal-all vs no-reveal (issue #19)
+
+Every board surface takes the same two settings: `reveal_all` (default
+`True`) and `viewer` (a seat index, required when `reveal_all=False`; an
+invalid seat raises `ValueError`). The policy lives in one place,
+`crystalvision/simulation/render.py` (`card_visible`, `PUBLIC_ZONES`,
+`HIDDEN_ZONES`, `visible_log_entries`); `FFTCGRender.card_identity_visible`
+and `hover_identity_visible` apply it for drawing, hover and applied-effect
+source names, so later zone displays (issue #29) can reuse it.
+
+- **Reveal-all** (`reveal_all=True`): the historical board. Both hands and
+  the Main Deck top are drawn face up, the full game log and action details
+  are shown. Use it only for debugging, hotseat or a trusted spectator: it
+  leaks private information.
+- **No-reveal** (`reveal_all=False, viewer=i`): only what seat `i` may see
+  under FFTCG Comprehensive Rules ver.3.3:
+
+  | Zone | CR v3.3 | No-reveal drawing |
+  | --- | --- | --- |
+  | Own Hand | 7.11.2 (owner sees own) | Face up, hoverable |
+  | Opponent Hand | 7.11.2, 7.6.1 | Card backs only (the count stays visible) |
+  | Main Deck (both) | 7.9.2, 7.6.1 | Card back + `Deck (N)` count |
+  | Field | 7.7.2 | Face up for both players, with power/damage/dull |
+  | Damage Zone | 7.8.3 | Face up, order kept |
+  | Break Zone | 7.10.2 | Face up (top card drawn, count shown) |
+  | Stack | 7.12.2 | Public (the board shows its size only) |
+  | Removed from Play | 7.13.2 | Public, except face-down cards (7.13.3) |
+
+  Public zones show everything except face-down cards (CR 7.6.2); a card
+  object with `face_down=True` in any public zone is drawn as a card back.
+  Hand and Deck stay hidden Zones even when their cards are revealed
+  (CR 7.6.1). LB Decks (7.14) are not modelled and fail closed.
+- **Card backs**: hidden cards use `FFTCGRender.get_card_back(height)`, a
+  surface cached by height only, drawn with no text, code, name, type,
+  cost, power, element or artwork. Hidden card codes never reach
+  `get_card_image`, `get_scaled_card_image`, `get_card_source`,
+  `get_placeholder_image` (which prints the code), cost icons or text
+  rendering, so they cannot appear in image-cache keys or pixels, and they
+  never get hover hit rects.
+- **Game log**: `visible_log_entries` rewrites the entries whose wording
+  depends on hidden cards ("chooses not to find" vs "finds no matching
+  card", CR 15.1.1.8.2; "chooses not to play" vs "no legal card to play from
+  hand") to one neutral phrase. Every other engine log entry names only cards
+  that are searched and so revealed (CR 15.1.1.8.1), played, or moved to or
+  from a public zone. Draws are logged as counts.
+- **PygameUI** (`reveal_all=False`): the viewer is always `human_player`. The
+  action panel and selected-card detail are drawn only while the human seat
+  decides, so an opponent's legal actions and hand cards are never shown.
+- Wiring: `FFTCGRender(..., reveal_all, viewer)` /
+  `render_game(..., reveal_all=, viewer=)`, `PygameRenderer(..., reveal_all,
+  viewer)`, `PygameUI(..., reveal_all)`, the PettingZoo env
+  (`env(..., reveal_all=False, viewer="player_1")`, seat index or agent name),
+  and the CLI: `python -m crystalvision.simulate DECK DECK --pygame
+  --no-reveal [--viewer 1|2]` (`--human` always views as player 1).
+
+Safe to show seat `i` (and anyone allowed to see seat `i`'s hand):
+no-reveal frames for `viewer=i` (`human` window or `rgb_array`) and the
+filtered log. There is no spectator mode that hides both hands: no-reveal
+always shows the viewer's own hand. The CLI text output (`Game.render()`)
+prints counts only. Not safe: anything under reveal-all and `GameState.log`
+read raw. AEC observations and action masks are agent policy and out of
+scope here. The engine keeps no per-viewer reveal state
+for card-specific reveal effects, so no-reveal never shows a hidden-zone
+card because of such an effect.
 
 ### Test coverage
 

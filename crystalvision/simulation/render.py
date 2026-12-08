@@ -130,15 +130,117 @@ def applied_effect_lines(
     return summary, rows
 
 
+# ----------------------------------------------------------------------
+# Visibility policy (issue #19), FFTCG Comprehensive Rules ver.3.3
+# ----------------------------------------------------------------------
+# One shared policy for every rendering surface (board, hover, effect rows,
+# UI log). Zone names match ``PlayerState`` attributes.
+#
+# * CR 7.6.1: Main Deck and Hand are hidden Zones, even when every card in
+#   them has been revealed. CR 7.9.2: nobody sees Main Deck cards.
+#   CR 7.11.2: only the owner sees their own Hand.
+# * CR 7.6.2: public Zones show every card except face-down ones:
+#   Field (7.7.2), Damage Zone (7.8.3), Break Zone (7.10.2), Stack (7.12.2)
+#   and Removed from Play (7.13.2; face-down removed cards carry no card
+#   information, 7.13.3).
+# * LB Decks (7.14) are not modelled by the engine, so they are absent.
+# * Card-specific reveal effects are not modelled per viewer by the engine
+#   (no reveal state exists), so a hidden-Zone card is never shown here.
+# Unknown zones fail closed (hidden).
+PUBLIC_ZONES = frozenset(
+    {
+        "backups",
+        "forwards",
+        "monsters",
+        "damage_zone",
+        "break_zone",
+        "stack",
+        "removed_from_game",
+    }
+)
+HIDDEN_ZONES = frozenset({"hand", "deck"})
+
+
+def validate_viewer(viewer, player_count: int = 2) -> int:
+    """Return ``viewer`` as a seat index, or raise ``ValueError``."""
+    if isinstance(viewer, bool) or not isinstance(viewer, int):
+        raise ValueError(f"viewer must be a seat index, got {viewer!r}")
+    if not 0 <= viewer < player_count:
+        raise ValueError(f"viewer must be in range(0, {player_count}), got {viewer}")
+    return viewer
+
+
+def card_visible(
+    owner: int, zone: str, *, reveal_all: bool, viewer: int | None, card=None
+) -> bool:
+    """Whether ``viewer`` may see the identity of a card in ``owner``'s ``zone``.
+
+    ``reveal_all`` shows everything (debug/hotseat only: it leaks private
+    information). Otherwise public Zones show face-up cards, a Hand is shown
+    only to its owner, and every other zone (Main Deck, unknown) is hidden.
+    """
+    if reveal_all:
+        return True
+    if zone in PUBLIC_ZONES:
+        return not getattr(card, "face_down", False)  # CR 7.6.2, 7.13.3
+    if zone == "hand":
+        return viewer == owner  # CR 7.11.2
+    return False  # CR 7.9.2 Main Deck; unknown zones fail closed
+
+
+# Game-log phrases whose wording depends on hidden information: whether a
+# Main Deck held a matching card (CR 15.1.1.8.2 allows choosing not to find)
+# or whether a Hand held a playable card. Every other engine log entry names
+# only cards that are revealed (searched, CR 15.1.1.8.1), played, or moved
+# to or from a public Zone, so it stays visible.
+_HIDDEN_LOG_PHRASES = (
+    (re.compile(r"(chooses not to find|finds no matching card)$"), "finds no card"),
+    (
+        re.compile(r": (?:no legal card to play from hand|.+ chooses not to play)$"),
+        ": plays no card from hand",
+    ),
+)
+
+
+def visible_log_entries(entries, *, reveal_all: bool) -> list[str]:
+    """Game-log entries safe to show when ``reveal_all`` is off.
+
+    The same text is produced for every viewer, so it is also safe for a
+    spectator. Reveal-all returns the entries unchanged.
+    """
+    entries = [str(entry) for entry in entries]
+    if reveal_all:
+        return entries
+    safe = []
+    for entry in entries:
+        for pattern, replacement in _HIDDEN_LOG_PHRASES:
+            entry = pattern.sub(replacement, entry)
+        safe.append(entry)
+    return safe
+
+
 class FFTCGRender:
     """Pygame renderer for FFTCG game states.
 
     Consumes a small read-only view (``GameStateView``) rather than importing
     any engine or environment internals. Cached surfaces are treated as
     immutable: callers always receive scaled copies.
+
+    Visibility (issue #19): ``reveal_all=True`` (the default, and the
+    historical behaviour) draws every card, including both hands and the
+    Main Deck top; it is for debugging/hotseat only and leaks private
+    information. ``reveal_all=False`` with ``viewer=i`` draws only what seat
+    ``i`` may see under CR ver.3.3 (see :func:`card_visible`): hidden cards
+    become a generic card back that carries no card information.
     """
 
-    def __init__(self, screen_height: int, render_mode: str) -> None:
+    def __init__(
+        self,
+        screen_height: int,
+        render_mode: str,
+        reveal_all: bool = True,
+        viewer: int | None = None,
+    ) -> None:
         self.screen_height = screen_height
         self.render_mode = render_mode
         # Hover inspection (issue #20). ``card_hit_rects`` holds one
@@ -159,12 +261,13 @@ class FFTCGRender:
         self.hover_preview = True
         self.preview_height: int | None = None
         self.last_preview_rect: pygame.Rect | None = None
-        # Visibility hook for the reveal-all / no-reveal work (issue #19).
-        # ``reveal_all`` (the current renderer behaviour) exposes both hands;
-        # otherwise only ``viewer``'s own hand is inspectable. Hidden zones
-        # (the deck) are never recorded for hover in either mode.
+        # Visibility (issue #19). ``reveal_all`` (the historical behaviour)
+        # draws both hands and the deck top; otherwise only what ``viewer``
+        # may see is drawn. The deck is never recorded for hover in either
+        # mode. Checked again by every ``render_game``.
         self.reveal_all = True
         self.viewer: int | None = None
+        self.set_visibility(reveal_all, viewer)
         # Fonts are needed for placeholders and labels; this does not
         # create a display, so rgb_array stays headless.
         pygame.font.init()
@@ -174,6 +277,13 @@ class FFTCGRender:
             f"<FFTCGRender (size: {self.screen_height}x{self.screen_width}, "
             f"render_mode: {self.render_mode})>"
         )
+
+    def set_visibility(self, reveal_all: bool = True, viewer: int | None = None):
+        """Select reveal-all or no-reveal for ``viewer`` (validated)."""
+        if not reveal_all or viewer is not None:
+            viewer = validate_viewer(viewer, len(self.possible_agents))
+        self.reveal_all = bool(reveal_all)
+        self.viewer = viewer
 
     @cached_property
     def screen(self) -> pygame.Surface:
@@ -324,10 +434,46 @@ class FFTCGRender:
         )
 
     @cache
+    def get_card_back(self, height: int) -> pygame.Surface:
+        """Generic card back for hidden cards, ``height`` pixels tall.
+
+        Cached by height only and drawn without any text, so it carries no
+        card code, name, type, cost, power, element or artwork. The width
+        matches a board card of the same height. Shared: copy before drawing.
+        """
+        height = max(1, int(height))
+        width = max(1, int(height * 142 / 197))
+        surface = pygame.Surface((width, height))
+        surface.fill((28, 36, 72))
+        inset = max(1, height // 14)
+        pygame.draw.rect(surface, (214, 177, 92), surface.get_rect(), max(1, inset))
+        inner = surface.get_rect().inflate(-4 * inset, -4 * inset)
+        if inner.width > 0 and inner.height > 0:
+            pygame.draw.rect(surface, (60, 74, 128), inner, max(1, inset // 2))
+            cx, cy = surface.get_rect().center
+            rx, ry = max(1, inner.width // 3), max(1, inner.height // 4)
+            pygame.draw.polygon(
+                surface,
+                (150, 190, 235),
+                [(cx, cy - ry), (cx + rx, cy), (cx, cy + ry), (cx - rx, cy)],
+            )
+        return surface
+
+    def blit_card_back(self, x: int, y: int, height: int) -> int:
+        """Draw a hidden card (never recorded for hover); return its width."""
+        image = self.get_card_back(height)
+        self.screen.blit(image, (x, y))
+        return image.get_width()
+
+    @cache
     def get_placeholder_image(
         self, card_code: str, height: int = 250
     ) -> pygame.Surface:
-        """Draw a placeholder natively at ``height`` (179:250 aspect)."""
+        """Draw a placeholder natively at ``height`` (179:250 aspect).
+
+        It prints ``card_code``, so it is only for visible cards; hidden
+        cards use :meth:`get_card_back`.
+        """
         unit = height / 250
         surface = pygame.Surface((max(1, int(179 * unit)), height))
         surface.fill((55, 55, 70))
@@ -614,22 +760,33 @@ class FFTCGRender:
     # ------------------------------------------------------------------
     # Hover inspection (issue #20)
     # ------------------------------------------------------------------
-    PUBLIC_HOVER_ZONES = frozenset(
-        {"backups", "forwards", "monsters", "damage_zone", "break_zone"}
-    )
+    PUBLIC_HOVER_ZONES = PUBLIC_ZONES
 
-    def hover_identity_visible(self, player_index: int, zone: str) -> bool:
+    def card_identity_visible(self, player_index: int, zone: str, card=None) -> bool:
+        """Whether a card in ``zone`` of ``player_index`` is drawn face up.
+
+        Applies the shared :func:`card_visible` policy for the current
+        ``reveal_all`` / ``viewer``.
+        """
+        return card_visible(
+            player_index,
+            zone,
+            reveal_all=self.reveal_all,
+            viewer=self.viewer,
+            card=card,
+        )
+
+    def hover_identity_visible(self, player_index: int, zone: str, card=None) -> bool:
         """Whether cards in ``zone`` of ``player_index`` may be inspected.
 
-        Public zones are always inspectable. Hands are inspectable under
-        reveal-all, or for the viewer's own hand. Anything else (the deck)
-        never records an identity, so hover cannot leak it.
+        Face-up cards in public zones are always inspectable. Hands are
+        inspectable under reveal-all, or for the viewer's own hand. The deck
+        never records an identity (even under reveal-all), so hover cannot
+        leak it.
         """
-        if zone in self.PUBLIC_HOVER_ZONES:
-            return True
-        if zone == "hand":
-            return self.reveal_all or self.viewer == player_index
-        return False
+        if zone not in PUBLIC_ZONES and zone != "hand":
+            return False
+        return self.card_identity_visible(player_index, zone, card)
 
     def clear_hover(self) -> None:
         """Forget all recorded hit rects and the last preview rect."""
@@ -669,9 +826,9 @@ class FFTCGRender:
         """Whether the viewer may see ``effect``'s source card (issue #19).
 
         A source is nameable only while its card object sits in a zone
-        ``hover_identity_visible`` allows (field, Damage/Break Zone, or a
-        visible hand). Anything else (deck, an unseen hand, removed from
-        game, unknown) yields a generic row.
+        ``hover_identity_visible`` allows (field, Damage/Break Zone, face-up
+        Removed from Play, or a visible hand). Anything else (deck, an unseen
+        hand, unknown) yields a generic row.
         """
         card = getattr(effect, "source_card", None)
         if card is None:
@@ -681,9 +838,9 @@ class FFTCGRender:
             for zone in ("forwards", "backups", "monsters"):
                 if any(p.card is card for p in getattr(player, zone, ())):
                     return self.hover_identity_visible(index, zone)
-            for zone in ("damage_zone", "break_zone", "hand"):
+            for zone in ("damage_zone", "break_zone", "removed_from_game", "hand"):
                 if any(c is card for c in getattr(player, zone, ())):
-                    return self.hover_identity_visible(index, zone)
+                    return self.hover_identity_visible(index, zone, card)
         return False
 
     def effect_lines_for(self, permanent) -> tuple[list[str], list[str]]:
@@ -1222,7 +1379,14 @@ class FFTCGRender:
         return distance
 
     def render_game(
-        self, state, power_of=None, hover_pos=None, applied_effects=None
+        self,
+        state,
+        power_of=None,
+        hover_pos=None,
+        applied_effects=None,
+        *,
+        reveal_all: bool | None = None,
+        viewer: int | None = None,
     ) -> None:
         """Render a ``GameState`` from the basic engine.
 
@@ -1238,7 +1402,17 @@ class FFTCGRender:
         ``applied_effects`` (normally ``Game.applied_effects``) lets the
         hover preview list each field permanent's applied effects; it never
         changes the board drawing itself.
+
+        ``reveal_all`` / ``viewer``, when given, switch the renderer's
+        visibility mode (see :meth:`set_visibility`); otherwise the current
+        mode is used. No-reveal raises ``ValueError`` for an invalid seat.
         """
+        if reveal_all is not None:
+            self.set_visibility(reveal_all, viewer)
+        elif viewer is not None:
+            self.set_visibility(self.reveal_all, viewer)
+        if not self.reveal_all:
+            validate_viewer(self.viewer, len(state.players))
         self.clear_hover()
         self._state = state
         self._power_of = power_of
@@ -1287,11 +1461,16 @@ class FFTCGRender:
         # Hand
         y = self._row_y(i, 42, 84)
         x = 20
-        hand_visible = self.hover_identity_visible(i, "hand")
+        hand_visible = self.card_identity_visible(i, "hand")
+        hand_hover = self.hover_identity_visible(i, "hand")
         for card in player.hand:
             x += 36
             card_x = x
-            self.blit_card(card.code, card_x, y, 84, card if hand_visible else None)
+            if not hand_visible:
+                # CR 7.11.2: another player's Hand shows card backs only.
+                self.blit_card_back(card_x, y, 84)
+                continue
+            self.blit_card(card.code, card_x, y, 84, card if hand_hover else None)
             self.render_card_cost_icons(card, card_x + 2, y + 2, 84)
 
         # Field
@@ -1306,9 +1485,14 @@ class FFTCGRender:
             self.blit_text(label, 10, y + height // 3, size=18, color=(200, 200, 200))
             x = 120
             zone = label.lower()
-            visible = self.hover_identity_visible(i, zone)
             for permanent in permanents:
                 card_x = x
+                if not self.card_identity_visible(i, zone, permanent.card):
+                    # Face-down card in a public Zone (CR 7.6.2): no card
+                    # information at all. The engine does not model these.
+                    x += self.blit_card_back(card_x, y, height) + 6
+                    continue
+                visible = self.hover_identity_visible(i, zone, permanent.card)
                 width = self.blit_card(
                     permanent.card.code,
                     card_x,
@@ -1351,28 +1535,38 @@ class FFTCGRender:
         # Damage zone, deck and break zone near the center line
         y = self._row_y(i, distance + 6, 60)
         x = 20
-        damage_visible = self.hover_identity_visible(i, "damage_zone")
         for card in player.damage_zone:
             x += 24
-            self.blit_card(card.code, x, y, 54, card if damage_visible else None)
+            if not self.card_identity_visible(i, "damage_zone", card):
+                self.blit_card_back(x, y, 54)
+                continue
+            hover = self.hover_identity_visible(i, "damage_zone", card)
+            self.blit_card(card.code, x, y, 54, card if hover else None)
         self.blit_text(f"Damage ({player.damage})", x + 60, y + 18, size=20)
 
         deck_x = self.screen_width - 300
         if player.deck:
-            # Hidden zone: drawn as today, but never recorded for hover.
-            self.blit_card(player.deck[0].code, deck_x, y, 54)
+            if self.card_identity_visible(i, "deck"):
+                # Reveal-all only: drawn as before, never recorded for hover.
+                self.blit_card(player.deck[0].code, deck_x, y, 54)
+            else:
+                # CR 7.9.2: the Main Deck is hidden from everyone.
+                self.blit_card_back(deck_x, y, 54)
         self.blit_text(f"Deck ({len(player.deck)})", deck_x, y + 58, size=18)
 
         break_x = self.screen_width - 160
         if player.break_zone:
             top = player.break_zone[-1]
-            self.blit_card(
-                top.code,
-                break_x,
-                y,
-                54,
-                top if self.hover_identity_visible(i, "break_zone") else None,
-            )
+            if self.card_identity_visible(i, "break_zone", top):
+                self.blit_card(
+                    top.code,
+                    break_x,
+                    y,
+                    54,
+                    top if self.hover_identity_visible(i, "break_zone", top) else None,
+                )
+            else:
+                self.blit_card_back(break_x, y, 54)
         self.blit_text(f"Break ({len(player.break_zone)})", break_x, y + 58, size=18)
 
 
