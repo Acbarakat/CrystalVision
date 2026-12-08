@@ -102,6 +102,18 @@ class PygameUI:
         self.selected = 0
         self.row_rects: list = []
 
+        # CR 7.7.4/12.4.8: on Backup overflow, the controller chooses which
+        # extra Backup(s) enter the Break Zone. Preserve any caller selector;
+        # replace only this UI's human-seat routing, not opponent selection.
+        original_backup_overflow_selector = game.backup_overflow_selector
+
+        def select_backup_overflow(game, player_index, choices):
+            if player_index == self.human_player and self.choice_agent is None:
+                return self._choose_backup_overflow(choices)
+            return original_backup_overflow_selector(game, player_index, choices)
+
+        game.backup_overflow_selector = select_backup_overflow
+
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
@@ -240,6 +252,76 @@ class PygameUI:
                 if rect.collidepoint(event.pos):
                     self.selected = index
         return False, None
+
+    def _draw_backup_overflow_panel(self, choices: Sequence, selected: int) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+        panel_width = min(760, width - 80)
+        panel_height = min(height - 80, len(choices) * ROW_HEIGHT + 120)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 220))
+        screen.blit(panel, (x, y))
+        self.renderer.inner.blit_text(
+            "Choose which extra Backup(s) break", x + 16, y + 10, size=22
+        )
+        self.renderer.inner.blit_text(
+            "Choose one Backup; reduction repeats for each extra.",
+            x + 16,
+            y + 38,
+            size=15,
+            color=(220, 220, 215),
+        )
+
+        rows: list[pygame.Rect] = []
+        for index, permanent in enumerate(choices):
+            row = pygame.Rect(
+                x + 10,
+                y + 62 + index * ROW_HEIGHT,
+                panel_width - 20,
+                ROW_HEIGHT,
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            card = permanent.card
+            label = f"{card.code} {card.name} - {card.card_type} - cost {card.cost}"
+            if permanent.dull:
+                label += " - dull"
+            self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
+        return rows
+
+    def _choose_backup_overflow(self, choices: Sequence) -> object:
+        """Ask the human controller which breakable Backup is the extra."""
+        pygame = self.renderer.pygame
+        selected = 0
+        while True:
+            self._draw()
+            rows = self._draw_backup_overflow_panel(choices, selected)
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return choices[0]
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return choices[0]
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % len(choices)
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % len(choices)
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    return choices[selected]
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        return choices[index]
 
     def _payment_picker(self, action: PlayCard | ActivateAbility) -> Payment | None:
         """Let the human declare CP sources and then select the CP to spend."""

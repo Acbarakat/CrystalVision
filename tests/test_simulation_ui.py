@@ -363,3 +363,76 @@ def test_start_with_mulligan_requires_not_started(monkeypatch):
             ui.start_with_mulligan()
     finally:
         ui.renderer.pygame.quit()
+
+
+def test_backup_overflow_human_routing_and_opponent_fallback(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        choices = tuple(
+            Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(2)
+        )
+        seen = []
+
+        def choose_human(offered):
+            seen.append(offered)
+            return offered[1]
+
+        monkeypatch.setattr(ui, "_choose_backup_overflow", choose_human)
+        assert game.backup_overflow_selector(game, 0, choices) is choices[1]
+        assert seen == [choices]
+        assert game.backup_overflow_selector(game, 1, choices) is choices[0]
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_backup_overflow_does_not_override_choice_agent(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=RandomAgent(seed=1), ai_delay_ms=0, end_delay_ms=0)
+    try:
+        choices = tuple(
+            Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(2)
+        )
+
+        def fail_human_overlay(_choices):
+            raise AssertionError("automated controllers must not open human overlay")
+
+        monkeypatch.setattr(ui, "_choose_backup_overflow", fail_human_overlay)
+        assert game.backup_overflow_selector(game, 0, choices) is choices[0]
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_backup_overflow_keyboard_selects_correct_backup(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        choices = tuple(
+            Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(3)
+        )
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(
+            ui, "_draw_backup_overflow_panel", lambda *_args, **_kwargs: []
+        )
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+
+        assert ui._choose_backup_overflow(choices) is choices[1]
+    finally:
+        ui.renderer.pygame.quit()

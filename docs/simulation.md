@@ -63,8 +63,12 @@ independent of it.
   field limits (five Backups, one per name, one Light/Dark). At Backup
   overflow the controller chooses which extras enter the Break Zone (CR
   7.7.4/12.4.8); `Game.backup_overflow_selector` supplies that choice, with a
-  deterministic first-legal fallback. Reduction stops safely if no Backup can
-  currently break, but does not silently claim invalid overflow is resolved.
+  deterministic first-legal fallback. In Pygame human play
+  (`choice_agent=None`), a choice panel lets the controller pick which
+  breakable Backup is extra; reduction repeats for multiple extras. Automated
+  or caller-provided controllers keep their existing selection hook.
+  Reduction stops safely if no Backup can currently break, but does not
+  silently claim invalid overflow is resolved.
 - Combat: attack declaration, blockers, simultaneous damage, First Strike,
   Brave, Haste, break at damage >= power.
 - Loss conditions: 7 damage, drawing from an empty deck, taking damage with
