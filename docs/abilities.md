@@ -170,3 +170,17 @@ these hooks, a full player-choice UI for
 searches and multi-target effects, and full response-priority stack windows.
 Scripts depending on those mechanics must be treated as incomplete until those
 shared rules are implemented.
+
+### Cast history and non-CP costs (1-013H, 1-043H, 1-082R, 1-020R, 1-022R, 1-078C, 1-111C)
+
+- "If you have cast [Card Name (X)] this turn": `Game.cast_this_turn(player, name)`,
+  exposed to Lua as `ctx:cast_this_turn(name)`. Only Summons are cast; the
+  record is per controller and pruned at the end phase.
+- "The cost required to cast [Card Name (X)] is reduced by N (it cannot become 0)":
+  `summon_cost_reduction = { card_name = "X", amount = N, floor = 1 }`.
+- "Discard 1 card from your hand" as an activation cost: `discard_cost = true`
+  (`Payment.cost_discard`, any card, distinct from CP/Special discards).
+- 《X》 cost: `x_cost = true`; `ctx:x_value()` is the extra CP paid.
+- Up to four activated abilities per Character (`activated`..`activated4`).
+- Printed keywords are read from keyword paragraphs only, not from sentences
+  such as "gains First Strike until the end of the turn".

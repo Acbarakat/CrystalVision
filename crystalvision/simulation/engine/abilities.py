@@ -698,11 +698,21 @@ class LuaEffectContext:
         controller: int,
         source: Permanent | Card,
         event: GameEvent | None = None,
+        x_value: int = 0,
     ) -> None:
         self.game = game
         self.controller = controller
         self.source_card = source
         self.event = event
+        self.x = int(x_value)
+
+    def x_value(self) -> int:
+        """The X paid for a 《X》 ability cost (0 when the cost has no X)."""
+        return self.x
+
+    def cast_this_turn(self, name: str | None = None) -> bool:
+        """True if the controller cast a Summon (Card Name ``name``) this turn."""
+        return self.game.cast_this_turn(self.controller, name)
 
     def source(self) -> LuaTarget | None:
         if not isinstance(self.source_card, Permanent):
@@ -1967,8 +1977,9 @@ def run_lua_effect(
     controller: int,
     source: Permanent | Card,
     event: GameEvent | None = None,
+    x_value: int = 0,
 ) -> None:
-    handler(LuaEffectContext(game, controller, source, event))
+    handler(LuaEffectContext(game, controller, source, event, x_value))
 
 
 # Cards normally live as Lua scripts in crystalvision/simulation/cards/.
@@ -2528,6 +2539,8 @@ def activated_actions(
                 ),
                 sacrifice_backup=lua_ability.sacrifice_backup,
                 player_index=controller,
+                discard_cost=lua_ability.discard_cost,
+                x_cost=lua_ability.x_cost,
             )
             if payments:
                 add_activation(lua_ability.id, None, None)
@@ -2601,6 +2614,8 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
         special_discard_name=source.card.name if special_discard else None,
         sacrifice_backup=bool(lua_ability and lua_ability.sacrifice_backup),
         player_index=action.source.player,
+        discard_cost=bool(lua_ability and lua_ability.discard_cost),
+        x_cost=bool(lua_ability and lua_ability.x_cost),
     ):
         raise ValueError("The ability cost cannot be paid")
 
@@ -2613,6 +2628,9 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
         paid_details.append(
             f"discard {special_card.code} {special_card.name} for Special"
         )
+    if payment.cost_discard is not None:
+        discarded = player.hand[payment.cost_discard]
+        paid_details.append(f"discard {discarded.code} {discarded.name}")
     if payment.sacrifice_backup is not None:
         sacrificed = player.backups[payment.sacrifice_backup]
         paid_details.append(f"sacrifice {sacrificed.card.code} {sacrificed.card.name}")
@@ -2639,8 +2657,12 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
             LuaTarget(game, source, controller).discard_source()
         handler = lua_ability.handler
 
+        x_value = (
+            max(0, len(payment.spent_cp) - len(cp_cost)) if lua_ability.x_cost else 0
+        )
+
         def resolve() -> None:
-            run_lua_effect(game, handler, controller, source)
+            run_lua_effect(game, handler, controller, source, x_value=x_value)
 
     else:
         pending = PendingAbility(

@@ -72,6 +72,8 @@ class LuaActivatedAbility:
     once_per_turn: bool = False
     special_discard: bool = False
     sacrifice_backup: bool = False
+    discard_cost: bool = False
+    x_cost: bool = False
     min_controller_damage: int = 0
     turn_only: bool = False
     window: str | None = None
@@ -184,7 +186,7 @@ class LuaCardRegistry:
         }
 
         activated_list = []
-        for key in ("activated", "activated2", "activated3"):
+        for key in ("activated", "activated2", "activated3", "activated4"):
             activated_data = result[key]
             if activated_data is not None:
                 activated_list.append(
@@ -201,6 +203,8 @@ class LuaCardRegistry:
                         once_per_turn=bool(activated_data["once_per_turn"]),
                         special_discard=bool(activated_data["special_discard"]),
                         sacrifice_backup=bool(activated_data["sacrifice_backup"]),
+                        discard_cost=bool(activated_data["discard_cost"]),
+                        x_cost=bool(activated_data["x_cost"]),
                         min_controller_damage=int(
                             activated_data["min_controller_damage"] or 0
                         ),

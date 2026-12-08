@@ -189,11 +189,29 @@ deterministic first-legal fallback. Printed per-card restrictions not listed
 above remain card-script checks; verify printed `you may` separately from
 `you may search up to`.
 
-Scripts may declare `activated`, `activated2` and `activated3` to expose
-multiple abilities on one Character; the original `activated` identifier
+Scripts may declare `activated`, `activated2`, `activated3` and `activated4`
+to expose multiple abilities on one Character (1-022R Firion has four); the original `activated` identifier
 remains stable. `min_controller_damage` declares a minimum damage-zone count.
 `sacrifice_backup` adds a Backup sacrificed as an activation cost; Special
 discard costs match a same-name card across printings.
+`discard_cost = true` adds a generic "discard 1 card from your hand" cost: the
+payer picks any hand card (`Payment.cost_discard`), which cannot also be a CP
+discard or Special discard (1-078C Ninja). `x_cost = true` is a 《X》 cost: the
+payment spends any number of CP beyond the fixed `cp_cost` and the handler
+reads it with `ctx:x_value()` (1-111C Tama plays a Character of cost X or less);
+headless payment enumeration offers X from 0 to the highest hand cost, while
+explicit payments may declare any X.
+
+**Cast history.** The engine records every Summon cast (from hand or by an
+effect) per controller for the current turn (`Game.cast_history`, pruned in the
+end phase). `ctx:cast_this_turn("Brynhildr")` is true when the ability's
+controller cast a Summon with that Card Name this turn (all printings, case
+insensitive); `ctx:cast_this_turn()` matches any Summon (1-013H Sazh, 1-043H
+Snow, 1-082R Hope). `summon_cost_reduction` also accepts `card_name` (alongside
+`element`); its `floor = 1` encodes "it cannot become 0" (1-020R Fang reduces
+[Card Name (Bahamut)] by 2). Printed keywords are detected from the keyword
+paragraph(s) of the card text only, so "gains First Strike" inside an ability
+sentence does not give the card the keyword permanently.
 
 An activated ability may set `window` to restrict when it can be used.
 Omitting `window` makes an ordinary action/Special ability: the turn player
