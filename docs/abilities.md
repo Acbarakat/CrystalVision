@@ -85,9 +85,9 @@ resolve top. Both pass with an empty stack: end the step/phase.
   resolution; field abilities affect cards that arrive later (11.12.4).
 - Apply order: control -> text -> type/job -> other -> power; dependencies
   before dependents, otherwise timestamps (11.12.4.6-.13).
-- Engine shape: `derive(card, state)` as a pure function over the active
-  effect list, consulted before legality, targeting, power and damage. Never
-  store current power as mutable state.
+- Engine shape: continuous power bonuses are derived by `Game.power_of` over
+  field sources and queried before block legality, combat damage, damage
+  prevention and break checks. Never store continuous power as mutable state.
 - Restrictions are queries, not flags ("cannot attack/block/be chosen").
 - Loop-changing keywords: Brave, Haste, First Strike, Freeze.
 
@@ -134,3 +134,26 @@ resolve top. Both pass with an empty stack: end the step/phase.
 14. Failed costs rewind the whole activation; nothing triggers.
 15. Priority windows should be modelled as pass/pass even when nobody can
     act, so Summons slot in later without rewriting the phase machine.
+
+## Opus I engine additions
+
+Lua effects can filter Forward choices by controller, cost, damage, dullness
+or activity, and Backup choices by controller and cost. The context can
+recover a Character from the Break Zone, search by name/type/category, remove
+the deck's top card, play an eligible Summon for no cost, and freeze other
+Forwards. Up to three activations per card are supported, including a minimum
+controller damage condition, Backup sacrifice costs and same-name Special
+discards across printings. New block and opponent-damage events cover the
+corresponding trigger windows. Combat and effect damage pass through common
+prevention hooks for Gordon's next damage shield and Minwu's below-power
+prevention. Card-specific rule hooks implement Cosmos/Chaos' Light/Dark and
+CP exceptions, Ultimecia's entry dulling, and the cost reductions on Alma,
+Cloud, Lightning and Tidus.
+
+The engine now supports party attacks, a simplified replacement hook for
+Knight's party damage prevention, and activation windows for abilities used
+while attacking or blocking. It still lacks general replacement effects beyond
+the optional Character-to-removal replacement hook, a full player-choice UI for
+searches and multi-target effects, and full response-priority stack windows.
+Scripts depending on those mechanics must be treated as incomplete until those
+shared rules are implemented.

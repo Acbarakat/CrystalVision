@@ -146,12 +146,18 @@ class FFTCGAECEnv(AECEnv):
         actions = []
         for action in self.game.legal_actions():
             if isinstance(action, (PlayCard, ActivateAbility)):
+                payer = (
+                    action.source.player
+                    if isinstance(action, ActivateAbility)
+                    else self.game.state.turn_player
+                )
                 actions.extend(
                     replace(action, payment=payment)
                     for payment in self.game.payment_options_for_spec(
                         self.game.payment_spec_for_action(action),
                         include_extra_sources=True,
                         limit=1024,
+                        player_index=payer,
                     )
                 )
             else:

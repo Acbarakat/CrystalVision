@@ -21,6 +21,7 @@ class Payment:
     discard_elements: tuple[str, ...] = ()
     spent_cp: tuple[str, ...] = ()
     special_discard: int | None = None
+    sacrifice_backup: int | None = None
 
     def __bool__(self) -> bool:
         return bool(
@@ -28,6 +29,7 @@ class Payment:
             or self.discards
             or self.spent_cp
             or self.special_discard is not None
+            or self.sacrifice_backup is not None
         )
 
 
@@ -40,6 +42,8 @@ class PaymentSpec:
     excluded_hand: int | None = None
     excluded_backup: int | None = None
     special_discard_code: str | None = None
+    special_discard_name: str | None = None
+    sacrifice_backup: bool = False
 
 
 @dataclass(frozen=True)
@@ -51,6 +55,13 @@ class PlayCard:
 @dataclass(frozen=True)
 class Attack:
     forward_index: int
+
+
+@dataclass(frozen=True)
+class PartyAttack:
+    """Declare a party attack with two or more active Forwards (CR 10.1.2)."""
+
+    forward_indices: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -68,4 +79,4 @@ class EndTurn:
     """Move to the next player's turn."""
 
 
-Action = PlayCard | Attack | Block | Pass | EndTurn
+Action = PlayCard | Attack | PartyAttack | Block | Pass | EndTurn

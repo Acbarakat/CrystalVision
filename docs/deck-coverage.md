@@ -147,7 +147,8 @@ is `《S》`; see blocked #4).
     text** ("If a Forward forming a party with Knight is dealt damage, the
     damage becomes 0 instead"; the old "Forwards forming a party with
     Knight don't receive any damage" is superseded). The shield protects
-    other party members, not Knight, and needs party + replacement effects.
+    other party members, not Knight; party attacks and this replacement
+    effect are implemented.
 12. **Damage prevention.** "damage becomes 0 instead" replacement effects
     (CR 11.11.3, 12.4.5). *Cards:* 1-165C Knight.
 13. **EX Burst.** Damage-zone triggers with optional resolution (CR 6.5.2.1,
@@ -182,8 +183,8 @@ Tifa, 1-190S Bahamut Fury, 1-197S Brother, 1-198S Valefor, 1-199S Paine,
   separately verified against CR 11.2.
 - EX Burst appears on 8 unique deck cards; base effects can be implemented
   first.
-- "Party" is the only big combat feature in a starter deck (1-165C Knight);
-  everything else is standard.
+- Party combat (1-165C Knight) is supported, including multi-Forward attacks
+  and Knight's replacement effect; everything else is standard.
 
 ## Full Opus I starter inventory
 

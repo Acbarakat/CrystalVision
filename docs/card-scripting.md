@@ -125,3 +125,50 @@ memory/CPU/instructions, and never expose raw mutable engine objects.
 `RestrictedPython`, `asteval` and `simpleeval` are not security boundaries;
 for untrusted card scripts prefer data-only effects, trusted handlers, or
 isolated processes/containers.
+
+## Current Lua API additions
+
+The context now also supports filtered Forward and Backup choices, card name
+and type/category deck searches, Break Zone recovery, opponent discard,
+mandatory and optional discard, deck-top removal, free Summon play, and
+freezing other Forwards. Targets expose `prevent_break`,
+`prevent_next_damage`, `set_power` and `has_element`. Forward filters accept
+`damaged`, `dull` or `active`; Backup filters accept minimum and maximum cost.
+Unless a caller supplies choice callbacks, selectors use the first legal
+choice. That deterministic default is for headless simulation and does not
+model player choice strategy.
+
+Scripts may declare `activated`, `activated2` and `activated3` to expose
+multiple abilities on one Character; the original `activated` identifier
+remains stable. `min_controller_damage` declares a minimum damage-zone count.
+`sacrifice_backup` adds a Backup sacrificed as an activation cost; Special
+discard costs match a same-name card across printings.
+
+An activated ability may set `window` to restrict when it can be used.
+`window = "attack_declaration"` exposes it to the turn player after they
+declare an attack and before the defender chooses a blocker (1-209S Maqui);
+`window = "block_response"` exposes it after a blocker is declared, for
+abilities usable while attacking or blocking (1-112R Delita, 1-194S Snow).
+Omitting `window` keeps the Main/Attack phase activated-ability window.
+Window abilities can still declare `dull_source`, `special_discard`,
+`sacrifice_backup` and `condition`. The Lua context also exposes
+`is_party_attack`, `source_is_attacker`, `source_is_blocker`, `has_blocker`,
+`attacking_forward`, `blocking_forward`, `has_attacking_element`,
+`choose_element` and targets expose `set_named_element`. The
+`on_attack_phase_start` handler fires once for the turn player when the Attack
+Phase begins (1-173C Mime). A script can set `party_damage_zero = true` to
+prevent damage to the *other* Forwards in a party with it (1-165C/1-166C
+Knight). Party attacks themselves are declared with the engine `PartyAttack`
+action and can be detected in `on_attack` through `is_party_attack`.
+
+`power_grants` declares continuous power bonuses filtered by element or job.
+Its `scale` field supports `backups`, `other_forwards` and `self` for
+source-dependent bonuses, and `control_name` can gate a grant on another card. The engine derives these values through `Game.power_of`, which is used
+for combat, damage prevention and break checks. `gained_elements` adds static
+elements to the scripted permanent while it is on the field. The context also
+supports `remove_all_forwards_from_game`, `put_top_card_on_bottom`, and targets
+support `remove_from_game`. Cards with `replace_break_zone_with_removal = true`
+can replace Character moves to the Break Zone through the optional-effect
+selector.
+The Lua layer remains trusted first-party code, and these additions do not
+change the sandboxing limitations above.

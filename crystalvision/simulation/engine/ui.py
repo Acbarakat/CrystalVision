@@ -12,7 +12,16 @@ from dataclasses import replace
 from typing import Sequence
 
 from .abilities import ActivateAbility
-from .actions import Action, Attack, Block, EndTurn, Pass, Payment, PlayCard
+from .actions import (
+    Action,
+    Attack,
+    Block,
+    EndTurn,
+    PartyAttack,
+    Pass,
+    Payment,
+    PlayCard,
+)
 from .agents import RandomAgent
 from .render import PygameRenderer
 from .rules import Game
@@ -38,6 +47,11 @@ def action_label(game: Game, action: Action) -> str:
         case Attack():
             card = player.forwards[action.forward_index].card
             return f"Attack with {card.code} {card.name}"
+        case PartyAttack():
+            codes = ", ".join(
+                player.forwards[index].card.code for index in action.forward_indices
+            )
+            return f"Party attack with {codes}"
         case Block():
             card = game.opponent().forwards[action.forward_index].card
             return f"Block with {card.code} {card.name}"
@@ -368,10 +382,10 @@ class PygameUI:
                     key = (row["kind"], row["index"])
                     if row["kind"] == "special":
                         checked = special_discard == row["index"]
-                        label = f"[{ 'x' if checked else ' ' }] {row['label']}"
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
                     else:
                         checked = key in selected_sources
-                        label = f"[{ 'x' if checked else ' ' }] {row['label']}"
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
                         if checked:
                             amount = (
                                 1
@@ -389,7 +403,7 @@ class PygameUI:
                 rows = [
                     {
                         "label": (
-                            f"[{ 'x' if index in selected_tokens else ' ' }] Spend "
+                            f"[{'x' if index in selected_tokens else ' '}] Spend "
                             f"{token['element']} CP from {token['source']}"
                         )
                     }
