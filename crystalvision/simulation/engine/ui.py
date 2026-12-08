@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Sequence
 
-from .abilities import ActivateAbility
+from .abilities import ActivateAbility, PermanentRef
 from .actions import (
     Action,
     Attack,
@@ -113,6 +113,15 @@ class PygameUI:
             return original_backup_overflow_selector(game, player_index, choices)
 
         game.backup_overflow_selector = select_backup_overflow
+
+        original_target_selector = game.ability_resolver.target_selector
+
+        def select_target(game, controller, source, refs):
+            if controller == self.human_player and self.choice_agent is None:
+                return self._choose_permanent(refs, source)
+            return original_target_selector(game, controller, source, refs)
+
+        game.ability_resolver.target_selector = select_target
 
     # ------------------------------------------------------------------
     # Drawing
@@ -253,6 +262,106 @@ class PygameUI:
                     self.selected = index
         return False, None
 
+    def _draw_permanent_choice_panel(
+        self, references: Sequence[PermanentRef], selected: int, source
+    ) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+        panel_width = min(860, width - 80)
+        panel_height = min(height - 80, len(references) * ROW_HEIGHT + 150)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+
+        source_card = source.card if hasattr(source, "card") else source
+        source_code = getattr(source_card, "code", "?")
+        source_name = getattr(source_card, "name", source_code)
+        printed = getattr(source_card, "text", "") or ""
+        printed = printed.replace("[[br]]", " / ").strip()
+
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 220))
+        screen.blit(panel, (x, y))
+        self.renderer.inner.blit_text(
+            f"{source_code} {source_name} chooses a target",
+            x + 16,
+            y + 10,
+            size=22,
+        )
+        self.renderer.inner.blit_text(
+            "Only legal targets are listed; choosing itself is excluded.",
+            x + 16,
+            y + 38,
+            size=15,
+            color=(220, 220, 215),
+        )
+        if printed:
+            self.renderer.inner.blit_text(
+                printed[:110],
+                x + 16,
+                y + 60,
+                size=15,
+                color=(210, 190, 145),
+            )
+
+        rows: list = []
+        row_start = y + 84
+        for index, reference in enumerate(references):
+            permanent = self.game.resolve_permanent(reference)
+            card = permanent.card
+            row = pygame.Rect(
+                x + 10,
+                row_start + index * ROW_HEIGHT,
+                panel_width - 20,
+                ROW_HEIGHT,
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            state = "dull" if permanent.dull else "active"
+            label = (
+                f"P{reference.player + 1} {reference.zone} - {card.code} {card.name} "
+                f"- {card.card_type} - {state}"
+            )
+            if permanent.card.is_forward:
+                label += f" - power {self.game.power_of(permanent)}"
+            self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
+        return rows
+
+    def _choose_permanent(
+        self, references: Sequence[PermanentRef], source
+    ) -> PermanentRef | None:
+        """Ask the controlling human which legal target an effect uses."""
+        if not references:
+            return None
+        pygame = self.renderer.pygame
+        references = tuple(references)
+        selected = 0
+        while True:
+            self._draw()
+            rows = self._draw_permanent_choice_panel(references, selected, source)
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return references[0]
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return references[0]
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % len(references)
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % len(references)
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    return references[selected]
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        return references[index]
+
     def _draw_backup_overflow_panel(self, choices: Sequence, selected: int) -> list:
         pygame = self.renderer.pygame
         screen = self.renderer.inner.screen
@@ -327,10 +436,19 @@ class PygameUI:
         """Let the human declare CP sources and then select the CP to spend."""
         game = self.game
         spec = game.payment_spec_for_action(action)
-        if spec.required_total == 0 and spec.special_discard_code is None:
+        if (
+            spec.required_total == 0
+            and spec.special_discard_name is None
+            and spec.special_discard_code is None
+            and not spec.sacrifice_backup
+        ):
             return Payment()
 
-        player = game.active_player()
+        if isinstance(action, ActivateAbility):
+            player_index = action.source.player
+        else:
+            player_index = game.state.turn_player
+        player = game.state.players[player_index]
         source_rows = []
         for index, backup in enumerate(player.backups):
             if backup.dull or index == spec.excluded_backup:
@@ -354,7 +472,21 @@ class PygameUI:
                     "label": f"Discard hand {index + 1} {card.code}",
                 }
             )
-        if spec.special_discard_code is not None:
+        if spec.special_discard_name is not None:
+            for index, card in enumerate(player.hand):
+                if (
+                    index != spec.excluded_hand
+                    and card.name == spec.special_discard_name
+                ):
+                    source_rows.append(
+                        {
+                            "kind": "special",
+                            "index": index,
+                            "elements": (),
+                            "label": f"Special cost: discard {card.code} {card.name}",
+                        }
+                    )
+        elif spec.special_discard_code is not None:
             for index, card in enumerate(player.hand):
                 if (
                     index != spec.excluded_hand
@@ -365,17 +497,32 @@ class PygameUI:
                             "kind": "special",
                             "index": index,
                             "elements": (),
-                            "label": f"Special cost: discard {card.code}",
+                            "label": f"Special cost: discard {card.code} {card.name}",
                         }
                     )
+
+        if spec.sacrifice_backup:
+            for index, backup in enumerate(player.backups):
+                source_rows.append(
+                    {
+                        "kind": "sacrifice",
+                        "index": index,
+                        "elements": (),
+                        "label": (
+                            f"Sacrifice backup {index + 1} "
+                            f"{backup.card.code} {backup.card.name}"
+                        ),
+                    }
+                )
 
         selected_sources: set[tuple[str, int]] = set()
         declarations = {
             (row["kind"], row["index"]): (row["elements"] or ("Colorless",))[0]
             for row in source_rows
-            if row["kind"] != "special"
+            if row["kind"] in {"backup", "discard"}
         }
         special_discard = None
+        sacrifice_backup = None
         selected_tokens: set[int] = set()
         stage = "sources"
         selected = 0
@@ -465,6 +612,9 @@ class PygameUI:
                     if row["kind"] == "special":
                         checked = special_discard == row["index"]
                         label = f"[{'x' if checked else ' '}] {row['label']}"
+                    elif row["kind"] == "sacrifice":
+                        checked = sacrifice_backup == row["index"]
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
                     else:
                         checked = key in selected_sources
                         label = f"[{'x' if checked else ' '}] {row['label']}"
@@ -546,6 +696,12 @@ class PygameUI:
                         )
                         if special_discard is not None:
                             selected_sources.discard(("discard", special_discard))
+                    elif row["kind"] == "sacrifice":
+                        sacrifice_backup = (
+                            None if sacrifice_backup == row["index"] else row["index"]
+                        )
+                        if sacrifice_backup is not None:
+                            selected_sources.discard(("backup", sacrifice_backup))
                     elif key in selected_sources:
                         selected_sources.remove(key)
                     else:
@@ -601,8 +757,9 @@ class PygameUI:
                         tokens[index]["element"] for index in sorted(selected_tokens)
                     ),
                     special_discard=special_discard,
+                    sacrifice_backup=sacrifice_backup,
                 )
-                if game.can_pay_action(action, payment):
+                if game.can_pay_action(action, payment, player_index=player_index):
                     return payment
                 error = "Payment invalid: select exact required CP and cover required elements."
 

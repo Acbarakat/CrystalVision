@@ -7,6 +7,7 @@ without changing the event and stack interface.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, TypeAlias
 
@@ -154,6 +155,47 @@ EVENT_NAMES = {
 NO_EXPIRY = 10**9
 
 
+def _source_card(source) -> Card | None:
+    if isinstance(source, Permanent):
+        return source.card
+    if isinstance(source, Card):
+        return source
+    return None
+
+
+def _source_label(source) -> str:
+    card = _source_card(source)
+    if card is None:
+        return "Card effect"
+    return f"{card.code} {card.name}"
+
+
+def _permanent_label(permanent: Permanent) -> str:
+    card = permanent.card
+    return f"{card.code} {card.name} ({card.card_type})"
+
+
+def _ability_name(source) -> str:
+    """Best printed Special name or printed cost clause available for logging."""
+    card = _source_card(source)
+    if card is None:
+        return "card effect"
+    printed = card.text or ""
+    match = re.search(r"\[\[s\]\](.*?)\[\[/\]\]", printed, re.DOTALL)
+    if match and match.group(1).strip():
+        return match.group(1).strip()
+
+    for segment in re.split(r"\[\[br\]\]|\n", printed):
+        if ":" not in segment:
+            continue
+        clause = segment.split(":", 1)[0].strip()
+        special_prefix = re.match(r"\[\[s\]\].*?\[\[/\]\]\s*", clause, re.DOTALL)
+        if special_prefix:
+            clause = clause[special_prefix.end() :].strip()
+        return clause or "activated ability"
+    return "activated ability"
+
+
 class LuaTarget:
     """Card operations exposed to Lua scripts (one resolution window)."""
 
@@ -163,32 +205,55 @@ class LuaTarget:
         self.game = game
         self.permanent = permanent
         self.controller = controller
+        self.source = None
+        self.effect = None
 
     def __repr__(self) -> str:
         return f"<LuaTarget {self.permanent.card.code}>"
+
+    def _record_effect(self, verb: str, detail: str = "") -> None:
+        source = (
+            _source_label(self.source) if self.source is not None else "Card effect"
+        )
+        effect = self.effect or (
+            _ability_name(self.source) if self.source is not None else "card effect"
+        )
+        target = _permanent_label(self.permanent)
+        suffix = f" {detail}" if detail else ""
+        self.game.state.record(f"{source} - {effect}: {verb} {target}{suffix}")
 
     def power(self) -> int:
         return self.game.power_of(self.permanent)
 
     def dull(self) -> None:
         self.permanent.dull = True
+        self._record_effect("dulls")
 
     def activate(self) -> None:
         self.permanent.dull = False
+        self._record_effect("activates")
 
     def freeze(self) -> None:
         self.permanent.frozen = True
+        self._record_effect("freezes")
 
     def deal_damage(self, amount: int) -> None:
-        self.game.deal_damage(self.permanent, int(amount))
+        requested = int(amount)
+        applied = self.game.deal_damage(self.permanent, requested)
+        self._record_effect(
+            "deals damage to", f"[{requested} requested; {applied} applied]"
+        )
 
     def gain_power(self, amount: int) -> None:
-        self.permanent.power_bonus += int(amount)
+        change = int(amount)
+        self.permanent.power_bonus += change
+        self._record_effect("gives", f"{change:+d} power")
 
     def set_power(self, amount: int) -> None:
         self.permanent.power_override = int(amount)
         self.permanent.power_override_until = self.game.state.turn
         self.permanent.power_bonus = 0
+        self._record_effect("sets power", f"to {int(amount)}")
 
     def prevent_break(self) -> None:
         self.permanent.cannot_break_turn = self.game.state.turn
@@ -249,6 +314,9 @@ class LuaTarget:
             expires = turn
 
         self.permanent.temporary_keywords[keyword] = expires
+        self._record_effect(
+            "grants", f"{keyword} [duration={duration or 'end_of_turn'}]"
+        )
 
     def becomes_forward(
         self, power: int | None = None, duration: str | None = None
@@ -266,6 +334,7 @@ class LuaTarget:
         )
 
     def destroy(self) -> None:
+        self._record_effect("breaks")
         player = self.game.state.players[self._player_index]
         self.game.break_permanent(player, self.permanent)
 
@@ -401,7 +470,10 @@ class LuaEffectContext:
     def source(self) -> LuaTarget | None:
         if not isinstance(self.source_card, Permanent):
             return None
-        return LuaTarget(self.game, self.source_card, self.controller)
+        target = LuaTarget(self.game, self.source_card, self.controller)
+        target.source = self.source_card
+        target.effect = _ability_name(self.source_card)
+        return target
 
     def allow_attack_twice(self) -> None:
         target = self.source()
@@ -411,16 +483,33 @@ class LuaEffectContext:
     def controller_damage(self) -> int:
         return self.game.state.players[self.controller].damage
 
+    def _wrap_target(self, permanent: Permanent) -> LuaTarget:
+        target = LuaTarget(self.game, permanent, self.controller)
+        target.source = self.source_card
+        target.effect = _ability_name(self.source_card)
+        return target
+
     def _choose(self, refs: tuple[PermanentRef, ...]) -> LuaTarget | None:
         refs = self.game.filter_target_refs(self.controller, refs, self.source_card)
+        if isinstance(self.source_card, Permanent):
+            refs = tuple(
+                reference
+                for reference in refs
+                if self.game.resolve_permanent(reference) is not self.source_card
+            )
+        if not refs:
+            return None
         reference = self.game.ability_resolver.target_selector(
             self.game, self.controller, self.source_card, refs
         )
         if reference is None:
             return None
-        return LuaTarget(
-            self.game, self.game.resolve_permanent(reference), self.controller
-        )
+        permanent = self.game.resolve_permanent(reference)
+        source_label = _source_label(self.source_card)
+        effect = _ability_name(self.source_card)
+        target_label = _permanent_label(permanent)
+        self.game.state.record(f"{source_label} - {effect}: chooses {target_label}")
+        return self._wrap_target(permanent)
 
     @staticmethod
     def _lua_array(values):
@@ -451,7 +540,7 @@ class LuaEffectContext:
         """Deal damage to every Forward the opponent controls."""
         opponent = self.game.state.players[1 - self.controller]
         for forward in opponent.forwards:
-            self.game.deal_damage(forward, int(amount))
+            self._wrap_target(forward).deal_damage(int(amount))
 
     def put_card_in_damage_zone(self, card: Card, by_damage: bool = False) -> None:
         """Move a card to the controller's Damage Zone through the engine hook."""
@@ -461,13 +550,13 @@ class LuaEffectContext:
 
     def activate_backups(self) -> None:
         for backup in self.game.state.players[self.controller].backups:
-            backup.dull = False
+            self._wrap_target(backup).activate()
 
     def freeze_other_forwards(self) -> None:
         for player in self.game.state.players:
             for forward in player.forwards:
                 if forward is not self.source_card:
-                    forward.frozen = True
+                    self._wrap_target(forward).freeze()
 
     def keep_one_forward_each_player(self) -> None:
         keep: set[int] = set()
@@ -529,7 +618,7 @@ class LuaEffectContext:
             indices = (self.controller, 1 - self.controller)
         for player_index in indices:
             for forward in players[player_index].forwards:
-                result.append(LuaTarget(self.game, forward, self.controller))
+                result.append(self._wrap_target(forward))
         return self._lua_array(result)
 
     def choose_forward(self) -> LuaTarget | None:
@@ -1549,6 +1638,25 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
         player_index=action.source.player,
     ):
         raise ValueError("The ability cost cannot be paid")
+
+    source_label = _source_label(source)
+    effect_name = _ability_name(source)
+    player = game.state.players[action.source.player]
+    paid_details = list(payment.spent_cp)
+    if payment.special_discard is not None:
+        special_card = player.hand[payment.special_discard]
+        paid_details.append(
+            f"discard {special_card.code} {special_card.name} for Special"
+        )
+    if payment.sacrifice_backup is not None:
+        sacrificed = player.backups[payment.sacrifice_backup]
+        paid_details.append(f"sacrifice {sacrificed.card.code} {sacrificed.card.name}")
+    if dull_source:
+        paid_details.append("dull source")
+    if lua_ability is not None and lua_ability.discard_source:
+        paid_details.append("put source in Break Zone")
+    paid_text = "; paid " + ", ".join(paid_details) if paid_details else ""
+    game.state.record(f"{source_label} - {effect_name}: activates{paid_text}")
 
     game.pay_ability(payment, player_index=action.source.player)
     if dull_source:

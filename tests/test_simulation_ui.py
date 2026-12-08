@@ -1,8 +1,11 @@
 """Tests for the interactive pygame UI of the FFTCG engine."""
 
+from dataclasses import replace
+
 import pytest
 
 from crystalvision.simulation.decks import load_deck
+from crystalvision.simulation.engine.abilities import ActivateAbility, PermanentRef
 from crystalvision.simulation.engine.actions import (
     Attack,
     Block,
@@ -12,7 +15,7 @@ from crystalvision.simulation.engine.actions import (
     PlayCard,
 )
 from crystalvision.simulation.engine.agents import RandomAgent
-from crystalvision.simulation.engine.cards import Card, deck_cards
+from crystalvision.simulation.engine.cards import Card, deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules, IllegalAction
 from crystalvision.simulation.engine.state import Permanent
 
@@ -361,6 +364,134 @@ def test_start_with_mulligan_requires_not_started(monkeypatch):
     try:
         with pytest.raises(RuntimeError):
             ui.start_with_mulligan()
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_permanent_target_panel_renders_and_keyboard_selects(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        player = game.active_player()
+        source = Permanent(make_card("SRC", card_type="Backup"), entered_turn=0)
+        source.card = replace(source.card, name="Source Card")
+        player.backups = [source]
+        player.forwards = [
+            Permanent(make_card(f"F{index}"), entered_turn=0) for index in range(3)
+        ]
+        references = tuple(PermanentRef(0, "forwards", index) for index in range(3))
+        source_label = f"{source.card.code} Source Card chooses a target"
+
+        rendered = []
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "blit_text",
+            lambda text, *_args, **_kwargs: rendered.append(str(text)),
+        )
+        ui._draw_permanent_choice_panel(references, 0, source)
+        joined_rendered = "\n".join(rendered)
+        assert source_label in joined_rendered
+        assert "F1 Card F1" in joined_rendered
+
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(
+            ui, "_draw_permanent_choice_panel", lambda *_args, **_kwargs: []
+        )
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+        assert ui._choose_permanent(references, source) == references[1]
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_permanent_target_selector_human_routing_and_automated_fallback(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        source = Permanent(make_card("SRC"), entered_turn=0)
+        references = (PermanentRef(0, "forwards", 0), PermanentRef(1, "forwards", 0))
+        monkeypatch.setattr(
+            ui, "_choose_permanent", lambda _refs, _source: references[1]
+        )
+        assert (
+            game.ability_resolver.target_selector(game, 0, source, references)
+            == references[1]
+        )
+        assert (
+            game.ability_resolver.target_selector(game, 1, source, references)
+            == references[0]
+        )
+    finally:
+        ui.renderer.pygame.quit()
+
+    automated_game = make_game()
+    automated = PygameUI(
+        automated_game, choice_agent=RandomAgent(seed=1), ai_delay_ms=0, end_delay_ms=0
+    )
+    try:
+        source = Permanent(make_card("SRC"), entered_turn=0)
+        references = (PermanentRef(0, "forwards", 0), PermanentRef(1, "forwards", 0))
+
+        def fail_overlay(_refs, _source):
+            raise AssertionError(
+                "automated controllers must not open human target overlay"
+            )
+
+        monkeypatch.setattr(automated, "_choose_permanent", fail_overlay)
+        assert (
+            automated_game.ability_resolver.target_selector(
+                automated_game, 0, source, references
+            )
+            == references[0]
+        )
+    finally:
+        automated.renderer.pygame.quit()
+
+
+def test_sacrifice_backup_payment_picker_returns_backup_cost(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    player = game.active_player()
+    player.hand = []
+    player.forwards = []
+    source = Permanent(load_card_database().get("1-149H"), entered_turn=0)
+    player.backups = [source]
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        action = ActivateAbility(
+            "1-149H:lua-activated", PermanentRef(0, "backups", 0), None, None
+        )
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+        monkeypatch.setattr(
+            ui.renderer.inner, "blit_text", lambda *_args, **_kwargs: None
+        )
+
+        payment = ui._payment_picker(action)
+        assert payment is not None
+        assert payment.sacrifice_backup == 0
+        assert game.can_pay_action(action, payment, player_index=0) is True
     finally:
         ui.renderer.pygame.quit()
 

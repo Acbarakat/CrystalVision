@@ -76,8 +76,21 @@ independent of it.
 - First ability slice: enter-the-field and attack triggers collected
   turn-player-first (APNAP) and resolved LIFO, activated abilities with CP +
   dull costs, temporary keywords until end of turn, and a code-indexed
-  ability registry (`engine/abilities.py`). A true priority/pass window, the
-  declarative effect AST and target-choice prompts are still pending.
+  ability registry (`engine/abilities.py`). A true priority/pass window and
+  the declarative effect AST are still pending.
+- Activated + Special abilities pay costs for `action.source.player`; Special
+  requires discarding a same-name card in addition to other costs (CR 11.7).
+  Dull-icon conditions follow CR 11.6.2.2 / 11.7.2.2; `1-120C`, for example,
+  requires Earth + dull + putting Monk in Break Zone + choosing a Forward.
+- Legal target choices exclude source (CR 11.6.5 / 11.7.5 / 11.8.9 / 11.9 and
+  printed restrictions are still filtered by card scripts). In human Pygame
+  play (`choice_agent=None`), target + Backup-overflow + payment pickers let
+  the controller choose; automated/caller controllers keep existing hooks.
+  Special `special_discard_name` / `special_discard_code`, dull, discard,
+  sacrifice, CP payment, and controller routing are preserved.
+- Turn logs attribute effects with source card + printed ability, action +
+  target, chosen targets, paid costs, power changes, damage, keywords,
+  dull/activate/freeze, and break events where implemented.
 - Rule processes after every action: break permanents at damage >= power or
   power <= 0, then check loss conditions.
 - Interactive pygame play (`--pygame --human`): the board plus an action panel

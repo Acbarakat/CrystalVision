@@ -609,8 +609,20 @@ class Game:
     ) -> bool:
         return self._can_pay_spec(self.card_payment_spec(card, hand_index), payment)
 
-    def can_pay_action(self, action: Action, payment: Payment) -> bool:
-        return self._can_pay_spec(self.payment_spec_for_action(action), payment)
+    def can_pay_action(
+        self,
+        action: Action,
+        payment: Payment,
+        player_index: int | None = None,
+    ) -> bool:
+        if player_index is None:
+            if isinstance(action, ActivateAbility):
+                player_index = action.source.player
+            else:
+                player_index = self.state.turn_player
+        return self._can_pay_spec(
+            self.payment_spec_for_action(action), payment, player_index
+        )
 
     def card_payment_spec(
         self, card: Card, hand_index: int | None = None
