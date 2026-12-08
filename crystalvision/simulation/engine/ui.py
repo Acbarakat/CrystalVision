@@ -143,6 +143,15 @@ class PygameUI:
 
         game.search_choice_selector = select_search_card
 
+        original_ex_burst_selector = game.ex_burst_selector
+
+        def select_ex_burst(game, player_index, card):
+            if player_index == self.human_player and self.choice_agent is None:
+                return self._choose_ex_burst(card, player_index)
+            return original_ex_burst_selector(game, player_index, card)
+
+        game.ex_burst_selector = select_ex_burst
+
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
@@ -1034,6 +1043,112 @@ class PygameUI:
                 color=(200, 200, 200),
             )
         pygame.display.flip()
+
+    def _draw_ex_burst_dialogue(
+        self, card, player_index: int, selected: int = 0
+    ) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+
+        panel_w = min(860, width - 80)
+        panel_h = min(height - 80, 430)
+        x = (width - panel_w) // 2
+        y = (height - panel_h) // 2
+
+        panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
+        panel.fill((13, 25, 34, 238))
+        pygame.draw.rect(
+            panel, (214, 177, 92, 255), panel.get_rect(), 2, border_radius=12
+        )
+        screen.blit(panel, (x, y))
+
+        player_name = self.game.state.players[player_index].name
+        self.renderer.inner.render_fftcg_markup(
+            "《EX-BURST》EX Burst",
+            x + 20,
+            y + 14,
+            max_width=panel_w - 40,
+            size=24,
+            color=(230, 190, 80),
+        )
+        self.renderer.inner.blit_text(
+            f"{player_name} - choose whether to trigger EX Burst",
+            x + 20,
+            y + 44,
+            size=17,
+            color=(230, 190, 80),
+        )
+
+        elements = "/".join(card.elements or ()) or card.element or "no element"
+        self.renderer.inner.blit_text(
+            f"{card.code} {card.name} - {card.card_type} {elements} "
+            f"cost {card.cost} power {card.power}",
+            x + 20,
+            y + 68,
+            size=17,
+        )
+        printed = (card.text or "").strip() or "Printed EX Burst effect"
+        printed_y = y + 94
+        self.renderer.inner.render_fftcg_markup(
+            printed,
+            x + 20,
+            printed_y,
+            max_width=panel_w - 40,
+            size=15,
+            color=(210, 210, 215),
+        )
+
+        option_labels = ("Trigger EX Burst", "Choose not to trigger")
+        option_y = y + panel_h - 78
+        row_h = 28
+        rows = []
+        for index, label in enumerate(option_labels):
+            row = pygame.Rect(x + 20, option_y + index * row_h, panel_w - 40, row_h - 3)
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            self.renderer.inner.blit_text(label, row.x + 8, row.y + 4, size=17)
+
+        self.renderer.inner.blit_text(
+            "Arrows + ENTER / click: Trigger or Choose not to trigger; Escape: don't trigger",
+            x + 20,
+            y + panel_h - 22,
+            size=14,
+            color=(200, 200, 200),
+        )
+        return rows
+
+    def _choose_ex_burst(self, card, player_index: int) -> bool:
+        """Return whether the controller triggers this revealed card's EX Burst."""
+        pygame = self.renderer.pygame
+        selected = 0
+        option_count = 2
+
+        while True:
+            self._draw()
+            rows = self._draw_ex_burst_dialogue(card, player_index, selected)
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return False
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % option_count
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % option_count
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    return selected == 0
+            if event.type == pygame.MOUSEMOTION:
+                for index, row in enumerate(rows):
+                    if row.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, row in enumerate(rows):
+                    if row.collidepoint(event.pos):
+                        return index == 0
 
     def _choose_mulligan(self, player_index: int | None = None) -> bool:
         """Return whether the specified seat replaces its opening hand."""

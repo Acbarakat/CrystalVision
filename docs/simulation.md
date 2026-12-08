@@ -94,8 +94,9 @@ independent of it.
   requires Earth + dull + putting Monk in Break Zone + choosing a Forward.
 - Legal target choices exclude source (CR 11.6.5 / 11.7.5 / 11.8.9 / 11.9 and
   printed restrictions are still filtered by card scripts). In human Pygame
-  play (`choice_agent=None`), target + Backup-overflow + payment pickers let
-  the controller choose; automated/caller controllers keep existing hooks.
+  play (`choice_agent=None`), target + Backup-overflow + payment + EX Burst
+  pickers let the controller choose; automated/caller controllers keep
+  existing hooks.
   Special `special_discard_name` / `special_discard_code`, dull, discard,
   sacrifice, CP payment, and controller routing are preserved.
 - Turn logs attribute effects with source card + printed ability, action +
@@ -140,9 +141,15 @@ Not yet modelled: the priority/stack loop for played Summons and abilities,
 Limit Break, Warp/Priming, and many card-specific effects.
 Several starter-deck effects and damage-revealed EX Bursts are implemented as
 Lua scripts. EX Bursts resolve after the complete damage batch, in reveal order,
-without a response window. `GameRules.ex_burst_on_lethal_damage` defaults to the
-official behavior; the custom `--showdown` mode disables the EX Burst on its
-final, lethal damage point.
+without a response window. **Using EX Burst is optional** (CR ver.3.3 §§6.5.2.1,
+11.10.1–.3): each revealed EX Burst can be triggered or declined. The controller
+can choose **Trigger EX Burst** / **Choose not to trigger** in human Pygame
+(`choice_agent=None`), keyboard or mouse; printed card + EX Burst markup is
+shown. `Game.ex_burst_selector(game, player, card) -> bool` preserves custom
+choice; automated `choice_agent` + non-human seats retain it; default `True`
+triggers. `GameRules.ex_burst_on_lethal_damage` defaults to the official
+behavior; the custom `--showdown` mode disables the EX Burst on its final,
+lethal damage point.
 
 The Opus I card slice adds filtered targeting, additional activated abilities,
 block and opponent-damage trigger events, common damage-prevention hooks, party
