@@ -27,6 +27,8 @@ class PygameRenderer:
         render_mode: str = "human",
         screen_height: int = 1200,
         caption: str = "FFTCG 1v1",
+        hover_preview: bool = True,
+        preview_height: int | None = None,
     ) -> None:
         if render_mode not in RENDER_MODES:
             raise ValueError(f"render_mode must be one of {RENDER_MODES}")
@@ -49,12 +51,31 @@ class PygameRenderer:
             self.clock = None
 
         self.inner = FFTCGRender(screen_height, render_mode=render_mode)
+        self.inner.hover_preview = hover_preview
+        self.inner.preview_height = preview_height
+        # Physical pointer position, tracked from MOUSEMOTION in human mode.
+        self.hover_pos: tuple[int, int] | None = None
+        self.hover_card = None
 
-    def render(self):
-        """Draw the board; return an RGB array in ``rgb_array`` mode."""
+    @property
+    def hover_card_code(self) -> str | None:
+        return getattr(self.hover_card, "code", None)
+
+    def render(self, hover_pos=None):
+        """Draw the board; return an RGB array in ``rgb_array`` mode.
+
+        In human mode the tracked pointer position drives the hover preview.
+        ``rgb_array`` ignores the physical pointer; pass ``hover_pos``
+        explicitly to render a preview there.
+        """
         import numpy as np
 
-        self.inner.render_game(self.game.state, self.game.power_of)
+        if hover_pos is None and self.render_mode == "human":
+            hover_pos = self.hover_pos
+        self.inner.render_game(self.game.state, self.game.power_of, hover_pos)
+        self.hover_card = (
+            self.inner.card_at(hover_pos) if self.inner.hover_preview else None
+        )
 
         if self.render_mode == "human":
             self.pygame.display.flip()
@@ -70,12 +91,26 @@ class PygameRenderer:
         for event in self.pygame.event.get():
             if event.type == self.pygame.QUIT:
                 return False
+            if event.type == self.pygame.MOUSEMOTION:
+                self.hover_pos = tuple(event.pos)
+            elif event.type == getattr(self.pygame, "WINDOWLEAVE", None):
+                self.clear_hover()
             if event.type == self.pygame.KEYDOWN and event.key in (
                 self.pygame.K_ESCAPE,
                 self.pygame.K_q,
             ):
                 return False
         return True
+
+    def clear_hover(self) -> None:
+        """Forget the pointer position and hovered card."""
+        self.hover_pos = None
+        self.hover_card = None
+
+    def resize(self, screen_height: int) -> None:
+        """Resize the board; clears hover state and recorded hit rects."""
+        self.inner.resize(screen_height)
+        self.clear_hover()
 
     def tick(self, fps: int = 30) -> None:
         if self.clock is not None:

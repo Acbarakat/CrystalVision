@@ -261,6 +261,8 @@ class PygameUI:
         max_steps: int = 5000,
         choice_agent=None,
         end_delay_ms: int = 1500,
+        hover_preview: bool = True,
+        preview_height: int | None = None,
     ) -> None:
         self.game = game
         self.human_player = human_player
@@ -273,8 +275,18 @@ class PygameUI:
         self.choice_agent = choice_agent
         self.ai = RandomAgent()
         self.renderer = PygameRenderer(
-            game, render_mode="human", screen_height=screen_height
+            game,
+            render_mode="human",
+            screen_height=screen_height,
+            hover_preview=hover_preview,
+            preview_height=preview_height,
         )
+        # Hover inspection (issue #20): read-only, never touches selection.
+        self.hover_card = None
+        # Screen areas drawn over the board this frame (action panel,
+        # dialogues); cards underneath them are not hoverable.
+        self.overlay_rects: list = []
+        self._mulligan_dialogue_args: tuple | None = None
         self.selected = 0
         self.scroll = 0
         self.max_scroll = 0
@@ -348,6 +360,7 @@ class PygameUI:
     # Drawing
     # ------------------------------------------------------------------
     def _draw(self, actions: Sequence[Action] | None = None) -> None:
+        self.overlay_rects = []
         self.renderer.inner.render_game(self.game.state, self.game.power_of)
         self._draw_log()
         if actions is not None:
@@ -356,7 +369,53 @@ class PygameUI:
         if self.game.over:
             self._draw_game_over()
 
+        self._draw_hover_preview()
         self.renderer.pygame.display.flip()
+
+    # ------------------------------------------------------------------
+    # Hover inspection (issue #20)
+    # ------------------------------------------------------------------
+    @property
+    def hover_pos(self):
+        return self.renderer.hover_pos
+
+    @property
+    def hover_card_code(self) -> str | None:
+        return getattr(self.hover_card, "code", None)
+
+    def _hovered_card_at(self, pos):
+        """Card under ``pos`` from the latest render's hit rects, if any."""
+        if pos is None or not self.renderer.inner.hover_preview:
+            return None
+        if any(rect.collidepoint(pos) for rect in self.overlay_rects):
+            return None
+        return self.renderer.inner.card_at(pos)
+
+    def _update_hover(self, pos) -> bool:
+        """Track the pointer; return whether the preview needs a redraw.
+
+        Purely visual: never changes ``selected`` or produces a choice.
+        """
+        old_pos, old_card = self.renderer.hover_pos, self.hover_card
+        self.renderer.hover_pos = None if pos is None else tuple(pos)
+        self.hover_card = self._hovered_card_at(self.renderer.hover_pos)
+        self.renderer.hover_card = self.hover_card
+        return self.hover_card is not old_card or (
+            self.hover_card is not None and self.renderer.hover_pos != old_pos
+        )
+
+    def _clear_hover(self) -> None:
+        self.renderer.clear_hover()
+        self.hover_card = None
+
+    def _draw_hover_preview(self) -> None:
+        """Draw the hover preview last, against this frame's hit rects."""
+        self.hover_card = self._hovered_card_at(self.hover_pos)
+        self.renderer.hover_card = self.hover_card
+        if self.hover_card is None:
+            self.renderer.inner.last_preview_rect = None
+            return
+        self.renderer.inner.render_hover_preview(self.hover_card, self.hover_pos)
 
     def _draw_action_panel(self, actions: Sequence[Action]) -> None:
         pygame = self.renderer.pygame
@@ -387,6 +446,7 @@ class PygameUI:
         panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
         panel.fill((0, 0, 0, 215))
         screen.blit(panel, (x, y))
+        self.overlay_rects.append(pygame.Rect(x, y, panel_width, panel_height))
 
         title = self._fit_text(
             f"{window_title(self.game)} - arrows + Enter, or click an action",
@@ -599,6 +659,7 @@ class PygameUI:
         panel.fill((0, 0, 0, 225))
         x, y = (width - 520) // 2, (height - 120) // 2
         screen.blit(panel, (x, y))
+        self.overlay_rects.append(pygame.Rect(x, y, 520, 120))
 
         if self.game.state.draw:
             result = "Draw"
@@ -641,6 +702,10 @@ class PygameUI:
                 if rect is not None and rect.collidepoint(event.pos):
                     self.selected = index
                     self._follow_selection = False
+            # Card hover is tracked alongside (not instead of) row hover.
+            self._update_hover(event.pos)
+        if event.type == getattr(pygame, "WINDOWLEAVE", None):
+            self._clear_hover()
         return False, None
 
     def _draw_card_choice_panel(
@@ -1402,8 +1467,11 @@ class PygameUI:
         elapsed = 0
         while elapsed < milliseconds:
             elapsed += self.renderer.clock.tick(self.fps)
+            previous = self.hover_pos
             if not self.renderer.handle_events():
                 return False
+            if self.hover_pos != previous and self._update_hover(self.hover_pos):
+                self._draw()
         return True
 
     # ------------------------------------------------------------------
@@ -1443,11 +1511,13 @@ class PygameUI:
         width, height = screen.get_size()
 
         # redraw board then overlay panel
+        self._mulligan_dialogue_args = (player, title, final)
         self.renderer.inner.render_game(self.game.state, self.game.power_of)
         panel_w = min(860, width - 80)
         panel_h = 200 + max(1, len(player.hand)) * 22
         x = (width - panel_w) // 2
         y = (height - panel_h) // 2
+        self.overlay_rects = [pygame.Rect(x, y, panel_w, panel_h)]
 
         panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
         panel.fill((0, 0, 0, 0))
@@ -1478,6 +1548,7 @@ class PygameUI:
                 size=16,
                 color=(200, 200, 200),
             )
+        self._draw_hover_preview()
         pygame.display.flip()
 
     def _draw_ex_burst_dialogue(
@@ -1615,6 +1686,13 @@ class PygameUI:
                     return False  # keep
                 if event.key in (pygame.K_m, pygame.K_ESCAPE):
                     return True  # mulligan
+            if event.type in (
+                pygame.MOUSEMOTION,
+                getattr(pygame, "WINDOWLEAVE", None),
+            ):
+                pos = event.pos if event.type == pygame.MOUSEMOTION else None
+                if self._update_hover(pos) and self._mulligan_dialogue_args:
+                    self._draw_mulligan_dialogue(*self._mulligan_dialogue_args)
             if event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
                     return False  # left click: keep
