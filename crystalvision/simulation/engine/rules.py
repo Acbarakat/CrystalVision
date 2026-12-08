@@ -103,6 +103,13 @@ class Game:
         backup_overflow_selector: (
             Callable[[Game, int, tuple[Permanent, ...]], Permanent | None] | None
         ) = None,
+        search_choice_selector: (
+            Callable[
+                [Game, int, Permanent | Card, tuple[Card, ...], str, bool],
+                Card | None,
+            ]
+            | None
+        ) = None,
     ) -> None:
         if len(decks) != 2:
             raise ValueError("Exactly two decks are required")
@@ -120,6 +127,7 @@ class Game:
         self.backup_overflow_selector = backup_overflow_selector or (
             lambda _game, _player, choices: choices[0] if choices else None
         )
+        self.search_choice_selector = search_choice_selector
         self.rng = random.Random(seed)
         self.state = GameState(
             players=[

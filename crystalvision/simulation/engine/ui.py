@@ -123,6 +123,26 @@ class PygameUI:
 
         game.ability_resolver.target_selector = select_target
 
+        original_search_choice_selector = game.search_choice_selector
+
+        def select_search_card(
+            game, controller, source, choices, requirement, required
+        ):
+            if controller == self.human_player and self.choice_agent is None:
+                return self._choose_card(
+                    choices,
+                    source,
+                    requirement,
+                    allow_fail=not required,
+                )
+            if original_search_choice_selector is not None:
+                return original_search_choice_selector(
+                    game, controller, source, choices, requirement, required
+                )
+            return choices[0] if choices else None
+
+        game.search_choice_selector = select_search_card
+
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
@@ -261,6 +281,126 @@ class PygameUI:
                 if rect.collidepoint(event.pos):
                     self.selected = index
         return False, None
+
+    def _draw_card_choice_panel(
+        self,
+        choices: Sequence,
+        selected: int,
+        source,
+        requirement: str,
+        allow_fail: bool,
+    ) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+        panel_width = min(860, width - 80)
+        row_count = len(choices) + (1 if allow_fail else 0)
+        panel_height = min(height - 80, row_count * ROW_HEIGHT + 145)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+
+        source_card = source.card if hasattr(source, "card") else source
+        source_code = getattr(source_card, "code", "?")
+        source_name = getattr(source_card, "name", source_code)
+        printed = getattr(source_card, "text", "") or ""
+        printed = printed.replace("[[br]]", " / ").strip()
+
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 220))
+        screen.blit(panel, (x, y))
+        self.renderer.inner.blit_text(
+            f"{source_code} {source_name} - search", x + 16, y + 10, size=22
+        )
+        self.renderer.inner.blit_text(
+            f"Choose matching card for {requirement}; only proper cards are listed.",
+            x + 16,
+            y + 38,
+            size=15,
+            color=(220, 220, 215),
+        )
+        if printed:
+            self.renderer.inner.blit_text(
+                printed[:110],
+                x + 16,
+                y + 60,
+                size=15,
+                color=(210, 190, 145),
+            )
+
+        rows: list = []
+        row_start = y + 84
+        for index, card in enumerate(choices):
+            row = pygame.Rect(
+                x + 10, row_start + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            elements = "/".join(card.elements or ()) or "no element"
+            label = (
+                f"{card.code} {card.name} - {card.card_type} - cost {card.cost} "
+                f"- {elements}"
+            )
+            if card.job:
+                label += f" - job {card.job}"
+            if card.categories:
+                label += " - category " + ",".join(card.categories)
+            self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
+
+        if allow_fail:
+            index = len(choices)
+            row = pygame.Rect(
+                x + 10, row_start + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+            )
+            rows.append(row)
+            if selected == index:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            self.renderer.inner.blit_text(
+                "Choose not to find", row.x + 8, row.y + 5, size=17
+            )
+        return rows
+
+    def _choose_card(
+        self, choices: Sequence, source, requirement: str, allow_fail: bool = True
+    ) -> object | None:
+        """Let controller pick a matching deck card or choose not to find."""
+        choices = tuple(choices)
+        pygame = self.renderer.pygame
+        selected = 0
+        fail_index = len(choices) if allow_fail else -1
+        option_count = len(choices) + (1 if allow_fail else 0)
+        if option_count == 0:
+            return None
+        while True:
+            self._draw()
+            rows = self._draw_card_choice_panel(
+                choices, selected, source, requirement, allow_fail
+            )
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return None
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % option_count
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % option_count
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    if selected == fail_index:
+                        return None
+                    return choices[selected]
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        if index == fail_index:
+                            return None
+                        return choices[index]
 
     def _draw_permanent_choice_panel(
         self, references: Sequence[PermanentRef], selected: int, source

@@ -196,6 +196,12 @@ def _ability_name(source) -> str:
     return "activated ability"
 
 
+def _card_name_matches(card: Card, wanted: str) -> bool:
+    wanted = wanted.strip().lower()
+    names = {part.strip().lower() for part in card.name.split("/")}
+    return wanted in names or card.name.strip().lower() == wanted
+
+
 class LuaTarget:
     """Card operations exposed to Lua scripts (one resolution window)."""
 
@@ -489,6 +495,66 @@ class LuaEffectContext:
         target.effect = _ability_name(self.source_card)
         return target
 
+    def _take_search_card(
+        self,
+        candidates: list[Card],
+        requirement: str,
+        required: bool = False,
+    ) -> Card | None:
+        """Offer matching cards; permit fail-to-find; shuffle; remove choice."""
+        player = self.game.state.players[self.controller]
+        source_label = _source_label(self.source_card)
+        effect = _ability_name(self.source_card)
+        chosen: Card | None
+        if not candidates:
+            chosen = None
+        elif self.game.search_choice_selector is None:
+            chosen = candidates[0]
+        else:
+            chosen = self.game.search_choice_selector(
+                self.game,
+                self.controller,
+                self.source_card,
+                tuple(candidates),
+                requirement,
+                required,
+            )
+
+        if chosen is None:
+            if required and candidates:
+                raise ValueError(f"Required search must find: {requirement}")
+            if candidates:
+                self.game.state.record(
+                    f"{source_label} - {effect}: searches; chooses not to find"
+                )
+            else:
+                self.game.state.record(
+                    f"{source_label} - {effect}: searches; finds no matching card"
+                )
+        else:
+            if not any(
+                chosen is candidate or chosen == candidate for candidate in candidates
+            ):
+                raise ValueError(
+                    f"Search selection must choose an offered matching card: {chosen!r}"
+                )
+            self.game.state.record(
+                f"{source_label} - {effect}: searches; chooses "
+                f"{chosen.code} {chosen.name}"
+            )
+
+        removed: Card | None = None
+        if chosen is not None:
+            for index, card in enumerate(player.deck):
+                if card is chosen or card == chosen:
+                    removed = player.deck.pop(index)
+                    break
+            if removed is None:
+                raise ValueError("Chosen search card is no longer in the deck")
+
+        self.game.rng.shuffle(player.deck)
+        return removed
+
     def _choose(self, refs: tuple[PermanentRef, ...]) -> LuaTarget | None:
         refs = self.game.filter_target_refs(self.controller, refs, self.source_card)
         if isinstance(self.source_card, Permanent):
@@ -755,19 +821,26 @@ class LuaEffectContext:
         self, card_type: str, category: str | None = None, name: str | None = None
     ) -> bool:
         player = self.game.state.players[self.controller]
-        for index, card in enumerate(player.deck):
-            if card.card_type != str(card_type):
-                continue
-            if category and category not in card.categories:
-                continue
-            if name and str(name).lower() not in {
-                part.strip().lower() for part in card.name.split("/")
-            }:
-                continue
-            player.hand.append(player.deck.pop(index))
-            self.game.state.record(f"{card.code} is added to {player.name}'s hand")
-            return True
-        return False
+        wanted_type = str(card_type)
+        wanted_name = str(name) if name else None
+        candidates = [
+            card
+            for card in player.deck
+            if card.card_type == wanted_type
+            and (not category or str(category) in card.categories)
+            and (wanted_name is None or _card_name_matches(card, wanted_name))
+        ]
+        requirement_parts = [wanted_type]
+        if category:
+            requirement_parts.append(f"Category ({category})")
+        if wanted_name:
+            requirement_parts.append(f"Card Name ({wanted_name})")
+        removed = self._take_search_card(candidates, " ".join(requirement_parts))
+        if removed is None:
+            return False
+        player.hand.append(removed)
+        self.game.state.record(f"{removed.code} is added to {player.name}'s hand")
+        return True
 
     def choose_opponent_forward(self) -> LuaTarget | None:
         return self.choose_forward_filtered("opponent")
@@ -829,16 +902,36 @@ class LuaEffectContext:
         return candidates[0]
 
     def search_card_name(self, card_name: str) -> bool:
-        """Search the controller's deck for a matching card name."""
+        """Search for one matching name; controller may find or fail to find."""
         player = self.game.state.players[self.controller]
-        wanted = str(card_name).strip().lower()
-        for index, card in enumerate(player.deck):
-            names = {part.strip().lower() for part in card.name.split("/")}
-            if wanted in names or card.name.strip().lower() == wanted:
-                player.hand.append(player.deck.pop(index))
-                self.game.state.record(f"{card.code} is added to {player.name}'s hand")
-                return True
-        return False
+        wanted = str(card_name)
+        candidates = [card for card in player.deck if _card_name_matches(card, wanted)]
+        removed = self._take_search_card(candidates, f"Card Name ({wanted})")
+        if removed is None:
+            return False
+        player.hand.append(removed)
+        self.game.state.record(f"{removed.code} is added to {player.name}'s hand")
+        return True
+
+    def search_card_names(self, card_names) -> bool:
+        """Search for one card whose name matches any supplied name."""
+        if hasattr(card_names, "values"):
+            card_names = card_names.values()
+        wanted_names = [str(name) for name in card_names]
+        player = self.game.state.players[self.controller]
+        candidates = [
+            card
+            for card in player.deck
+            if any(_card_name_matches(card, name) for name in wanted_names)
+        ]
+        removed = self._take_search_card(
+            candidates, "Card Name (" + " or ".join(wanted_names) + ")"
+        )
+        if removed is None:
+            return False
+        player.hand.append(removed)
+        self.game.state.record(f"{removed.code} is added to {player.name}'s hand")
+        return True
 
     def discard_card(self) -> bool:
         """Pay a scripted optional discard using the game's choice hook."""
@@ -999,18 +1092,18 @@ class LuaEffectContext:
         return False
 
     def play_card_from_deck(self, name: str | None = None, dull: bool = False) -> bool:
+        if not name:
+            return False
         player = self.game.state.players[self.controller]
-        wanted = str(name).strip().lower() if name else None
-        for index, card in enumerate(player.deck):
-            if wanted is None:
-                continue
-            names = {part.strip().lower() for part in card.name.split("/")}
-            if wanted not in names and card.name.lower() != wanted:
-                continue
-            player.deck.pop(index)
-            self.game.deploy_card(player, card, dull=dull)
-            return True
-        return False
+        wanted = str(name)
+        candidates = [card for card in player.deck if _card_name_matches(card, wanted)]
+        removed = self._take_search_card(
+            candidates, f"Card Name ({wanted}) + play onto field", required=False
+        )
+        if removed is None:
+            return False
+        self.game.deploy_card(player, removed, dull=dull)
+        return True
 
     def choose_backups(self, count: int, scope: str = "mine") -> list:
         chosen: list[LuaTarget] = []
@@ -1046,35 +1139,96 @@ class LuaEffectContext:
     def search_play_forwards_distinct_elements(
         self, cost: int, max_count: int = 4
     ) -> list:
-        """Deterministically play cost-N Forwards with distinct elements."""
+        """Search + play up to N cost-N Forwards with distinct printed Elements.
+
+        The controller chooses cards + which to omit; matching cards are not
+        automatically taken. `search_choice_selector=None` retains deterministic
+        first-legal fallback for automated play.
+        """
         player = self.game.state.players[self.controller]
+        max_count = max(0, int(max_count))
+        matching = [
+            card
+            for card in player.deck
+            if card.card_type == "Forward" and card.cost == int(cost)
+        ]
         chosen: list[Card] = []
-        elements: set[str] = set()
-        for card in list(player.deck):
-            if len(chosen) >= int(max_count):
+        chosen_elements: set[str] = set()
+        remaining = list(matching)
+        source_label = _source_label(self.source_card)
+        effect = _ability_name(self.source_card)
+
+        for _ in range(max_count):
+            available = [
+                card
+                for card in remaining
+                if card.element is not None and card.element not in chosen_elements
+            ]
+            if not available:
                 break
-            if card.card_type != "Forward" or card.cost != int(cost):
-                continue
-            element = card.element
-            if element is None or element in elements:
-                continue
-            elements.add(element)
-            chosen.append(card)
+            if self.game.search_choice_selector is None:
+                picked = available[0]
+            else:
+                picked = self.game.search_choice_selector(
+                    self.game,
+                    self.controller,
+                    self.source_card,
+                    tuple(available),
+                    "Forward + cost "
+                    + str(cost)
+                    + " + unused Element (choose up to "
+                    + str(max_count)
+                    + ")",
+                    False,
+                )
+            if picked is None:
+                break
+            if not any(picked is card or picked == card for card in available):
+                raise ValueError(
+                    "Search selection must choose an offered matching card"
+                )
+            chosen.append(picked)
+            chosen_elements.add(str(picked.element))
+            remaining = [
+                card for card in remaining if not (card is picked or card == picked)
+            ]
+
+        if chosen:
+            self.game.state.record(
+                f"{source_label} - {effect}: searches; chooses "
+                + ", ".join(card.code + " " + card.name for card in chosen)
+            )
+        elif matching:
+            self.game.state.record(f"{source_label} - {effect}: chooses not to find")
+        else:
+            self.game.state.record(f"{source_label} - {effect}: finds no matching card")
+
+        # Reveal/set aside matches, shuffle, then follow printed instructions.
+        for card in chosen:
+            for index, deck_card in enumerate(player.deck):
+                if deck_card is card or deck_card == card:
+                    player.deck.pop(index)
+                    break
+        self.game.rng.shuffle(player.deck)
+
         played = []
         for card in chosen:
-            player.deck.remove(card)
             permanent = self.game.deploy_card(player, card, suppress_auto=True)
             played.append(LuaTarget(self.game, permanent, self.controller))
         return self._lua_array(played)
 
     def search_card_job(self, job: str) -> bool:
         player = self.game.state.players[self.controller]
-        for index, card in enumerate(player.deck):
-            if card.job.strip().lower() == str(job).strip().lower():
-                player.hand.append(player.deck.pop(index))
-                self.game.state.record(f"{card.code} is added to {player.name}'s hand")
-                return True
-        return False
+        wanted_job = str(job).strip().lower()
+        candidates = [
+            card for card in player.deck if card.job.strip().lower() == wanted_job
+        ]
+        removed = self._take_search_card(candidates, f"Job ({job})")
+        if removed is None:
+            return False
+        player.hand.append(removed)
+        self.game.state.record(f"{removed.code} is added to {player.name}'s hand")
+        return True
 
     def remove_top_card_from_game(self) -> Card | None:
         player = self.game.state.players[self.controller]

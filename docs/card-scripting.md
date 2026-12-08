@@ -128,15 +128,40 @@ isolated processes/containers.
 
 ## Current Lua API additions
 
-The context now also supports filtered Forward and Backup choices, card name
-and type/category deck searches, Break Zone recovery, opponent discard,
-mandatory and optional discard, deck-top removal, free Summon play, and
-freezing other Forwards. Targets expose `prevent_break`,
-`prevent_next_damage`, `set_power` and `has_element`. Forward filters accept
-`damaged`, `dull` or `active`; Backup filters accept minimum and maximum cost.
-Unless a caller supplies choice callbacks, selectors use the first legal
-choice. That deterministic default is for headless simulation and does not
-model player choice strategy.
+The context now also supports filtered Forward and Backup choices, card name,
+named-alternative, type/category, and Job deck searches, Break Zone recovery,
+opponent discard, mandatory and optional discard, deck-top removal, free
+Summon play, and freezing other Forwards. `play_card_from_deck` searches +
+plays matching cards; `search_play_forwards_distinct_elements` offers up to N
+matching cost-N Forwards with distinct printed Elements. Targets expose
+`prevent_break`, `prevent_next_damage`, `set_power` and `has_element`. Forward
+filters accept `damaged`, `dull` or `active`; Backup filters accept minimum
+and maximum cost. Unless a caller supplies choice callbacks, selectors use the
+first legal choice. That deterministic default is for headless simulation and
+does not model player choice strategy.
+
+**Deck search is not always automatic or always allowed to fail.** Single-card
+searches first filter to cards matching printed name/names, type, category,
+job, cost, Element, zone, and subsequent-action restrictions where the card
+specifies them. `Game.search_choice_selector(game, controller, source,
+matching_cards, requirement, required) -> Card | None` receives only proper
+matching cards + printed requirement + source + controller; it returns which
+card to find or `None` for **choose not to find**. Printed **“you may
+search”** also requires separate `ctx:may()`; **“you may search up to N”**
+can choose fewer or none; **“search for 1 X”** can still choose not to find
+when matching X is in the main deck **unless** printed text requires finding
+it. CR ver.3.3 §15.1.1.8.2 permits failure to find matching cards;
+§15.1.1.8.3 requires finding specified number for effects such as **“search
+for 1 card”** when possible; §15.1.1.8.1 forbids searching when subsequent
+actions can't be performed. `required` preserves that distinction. The
+controller can choose which matching printing/card to take; no automatic
+“first proper card” grab. Matches are revealed/set aside, the main deck is
+shuffled on find **or** no find, then printed instructions resolve. Built-in
+human Pygame `choice_agent=None` uses a matching-card picker with **Choose not
+to find** when permitted; automated/caller controllers retain hooks +
+deterministic first-legal fallback. Printed per-card restrictions not listed
+above remain card-script checks; verify printed `you may` separately from
+`you may search up to`.
 
 Scripts may declare `activated`, `activated2` and `activated3` to expose
 multiple abilities on one Character; the original `activated` identifier

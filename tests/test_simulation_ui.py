@@ -496,6 +496,65 @@ def test_sacrifice_backup_payment_picker_returns_backup_cost(monkeypatch):
         ui.renderer.pygame.quit()
 
 
+def test_card_choice_panel_keyboard_fail_and_render(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        choices = (
+            replace(make_card("MATCH1", card_type="Backup"), name="Matching One"),
+            replace(make_card("MATCH2", card_type="Backup"), name="Matching Two"),
+        )
+        source = Permanent(
+            replace(make_card("SRC", card_type="Backup"), name="Source"),
+            entered_turn=0,
+        )
+        rendered = []
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "blit_text",
+            lambda text, *_args, **_kwargs: rendered.append(str(text)),
+        )
+        ui._draw_card_choice_panel(choices, 0, source, "Card Name (Matching)", True)
+        joined = "\n".join(rendered)
+        assert "SRC Source - search" in joined
+        assert "Matching One" in joined
+        assert "Matching Two" in joined
+        assert "MATCH1" in joined
+        assert "Card Name (Matching)" in joined
+        assert "Choose not to find" in joined
+
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(ui, "_draw_card_choice_panel", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+        assert (
+            ui._choose_card(choices, source, "Card Name (Matching)", allow_fail=True)
+            is None
+        )
+
+        events.extend(
+            [
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+            ]
+        )
+        # After fail-to-find returned, a fresh call can choose a proper match.
+        assert (
+            ui._choose_card(choices, source, "Card Name (Matching)", allow_fail=True)
+            == choices[0]
+        )
+    finally:
+        ui.renderer.pygame.quit()
+
+
 def test_backup_overflow_human_routing_and_opponent_fallback(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     pytest.importorskip("pygame")

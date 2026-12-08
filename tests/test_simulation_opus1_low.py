@@ -415,6 +415,11 @@ def test_amodar_searches_lightning_or_snow_on_entry_and_ex_burst():
     lightning = next(card for card in CARDS if card.name == "Lightning")
     priority_game = make_game()
     priority_game.state.players[0].deck = [snow, lightning]
+
+    def choose_lightning(_game, _player, _source, choices, _requirement, _required):
+        return next(card for card in choices if card.name == "Lightning")
+
+    priority_game.search_choice_selector = choose_lightning
     enter_character(priority_game, "1-091R")
     assert priority_game.state.players[0].hand == [lightning]
 
