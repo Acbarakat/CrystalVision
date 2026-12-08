@@ -371,9 +371,10 @@ def test_backup_limit_breaks_extra():
     player.backups = [
         Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(5)
     ]
-    player.hand = [make_card("BK-NEW", card_type="Backup", cost=0)]
 
-    game.apply(PlayCard(0, Payment()))
+    # Normal printed Backup play at capacity isn't legal; an effect placing an
+    # extra Backup reaches CR 12.4.8 reduction instead.
+    game.deploy_card(player, make_card("BK-NEW", card_type="Backup", cost=0))
 
     assert len(player.backups) == 5
     assert len(player.break_zone) == 1
@@ -410,9 +411,9 @@ def test_duplicate_non_generic_name_not_legal():
         )
     ]
 
-    assert not any(
-        isinstance(action, PlayCard) for action in game.legal_actions()
-    ), "duplicate non-generic name should not be a legal play"
+    assert not any(isinstance(action, PlayCard) for action in game.legal_actions()), (
+        "duplicate non-generic name should not be a legal play"
+    )
 
 
 def test_duplicate_non_generic_name_not_legal_same_code():

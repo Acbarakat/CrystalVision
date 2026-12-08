@@ -60,10 +60,14 @@ independent of it.
   Light/Dark cards cannot be discarded for CP (CR 11.2). The pygame UI has a
   two-stage source and CP picker; headless agents return an explicit `Payment`.
 - Playing Forward/Backup/Monster/Summon cards, Backups entering dull,
-  field limits (five Backups, one per name, one Light/Dark). At Backup
-  overflow the controller chooses which extras enter the Break Zone (CR
-  7.7.4/12.4.8); `Game.backup_overflow_selector` supplies that choice, with a
-  deterministic first-legal fallback. In Pygame human play
+  field limits (five Backups, one per name, one Light/Dark). Normal printed
+  Backup play when five are already controlled isn't legal until space is
+  made; it can't itself break a controlled Backup. At actual Backup overflow
+  (effects, simultaneous placement, or control changes that place six or
+  more), the controller chooses which extras enter Break Zone (CR
+  7.7.4/12.4.8 + official FAQ); `Game.backup_overflow_selector` supplies that
+  choice, with a deterministic first-legal fallback. With four Backups,
+  placing two can trigger reduction of extras to five. In Pygame human play
   (`choice_agent=None`), a choice panel lets the controller pick which
   breakable Backup is extra; reduction repeats for multiple extras. Automated
   or caller-provided controllers keep their existing selection hook.

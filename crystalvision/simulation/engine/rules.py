@@ -965,6 +965,16 @@ class Game:
                     player, card
                 ) or not self._light_dark_play_allowed(player, card):
                     continue
+                if (
+                    self.rules.enforce_field_limits
+                    and card.card_type == "Backup"
+                    and len(player.backups) >= self.rules.max_backups
+                ):
+                    # CR 7.7.4 + official FAQ: normal Backup play cannot place
+                    # a sixth Backup when five are already controlled. The
+                    # controller must first reduce Backups. Effects/simultaneous
+                    # placement still reach _enforce_field_limits (12.4.8).
+                    continue
                 spec = self.card_payment_spec(card, index)
                 if self.payment_options_for_spec(spec, limit=1):
                     actions.append(PlayCard(index))

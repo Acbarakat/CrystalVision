@@ -10,7 +10,7 @@ from crystalvision.simulation.engine.abilities import (
 )
 from crystalvision.simulation.engine.actions import Payment, PlayCard
 from crystalvision.simulation.engine.cards import Card
-from crystalvision.simulation.engine.rules import Game
+from crystalvision.simulation.engine.rules import Game, IllegalAction
 from crystalvision.simulation.engine.state import Permanent, PlayerState
 
 
@@ -48,26 +48,27 @@ def clear_player(game: Game) -> PlayerState:
     return player
 
 
-def test_normal_play_at_capacity_uses_controller_choice():
+def test_normal_play_at_capacity_is_not_legal_until_space_is_made():
     game = make_game()
     player = clear_player(game)
-    originals = [backup(f"BK{index}") for index in range(5)]
-    player.backups = originals
-    removed = originals[0]
+    player.backups = [backup(f"BK{index}") for index in range(5)]
     player.hand = [make_card("BK-NEW")]
 
-    def choose(_game, _player_index, choices):
-        return next(card for card in choices if card.card.code == "BK0")
-
-    game.backup_overflow_selector = choose
-    game.apply(PlayCard(0, Payment()), player_index=game.state.turn_player)
-
-    remaining_codes = [permanent.card.code for permanent in player.backups]
-    break_codes = [card.code for card in player.break_zone]
+    assert not any(
+        isinstance(action, PlayCard) and action.hand_index == 0
+        for action in game.legal_actions()
+    )
+    with pytest.raises(IllegalAction, match="Illegal action"):
+        game.apply(PlayCard(0, Payment()), player_index=game.state.turn_player)
     assert len(player.backups) == 5
-    assert "BK0" not in remaining_codes
+    assert len(player.hand) == 1
+
+    # Once one Backup has been put in Break Zone, normal play is legal.
+    game._break(player, player.backups[0])
+    game.apply(PlayCard(0, Payment()), player_index=game.state.turn_player)
+    remaining_codes = [permanent.card.code for permanent in player.backups]
+    assert len(player.backups) == 5
     assert "BK-NEW" in remaining_codes
-    assert removed.card.code in break_codes
     assert not player.hand
 
 
@@ -135,6 +136,18 @@ def test_backup_overflow_preserves_enter_and_leave_events():
     assert left[0].zone == "break_zone"
     assert removed.card in player.break_zone
     assert new_card in [permanent.card for permanent in player.backups]
+
+
+def test_at_four_with_two_placed_reduces_one_extra_to_five():
+    game = make_game()
+    player = clear_player(game)
+    player.backups = [backup(f"BK{index}") for index in range(4)]
+    player.backups.extend([backup("BK-NEW-1"), backup("BK-NEW-2")])
+
+    game._enforce_field_limits(player)
+
+    assert len(player.backups) == 5
+    assert len(player.break_zone) == 1
 
 
 def test_backup_overflow_reduces_simultaneous_extras_one_at_a_time():
