@@ -906,3 +906,93 @@ def test_random_game_terminates():
 
     assert game.over
     assert winner in (0, 1) or game.state.draw
+
+
+def _block_step_game(defender_damage, blockers):
+    """Defender holds the block decision against one attacking Forward."""
+    game = make_game()
+    attacker = Permanent(make_card("ATK", power=5000), entered_turn=0)
+    game.active_player().forwards = [attacker]
+    game.opponent().forwards = blockers
+    game.opponent().damage_zone = [make_card("DMG")] * defender_damage
+    game.state.attacker = attacker
+    game.state.phase = Phase.ATTACK
+    game.state.step = Step.BLOCKER_DECLARATION
+    return game
+
+
+def _attack_and_resolve(game, agent):
+    """Attack as the turn player; ``agent`` makes the defender's choices."""
+    turn = game.state.turn
+    game.apply(Attack(0))
+    chosen = []
+    while not game.over and game.state.turn == turn:
+        actions = game.legal_actions()
+        if game.decision_player == game.state.turn_player:
+            # Keep attacking so the defender's response windows are reached.
+            action = Attack(0) if Attack(0) in actions else Pass()
+            if action not in actions:
+                action = actions[-1]
+        else:
+            action = agent.choose(game, actions)
+            chosen.append(action)
+        game.apply(action)
+    return chosen
+
+
+def test_random_agent_blocks_when_next_hit_is_lethal():
+    for seed in range(100):
+        blocker = Permanent(make_card("BLK", power=1000), entered_turn=0)
+        game = _block_step_game(6, [blocker])
+        assert Pass() in game.legal_actions()
+        assert RandomAgent(seed).choose(game, game.legal_actions()) == Block(0)
+
+
+def test_random_agent_survives_lethal_attack_with_ready_forward():
+    for seed in range(100):
+        game = make_game()
+        game.active_player().forwards = [
+            Permanent(make_card("ATK", power=5000), entered_turn=0)
+        ]
+        game.opponent().forwards = [
+            Permanent(make_card("BLK", power=1000), entered_turn=0)
+        ]
+        defender = game.opponent()
+        defender.damage_zone = [make_card("DMG")] * 6
+        chosen = _attack_and_resolve(game, RandomAgent(seed))
+        assert not game.over and defender.damage == 6
+        assert Block(0) in chosen
+
+
+def test_random_agent_converts_monster_to_block_when_next_hit_is_lethal():
+    cards = load_card_database()
+    for seed in range(100):
+        game = make_game()
+        game.active_player().forwards = [
+            Permanent(make_card("ATK", power=5000), entered_turn=0)
+        ]
+        defender = game.opponent()
+        defender.monsters = [Permanent(cards.get("4-124C"))]
+        defender.backups = [Permanent(cards.get("1-153C"))]
+        defender.damage_zone = [make_card("DMG")] * 6
+        chosen = _attack_and_resolve(game, RandomAgent(seed))
+        assert not game.over and defender.damage == 6
+        assert any(isinstance(action, Block) for action in chosen)
+
+
+def test_random_agent_may_still_take_lethal_hit_without_a_blocker():
+    game = _block_step_game(6, [])
+    assert game.legal_actions() == [Pass()]
+    assert RandomAgent(0).choose(game, game.legal_actions()) == Pass()
+    game.apply(Pass())
+    game.apply(Pass()) if not game.over else None
+    assert game.over and game.state.winner == 0
+
+
+def test_random_agent_block_choice_stays_random_when_not_lethal():
+    choices = set()
+    for seed in range(40):
+        blocker = Permanent(make_card("BLK", power=1000), entered_turn=0)
+        game = _block_step_game(5, [blocker])
+        choices.add(RandomAgent(seed).choose(game, game.legal_actions()))
+    assert choices == {Block(0), Pass()}

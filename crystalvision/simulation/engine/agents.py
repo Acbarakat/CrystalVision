@@ -7,21 +7,75 @@ from typing import Sequence
 
 from dataclasses import replace
 
-from .actions import Action, PlayCard
+from .actions import Action, Block, PlayCard
 from .abilities import ActivateAbility
+from .state import Phase, Step
 
 
 class RandomAgent:
-    """Choose uniformly from the legal actions."""
+    """Choose uniformly from the legal actions.
+
+    The one exception is a defender one damage from losing: it never declines
+    to block (or fails to turn a Monster into a blocking Forward) while a
+    block is available, since an unblocked attack deals 1 damage and ends the
+    game.
+    """
 
     def __init__(self, seed: int | None = None) -> None:
         self.rng = random.Random(seed)
 
     def choose(self, game, actions: Sequence[Action]) -> Action:
-        action = self.rng.choice(list(actions))
+        action = self.rng.choice(self._avoid_lethal_pass(game, list(actions)))
         if isinstance(action, (PlayCard, ActivateAbility)):
             return self.choose_payment(game, action)
         return action
+
+    @staticmethod
+    def _avoid_lethal_pass(game, actions: list[Action]) -> list[Action]:
+        """Narrow ``actions`` to blocking ones when the next hit is lethal."""
+        state = game.state
+        blocking_step = state.step is Step.BLOCKER_DECLARATION
+        # Defender priority before the block: after the attack is declared, or
+        # while the turn player's Attack shortcut passes priority first (the
+        # Main Phase / Attack Preparation Step), when conversion cannot wait.
+        priority_window = state.step is Step.ATTACK_RESPONSE or (
+            state.step is None
+            and state.phase in (Phase.MAIN_1, Phase.ATTACK)
+            and state.intent is not None
+            and state.intent[0] == "attack"
+        )
+        defender_index = 1 - state.turn_player
+        if not (blocking_step or priority_window):
+            return actions
+        if game.decision_player != defender_index:
+            return actions
+        defender = state.players[defender_index]
+        if defender.damage < game.rules.damage_to_lose - 1:
+            return actions
+
+        if blocking_step:
+            blocks = [action for action in actions if isinstance(action, Block)]
+            return blocks or actions
+        # Last chances to turn a Monster into a Forward that can block. Skip
+        # them if a Forward can already block or a conversion is on the stack.
+        attacker = state.attacker
+        if state.stack or any(
+            forward.is_forward
+            and not forward.dull
+            and (attacker is None or game._is_block_legal(attacker, forward))
+            for forward in defender.forwards
+        ):
+            return actions
+        conversions = [
+            action
+            for action in actions
+            if isinstance(action, ActivateAbility)
+            and action.source.player == defender_index
+            and action.source.zone == "monsters"
+            and "becomes a forward"
+            in defender.monsters[action.source.index].card.text.lower()
+        ]
+        return conversions or actions
 
     def choose_payment(self, game, action: PlayCard | ActivateAbility):
         """Choose one explicit legal source/declaration/payment combination."""
