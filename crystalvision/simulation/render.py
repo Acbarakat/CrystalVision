@@ -466,6 +466,83 @@ class FFTCGRender:
         self.screen.blit(img, (x, y))
         return img.get_width()
 
+    @cached_property
+    def markup_icon_dir(self) -> str:
+        return os.path.join(os.path.dirname(__file__), "assets", "markup")
+
+    @cache
+    def get_markup_icon(self, name: str) -> pygame.Surface | None:
+        """Load an immutable FFTCG markup/element icon; missing artwork is safe."""
+        icon_path = os.path.join(self.markup_icon_dir, f"{name}.png")
+        if not os.path.exists(icon_path):
+            return None
+        try:
+            return pygame.image.load(icon_path)
+        except (OSError, pygame.error):
+            return None
+
+    @cache
+    def get_scaled_markup_icon(self, name: str, size: int) -> pygame.Surface | None:
+        """Return a scaled copy of a markup icon, or ``None`` if unavailable."""
+        image = self.get_markup_icon(name)
+        if image is None:
+            return None
+        return pygame.transform.smoothscale(image, (max(1, size), max(1, size)))
+
+    def render_card_cost_icons(self, card, x: int, y: int, card_height: int) -> int:
+        """Overlay printed cost + element icons; return badge width.
+
+        FFTCG printed costs include one icon for each printed element plus
+        generic CP; the badge shows total printed cost and printed elements.
+        Icons are optional at runtime, with element-letter/text fallbacks.
+        """
+        pygame_screen = self.screen
+        icon_size = max(10, card_height // 6)
+        number_size = max(12, card_height // 5)
+        padding = 3
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), number_size)
+        cost = max(0, int(getattr(card, "cost", 0) or 0))
+        number = font.render(str(cost), True, (245, 220, 150))
+        elements = [str(element) for element in getattr(card, "elements", ()) or ()]
+        icon_count = len(elements)
+        icon_gap = 2
+        badge_height = max(icon_size, number.get_height()) + padding * 2
+        badge_width = (
+            number.get_width()
+            + padding * 3
+            + (icon_count * icon_size + max(0, icon_count - 1) * icon_gap)
+        )
+        rect = pygame.Rect(x, y, badge_width, badge_height)
+        pygame.draw.rect(pygame_screen, (10, 35, 28), rect, border_radius=4)
+        pygame.draw.rect(pygame_screen, (214, 177, 92), rect, 1, border_radius=4)
+        pygame_screen.blit(
+            number,
+            (
+                x + padding,
+                y + (badge_height - number.get_height()) // 2,
+            ),
+        )
+        icon_x = x + number.get_width() + padding * 2
+        icon_y = y + (badge_height - icon_size) // 2
+        fallback_font = self.get_font(
+            os.path.join("font", "Minecraft.ttf"), max(10, icon_size - 4)
+        )
+        for element in elements:
+            icon = self.get_scaled_markup_icon(element, icon_size)
+            if icon is not None:
+                pygame_screen.blit(icon, (icon_x, icon_y))
+            else:
+                fallback = fallback_font.render(element[:1], True, (245, 220, 150))
+                pygame_screen.blit(
+                    fallback,
+                    (
+                        icon_x + (icon_size - fallback.get_width()) // 2,
+                        icon_y + (icon_size - fallback.get_height()) // 2,
+                    ),
+                )
+            icon_x += icon_size + icon_gap
+        return badge_width
+
     @cache
     def get_scaled_card_image(self, card_code: str, height: int) -> pygame.Surface:
         """Cache the display-sized card surface used by engine board rows."""
@@ -521,7 +598,9 @@ class FFTCGRender:
         x = 20
         for card in player.hand:
             x += 36
-            self.blit_card(card.code, x, y, 84)
+            card_x = x
+            self.blit_card(card.code, card_x, y, 84)
+            self.render_card_cost_icons(card, card_x + 2, y + 2, 84)
 
         # Field
         rows = (
@@ -535,9 +614,13 @@ class FFTCGRender:
             self.blit_text(label, 10, y + height // 3, size=18, color=(200, 200, 200))
             x = 120
             for permanent in permanents:
-                width = self.blit_card(permanent.card.code, x, y, height)
+                card_x = x
+                width = self.blit_card(permanent.card.code, card_x, y, height)
+                self.render_card_cost_icons(permanent.card, card_x + 2, y + 2, height)
                 if permanent.card.is_forward:
-                    self.blit_text(f"POWER {permanent.power:,}", x + 4, y + height - 20, 14)
+                    self.blit_text(
+                        f"POWER {permanent.power:,}", x + 4, y + height - 20, 14
+                    )
                     if permanent.damage:
                         self.blit_text(
                             f"DMG {permanent.damage:,}",
@@ -552,7 +635,9 @@ class FFTCGRender:
                     self.screen.blit(shade, (x, y))
                     self.blit_text("DULL", x + 4, y + 2, 14, (255, 220, 120))
                 else:
-                    pygame.draw.rect(self.screen, (110, 225, 155), (x, y, width, height), 2)
+                    pygame.draw.rect(
+                        self.screen, (110, 225, 155), (x, y, width, height), 2
+                    )
                     self.blit_text("ACTIVE", x + 4, y + 2, 12, (180, 255, 200))
                 if permanent.is_backup:
                     self.blit_text("CP 1", x + 4, y + height - 18, 13, (255, 240, 135))

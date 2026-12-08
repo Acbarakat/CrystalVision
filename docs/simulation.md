@@ -100,7 +100,14 @@ independent of it.
 - Interactive pygame play (`--pygame --human`): the board plus an action panel
   driven by arrow keys/Enter or mouse clicks, with a random opponent.
 - Optional pygame board view (`--pygame`) showing both players' zones,
-  permanents, power/damage and dull state; card images are not drawn yet.
+  permanents, power/damage and dull state. Revealed hand + field cards render
+  actual artwork when local images are available, placeholder artwork
+  otherwise. `render_card_cost_icons` overlays printed numeric cost + printed
+  element icons. Source FFTCG markup PNGs live in
+  `simulation/assets/markup/` (`Fire`, `Ice`, `Wind`, `Earth`, `Lightning`,
+  `Water`, `Light`, `Dark`; also `Dull`, `Special`, `Crystal`); source +
+  reuse notice: `simulation/assets/markup/SOURCE.md`. Missing icons fall back
+  to element letters.
   The renderer supports PettingZoo's `render_mode` convention (`human` or
   `rgb_array`), and `simulation/envs/pettingzoo.py` exposes the engine as an
   AEC environment with an observation summary and action mask.
