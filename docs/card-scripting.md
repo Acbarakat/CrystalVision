@@ -239,6 +239,49 @@ selector.
 The Lua layer remains trusted first-party code, and these additions do not
 change the sandboxing limitations above.
 
+## Targeting and effect protection (issue #34)
+
+`Game.is_protected_from(permanent, effect, source, controller)` is the one
+query behind "cannot be chosen" (`effect="choose"`, applied by
+`filter_target_refs` to every Lua choice), "cannot be broken" (`"break"`,
+checked by `LuaTarget.destroy`) and "cannot become dull" (`"dull"`, checked
+by `LuaTarget.dull`). `source` is the Summon card or ability source and
+`controller` the player whose Summon/ability it is. Rows come from two script
+tables, read on unsuppressed permanents controlled by the protected
+permanent's controller:
+
+```lua
+unselectable_by = {        -- "cannot be chosen"
+    { kind = "summon", opponent = true },                   -- 1-046H Terra
+    { kind = "any", opponent = true, target_name = "Sazh" }, -- 1-017R Dajh
+},
+effect_protection = {      -- "cannot be broken" / "cannot become dull"
+    { effect = "break", target_type = "Backup", kind = "any", opponent = true },
+    { effect = "dull", kind = "any", opponent = true },     -- 1-097H Guy
+},
+```
+
+`kind` is `summon`, `ability` or `any` (default); `opponent = true` limits
+the row to the opponent's Summons/abilities (an unknown controller never
+matches); `control_name` is an "if you control [Card Name]" gate; and
+`target_name` (Card Name) / `target_type` (`Forward`/`Backup`/`Monster`)
+protect other Characters you control instead of the source. Without either
+target field the row protects only its source. A temporary
+`grant_keyword("Cannot Be Chosen")` (`abilities.CANNOT_BE_CHOSEN`) blocks
+every Summon and ability, including its controller's, until it expires
+(1-064R Aerith). Protection from breaking does not stop the card from being
+chosen; rule breaks (damage, field limits) are not Summons or abilities.
+
+`summon_cost_increase = { amount = 1, scope = "opponent" }` (scope
+`opponent`, `mine` or `all`) raises the total cost of Summons cast by that
+scope while its source is on the field with abilities (1-046H Terra). It is
+applied before the caster's `summon_cost_reduction` and its floor.
+
+A scripted card's `keywords` list is authoritative for its printed keywords:
+`has_keyword` no longer falls back to card text for scripted cards, so text
+such as "gains First Strike until the end of the turn" is not read as a
+printed keyword.
+
 ## Applied-effect provenance (issue #69)
 
 Hovering a permanent lists every effect currently applied to it, with the

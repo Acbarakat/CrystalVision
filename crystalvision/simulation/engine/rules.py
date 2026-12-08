@@ -25,7 +25,7 @@ import random
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from .actions import (
     Action,
@@ -52,6 +52,7 @@ from .abilities import (
     ATTACK_LIMIT,
     CANNOT_BE_BROKEN,
     LOSES_ABILITIES,
+    CANNOT_BE_CHOSEN,
     MUST_BLOCK,
     NEXT_DAMAGE_ZERO,
     TEMPORARY_FORWARD,
@@ -59,6 +60,7 @@ from .abilities import (
     has_keyword,
     static_keyword_grants,
     temporary_keyword_active,
+    _card_name_matches,
     _lua_registry,
     resolve_activation,
     run_lua_effect,
@@ -772,34 +774,90 @@ class Game:
                 return index
         return None
 
-    def _target_is_unselectable(
+    def is_protected_from(
         self,
         permanent: Permanent,
-        by_summon: bool,
-        controller: int,
+        effect: str,
+        source: Permanent | Card | None,
+        controller: int | None,
     ) -> bool:
-        script = self._script_for(permanent)
-        if script is None or script.data is None:
+        """Whether a Summon/ability may not ``effect`` this permanent.
+
+        ``effect`` is ``"choose"`` (printed "cannot be chosen"), ``"break"``
+        ("cannot be broken") or ``"dull"`` ("cannot become dull"). ``source``
+        is the Summon card or ability source and ``controller`` the player
+        whose Summon/ability it is (``None`` = unknown, so opponent-only
+        protection never applies).
+
+        Static protection comes from ``unselectable_by`` (choose) and
+        ``effect_protection`` (break/dull) rows on the scripts of unsuppressed
+        permanents controlled by the protected permanent's controller. Each
+        row may set ``kind`` (``"summon"``/``"ability"``/``"any"``),
+        ``opponent`` (only the opponent's Summons/abilities), ``control_name``
+        ("if you control ..."), and ``target_name`` / ``target_type`` to
+        protect other Characters you control instead of the source itself.
+        A temporary ``CANNOT_BE_CHOSEN`` grant blocks every Summon/ability.
+        """
+        holder = self._owner_index(permanent)
+        if holder is None:
             return False
-        owner = self._owner_index(permanent)
-        if owner is None:
-            return False
-        table = script.data["unselectable_by"]
-        if table is None:
-            return False
-        for _, entry in table.items():
-            kind = str(entry["kind"])
-            if kind == "summon" and not by_summon:
-                continue
-            if kind == "ability" and by_summon:
-                continue
-            required = entry["control_name"]
-            if required and not self._controls_name(
-                self.state.players[owner], str(required)
-            ):
-                continue
+        turn = self.state.turn
+        if effect == "choose" and temporary_keyword_active(
+            permanent, CANNOT_BE_CHOSEN, turn
+        ):
             return True
+        by_summon = isinstance(source, Card) and source.card_type == "Summon"
+        player = self.state.players[holder]
+        table_key = "unselectable_by" if effect == "choose" else "effect_protection"
+        for protector in self._all_permanents(player):
+            if protector.abilities_suppressed_turn == turn:
+                continue
+            script = self._script_for(protector)
+            if script is None or script.data is None:
+                continue
+            table = script.data[table_key]
+            if table is None:
+                continue
+            for _, entry in table.items():
+                if effect != "choose" and str(entry["effect"]) != effect:
+                    continue
+                if not self._protection_covers(player, protector, entry, permanent):
+                    continue
+                kind = str(entry["kind"] or "any")
+                if kind == "summon" and not by_summon:
+                    continue
+                if kind == "ability" and by_summon:
+                    continue
+                if entry["opponent"] and (controller is None or controller == holder):
+                    continue
+                required = entry["control_name"]
+                if required and not self._controls_name(player, str(required)):
+                    continue
+                return True
         return False
+
+    @staticmethod
+    def _protection_covers(
+        player: PlayerState, protector: Permanent, entry: Any, permanent: Permanent
+    ) -> bool:
+        """Whether a protection row on ``protector`` covers ``permanent``."""
+        target_name = entry["target_name"]
+        target_type = entry["target_type"]
+        if not target_name and not target_type:
+            return permanent is protector
+        if target_name and not _card_name_matches(permanent.card, str(target_name)):
+            return False
+        if target_type:
+            zone = {
+                "forward": player.forwards,
+                "backup": player.backups,
+                "monster": player.monsters,
+            }.get(str(target_type).lower())
+            if zone is None:
+                raise ValueError(f"Unknown protection target_type: {target_type!r}")
+            if not any(candidate is permanent for candidate in zone):
+                return False
+        return True
 
     def filter_target_refs(
         self,
@@ -808,12 +866,11 @@ class Game:
         source: Permanent | Card | None,
     ) -> tuple[PermanentRef, ...]:
         """Apply unselectable restrictions and forced-target rules."""
-        by_summon = isinstance(source, Card) and source.card_type == "Summon"
         allowed = tuple(
             ref
             for ref in refs
-            if not self._target_is_unselectable(
-                self.resolve_permanent(ref), by_summon, controller
+            if not self.is_protected_from(
+                self.resolve_permanent(ref), "choose", source, controller
             )
         )
         forced: list[PermanentRef] = []
@@ -1067,7 +1124,18 @@ class Game:
     def _summon_cost_reduction(
         self, player: PlayerState, card: Card, required_total: int
     ) -> int:
-        if card.card_type != "Summon" or required_total <= 0:
+        """Apply Summon cost increases, then the caster's reductions.
+
+        ``summon_cost_increase = { amount, scope }`` on any unsuppressed field
+        permanent raises the cost of Summons cast by ``scope`` (``"opponent"``
+        of that permanent's controller, ``"mine"`` or ``"all"``). Increases
+        apply first so a reduction's floor ("it cannot become 0") is checked
+        against the increased total.
+        """
+        if card.card_type != "Summon":
+            return required_total
+        required_total += self._summon_cost_increase(player)
+        if required_total <= 0:
             return required_total
         for permanent in self._all_permanents(player):
             script = self._script_for(permanent)
@@ -1083,6 +1151,29 @@ class Game:
             floor = int(reduction["floor"] or 0)
             required_total = max(floor, required_total - amount)
         return required_total
+
+    def _summon_cost_increase(self, caster: PlayerState) -> int:
+        caster_index = self.state.players.index(caster)
+        increase = 0
+        for index, holder in enumerate(self.state.players):
+            for permanent in self._all_permanents(holder):
+                if permanent.abilities_suppressed_turn == self.state.turn:
+                    continue
+                script = self._script_for(permanent)
+                if script is None or script.data is None:
+                    continue
+                entry = script.data["summon_cost_increase"]
+                if entry is None:
+                    continue
+                scope = str(entry["scope"] or "all")
+                if scope == "opponent" and index == caster_index:
+                    continue
+                if scope == "mine" and index != caster_index:
+                    continue
+                if scope not in ("opponent", "mine", "all"):
+                    raise ValueError(f"Unknown summon_cost_increase scope: {scope!r}")
+                increase += int(entry["amount"] or 0)
+        return increase
 
     @staticmethod
     def _controls_name(player: PlayerState, name: str) -> bool:

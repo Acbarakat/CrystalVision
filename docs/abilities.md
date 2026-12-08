@@ -150,6 +150,14 @@ prevention. Card-specific rule hooks implement Cosmos/Chaos' Light/Dark and
 CP exceptions, Ultimecia's entry dulling, and the cost reductions on Alma,
 Cloud, Lightning and Tidus.
 
+Targeting and effect protection is one shared query,
+`Game.is_protected_from`, covering "cannot be chosen", "cannot be broken" and
+"cannot become dull" with Summon/ability/either sources, opponent-only rows,
+grants to another Card Name or card type you control, and a temporary
+"cannot be chosen this turn" grant (Auron, Dajh, Serah, Terra, Aerith,
+Zidane, Guy). An opponent Summon cost increase (Terra) applies before the
+caster's own Summon cost reductions. See `docs/card-scripting.md`.
+
 The engine now supports party attacks, a simplified replacement hook for
 Knight's party damage prevention, and activation windows for abilities used
 while attacking or blocking. It still lacks general replacement effects beyond

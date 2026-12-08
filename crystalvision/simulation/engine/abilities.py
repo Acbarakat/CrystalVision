@@ -184,6 +184,11 @@ MUST_BLOCK = "Must block"
 LOSES_ABILITIES = "Loses all abilities"
 TEMPORARY_FORWARD = "Is also a Forward"
 
+# Temporary keyword (``LuaTarget.grant_keyword``): the permanent cannot be
+# chosen by any Summon or ability until the grant expires; read by
+# ``Game.is_protected_from``.
+CANNOT_BE_CHOSEN = "Cannot Be Chosen"
+
 
 def _source_card(source) -> Card | None:
     if isinstance(source, Permanent):
@@ -365,6 +370,11 @@ class LuaTarget:
         return self.game.power_of(self.permanent)
 
     def dull(self) -> None:
+        if self.game.is_protected_from(
+            self.permanent, "dull", self.source, self.controller
+        ):
+            self._record_effect("cannot dull", "[protected]")
+            return
         self.permanent.dull = True
         self._record_effect("dulls")
 
@@ -513,6 +523,11 @@ class LuaTarget:
         )
 
     def destroy(self) -> None:
+        if self.game.is_protected_from(
+            self.permanent, "break", self.source, self.controller
+        ):
+            self._record_effect("cannot break", "[protected]")
+            return
         self._record_effect("breaks")
         player = self.game.state.players[self._player_index]
         self.game.break_permanent(player, self.permanent)
@@ -2012,6 +2027,11 @@ def has_keyword(
             ):
                 if granted == keyword:
                     return True
+        if get_registry().get(permanent.card.code) is not None:
+            # A scripted card declares its printed keywords in ``keywords``;
+            # the text fallback would misread granted/conditional keywords
+            # ("gains First Strike until the end of the turn") as printed.
+            return False
 
     return permanent.card.has_keyword(keyword)
 
