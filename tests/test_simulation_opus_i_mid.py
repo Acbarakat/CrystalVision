@@ -937,7 +937,7 @@ def test_vaan_entry_and_party_attack_draw_then_discard():
     assert len(game.state.players[0].hand) == 1
     vaan.entered_turn = 0
 
-    ally = Permanent(cards.get("1-029C"), entered_turn=0)
+    ally = Permanent(cards.get("1-167C"), entered_turn=0)  # Water
     game.state.players[0].forwards = [vaan, ally]
     game.state.players[0].hand = []
     hand_before = len(game.state.players[0].hand)
@@ -969,7 +969,7 @@ def test_knight_party_damage_prevention_only_protects_other_party_members():
 
     protected = _game()
     protected.state.turn_player = 0
-    other = Permanent(cards.get("1-014C"), entered_turn=0)
+    other = Permanent(cards.get("1-167C"), entered_turn=0)  # Water
     knight = Permanent(cards.get("1-165C"), entered_turn=0)
     protected.state.players[0].forwards = [other, knight]
     protected.state.players[1].forwards = [
@@ -984,7 +984,7 @@ def test_knight_party_damage_prevention_only_protects_other_party_members():
 
     unprotected = _game()
     unprotected.state.turn_player = 0
-    other = Permanent(cards.get("1-014C"), entered_turn=0)
+    other = Permanent(cards.get("1-167C"), entered_turn=0)  # Water
     knight = Permanent(cards.get("1-165C"), entered_turn=0)
     unprotected.state.players[0].forwards = [knight, other]
     unprotected.state.players[1].forwards = [
@@ -1003,12 +1003,16 @@ def test_mime_names_an_element_at_attack_phase_start_and_draws_in_a_party():
     game = _game()
     game.state.turn_player = 0
     mime = Permanent(cards.get("1-173C"), entered_turn=0)
-    ally = Permanent(cards.get("1-029C"), entered_turn=0)
+    ally = Permanent(cards.get("1-014C"), entered_turn=0)  # Fire
     game.state.players[0].forwards = [mime, ally]
     game.state.players[0].deck = [cards.get("1-105C")] * 5
     game.state.players[0].hand = []
+    game.element_selector = lambda *_args: "Fire"
+    party = PartyAttack((0, 1))
 
-    game.apply(PartyAttack((0, 1)))
+    assert party in game.legal_actions()
+    assert mime.named_element is None
+    game.apply(party)
 
     assert game.elements_of(mime) == ("Fire",)
     assert len(game.state.players[0].hand) == 1

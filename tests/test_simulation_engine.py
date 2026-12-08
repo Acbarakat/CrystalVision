@@ -1,6 +1,7 @@
 """Core rules tests for the basic FFTCG engine."""
 
 import pytest
+from dataclasses import replace
 
 from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.actions import (
@@ -263,6 +264,136 @@ def test_blocked_attack_logs_blocker_attacker_and_damage_sources():
     )
 
 
+def test_party_attack_requires_same_element_by_default():
+    game = make_game()
+    first = Permanent(make_card("A", element="Fire", power=1000), entered_turn=0)
+    second = Permanent(make_card("B", element="Ice", power=2000), entered_turn=0)
+    game.active_player().forwards = [first, second]
+    party = PartyAttack((0, 1))
+    phase_before = game.state.phase
+    log_before = list(game.state.log)
+
+    assert party not in game.legal_actions()
+    with pytest.raises(IllegalAction, match="same Element"):
+        game.apply(party)
+
+    assert game.state.phase == phase_before
+    assert game.state.log == log_before
+    assert game.state.attacker is None
+    assert game.state.party == []
+
+
+def test_party_attack_any_element_printed_exception_permits_mixed_elements():
+    game = make_game()
+    first = Permanent(
+        make_card(
+            "A",
+            element="Fire",
+            power=1000,
+            text="A can form a party with Forwards of any Element.",
+        ),
+        entered_turn=0,
+    )
+    second = Permanent(make_card("B", element="Ice", power=2000), entered_turn=0)
+    game.active_player().forwards = [first, second]
+    party = PartyAttack((0, 1))
+
+    assert party in game.legal_actions()
+    game.apply(party)
+
+
+def test_party_attack_script_flag_permits_mixed_elements(monkeypatch):
+    game = make_game()
+    first = Permanent(make_card("A", element="Fire"), entered_turn=0)
+    second = Permanent(make_card("B", element="Ice"), entered_turn=0)
+    game.active_player().forwards = [first, second]
+    monkeypatch.setattr(
+        game,
+        "_script_flag",
+        lambda _member, flag: flag == "party_any_element",
+    )
+
+    assert game._party_element_requirement_met([first, second])
+
+
+def test_party_attack_printed_restricted_any_element_exceptions_match_subset():
+    cards = load_card_database()
+    game = make_game()
+    setzer = Permanent(cards.get("20-030R"), entered_turn=0)  # Category VI
+    category_vi = Permanent(
+        replace(cards.get("1-014C"), elements=("Fire",), categories=("VI",)),
+        entered_turn=0,
+    )
+    game.active_player().forwards = [setzer, category_vi]
+
+    assert setzer.card.elements != category_vi.card.elements
+    assert game._party_element_requirement_met([setzer, category_vi])
+    assert not game._party_element_requirement_met(
+        [
+            setzer,
+            Permanent(
+                replace(category_vi.card, categories=()),
+                entered_turn=0,
+            ),
+        ]
+    )
+
+
+def test_party_attack_printed_job_any_element_exception_requires_matching_job():
+    game = make_game()
+    source = Permanent(
+        make_card(
+            "SOURCE",
+            text=(
+                "The [[i]]Job Warrior of Light[[/]] Forwards you control "
+                "can form a party with [[i]]Job Warrior of Light[[/]] "
+                "Forwards of any Element."
+            ),
+        ),
+        entered_turn=0,
+    )
+    warrior_fire = Permanent(
+        replace(make_card("A", element="Fire"), job="Warrior of Light"),
+        entered_turn=0,
+    )
+    warrior_ice = Permanent(
+        replace(make_card("B", element="Ice"), job="Warrior of Light"),
+        entered_turn=0,
+    )
+    game.active_player().forwards = [source, warrior_fire, warrior_ice]
+
+    assert game._party_element_requirement_met([warrior_fire, warrior_ice])
+    assert not game._party_element_requirement_met(
+        [
+            warrior_fire,
+            Permanent(
+                replace(make_card("C", element="Wind"), job="Knight"),
+                entered_turn=0,
+            ),
+        ]
+    )
+
+
+def test_party_attack_conditional_any_element_wording_is_not_unconditional():
+    game = make_game()
+    first = Permanent(
+        make_card(
+            "A",
+            element="Fire",
+            power=1000,
+            text=(
+                "When A enters the field, the Forwards you control can form "
+                "a party with Forwards of any Element this turn."
+            ),
+        ),
+        entered_turn=0,
+    )
+    second = Permanent(make_card("B", element="Ice", power=2000), entered_turn=0)
+    game.active_player().forwards = [first, second]
+
+    assert PartyAttack((0, 1)) not in game.legal_actions()
+
+
 def test_party_attack_damage_log_lists_all_sources_and_contributions():
     game = make_game()
     first = Permanent(make_card("A", power=1000), entered_turn=0)
@@ -417,6 +548,30 @@ def test_first_strike_survives_equal_power_block():
 
     assert opponent.forwards == []
     assert player.forwards == [attacker]
+
+
+def test_party_first_strike_requires_every_attacker():
+    def party_with_second_strike(second_text: str) -> str:
+        game = make_game()
+        first = Permanent(
+            make_card("A", power=1000, text="First Strike"), entered_turn=0
+        )
+        second = Permanent(make_card("B", power=2000, text=second_text), entered_turn=0)
+        blocker = Permanent(make_card("BLK", power=1000))
+        game.active_player().forwards = [first, second]
+        game.opponent().forwards = [blocker]
+
+        game.apply(PartyAttack((0, 1)))
+        game.apply(Block(0))
+        return "\n".join(game.state.log)
+
+    counter_damage = (
+        "A A (Forward) takes 1000 damage from BLK BLK (Forward) "
+        "[1000 requested; 1000 applied]"
+    )
+    assert counter_damage in party_with_second_strike("")  # normal damage order
+    full_strike_log = party_with_second_strike("First Strike")
+    assert counter_damage not in full_strike_log  # blocker breaks first
 
 
 def test_brave_does_not_dull_but_still_attacks_once():

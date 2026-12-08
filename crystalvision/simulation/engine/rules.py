@@ -86,6 +86,55 @@ def _forward_label(permanent: Permanent) -> str:
     return f"{card.code} {card.name} ({kind})"
 
 
+_PARTY_ANY_ELEMENT_RE = re.compile(
+    r"\bcan form a party with (?:1 )?Forwards? of any Element\b(?!\s+this turn)",
+    re.IGNORECASE,
+)
+_PARTY_RESTRICTED_ANY_ELEMENT_RE = re.compile(
+    r"\b(?P<kind>Job|Category)\s+(?P<name>.+?)\s+Forwards\s+you\s+control\s+"
+    r"can\s+form\s+a\s+party\s+with\s+"
+    r"(?:(?P=kind)\s+(?P=name)\s+)?Forwards\s+of\s+any\s+Element\b",
+    re.IGNORECASE,
+)
+
+
+def _plain_party_printed(printed: str) -> str:
+    printed = printed.replace("[[br]]", "\n")
+    printed = re.sub(r"\[\[(?:i|b|s|ex)\]\]", "", printed)
+    printed = printed.replace("[[/]]", "")
+    return printed
+
+
+def _printed_party_any_element(permanent: Permanent) -> bool:
+    printed = _plain_party_printed(permanent.card.text or "")
+    if _PARTY_RESTRICTED_ANY_ELEMENT_RE.search(printed):
+        return False
+    return bool(
+        _PARTY_ANY_ELEMENT_RE.search(printed)
+        or re.search(r"\bcan form a party with any Element\b", printed, re.I)
+    )
+
+
+def _printed_party_restricted_any_element(
+    permanent: Permanent,
+) -> tuple[str, str] | None:
+    printed = _plain_party_printed(permanent.card.text or "")
+    match = _PARTY_RESTRICTED_ANY_ELEMENT_RE.search(printed)
+    if match is None:
+        return None
+    return match.group("kind").lower(), match.group("name").strip().lower()
+
+
+def _member_matches_party_scope(member: Permanent, kind: str, value: str) -> bool:
+    if kind == "job":
+        return (member.card.job or "").strip().lower() == value
+    if kind == "category":
+        return value in {
+            category.strip().lower() for category in member.card.categories
+        }
+    return False
+
+
 class Game:
     """A two-player basic FFTCG game."""
 
@@ -1060,6 +1109,90 @@ class Game:
             if forward.is_forward and self._can_attack(forward)
         ]
 
+    def _party_element_requirement_met(self, party: Sequence[Permanent]) -> bool:
+        """CR 10.1.2.1 / 15.1.1.9.2, with printed any-Element exceptions."""
+        if len(party) < 2:
+            return True
+        if self._field_script_flag(
+            "party_any_element", controller=self.state.turn_player
+        ):
+            return True
+        if any(self._script_flag(member, "party_any_element") for member in party):
+            return True
+
+        controlled = list(self.active_player().forwards)
+        source_members = [*controlled, *party]
+        if any(_printed_party_any_element(member) for member in source_members):
+            return True
+
+        restricted_scopes = [
+            scope
+            for member in source_members
+            if (scope := _printed_party_restricted_any_element(member)) is not None
+        ]
+        for kind, value in restricted_scopes:
+            if all(
+                _member_matches_party_scope(member, kind, value) for member in party
+            ):
+                return True
+
+        element_sets = [set(self.elements_of(member)) for member in party]
+        shared_elements = element_sets[0].intersection(*element_sets[1:])
+        return bool(shared_elements)
+
+    def _attack_phase_start_can_change_elements(
+        self, party: Sequence[Permanent]
+    ) -> bool:
+        if self.state.phase is Phase.ATTACK:
+            return False
+        source_members = [*self.active_player().forwards, *party]
+        for member in source_members:
+            if member.abilities_suppressed_turn == self.state.turn:
+                continue
+            script = self._script_for(member)
+            if script is not None and script.handlers.get("attack_phase_start"):
+                return True
+        return False
+
+    def _party_may_match_after_attack_phase_start(
+        self, party: Sequence[Permanent]
+    ) -> bool:
+        if self._party_element_requirement_met(party):
+            return True
+        if (
+            self.state.phase is Phase.ATTACK
+            or not self._attack_phase_start_can_change_elements(party)
+        ):
+            return False
+
+        # Shipped Mime (1-173C) names an Element at Attack Phase start.
+        source_members = [*self.active_player().forwards, *party]
+        mime = next(
+            (member for member in source_members if member.card.code == "1-173C"),
+            None,
+        )
+        if mime is None:
+            return False
+        candidates = ["Fire", "Ice", "Wind", "Earth", "Lightning", "Water"]
+        selector = getattr(self, "element_selector", None)
+        chosen = (
+            selector(self, self.state.turn_player, mime, candidates)
+            if selector is not None
+            else candidates[0]
+        )
+        if chosen not in candidates:
+            chosen = candidates[0]
+
+        named_element = mime.named_element
+        named_element_turn = mime.named_element_turn
+        mime.named_element = chosen
+        mime.named_element_turn = self.state.turn
+        try:
+            return self._party_element_requirement_met(party)
+        finally:
+            mime.named_element = named_element
+            mime.named_element_turn = named_element_turn
+
     def _party_attack_actions(self) -> list[PartyAttack]:
         """Every party (2+ eligible Forwards) the turn player may declare."""
         eligible = [
@@ -1068,9 +1201,12 @@ class Game:
             if forward.is_forward and self._can_attack(forward)
         ]
         actions: list[PartyAttack] = []
+        forwards = self.active_player().forwards
         for size in range(2, len(eligible) + 1):
             for combination in itertools.combinations(eligible, size):
-                actions.append(PartyAttack(combination))
+                party = [forwards[index] for index in combination]
+                if self._party_may_match_after_attack_phase_start(party):
+                    actions.append(PartyAttack(combination))
         return actions
 
     # ------------------------------------------------------------------
@@ -1108,6 +1244,10 @@ class Game:
                     or spec.sacrifice_backup
                 ):
                     raise IllegalAction("Payment must be selected before activating")
+        elif isinstance(action, PartyAttack):
+            # `_declare_party_attack` performs full legality checks after
+            # Attack Phase start triggers (e.g. Mime naming an Element).
+            legal = True
         else:
             legal = action in legal_actions
         if not legal:
@@ -1290,8 +1430,20 @@ class Game:
         ):
             raise IllegalAction("Every party member must be able to attack")
 
-        self._begin_attack_phase()
         party = [player.forwards[index] for index in indices]
+        if not self._party_element_requirement_met(party):
+            if not self._attack_phase_start_can_change_elements(party):
+                raise IllegalAction(
+                    "Party members must share the same Element "
+                    "unless printed rules permit otherwise"
+                )
+        self._begin_attack_phase()
+        if not self._party_element_requirement_met(party):
+            raise IllegalAction(
+                "Party members must share the same Element "
+                "unless printed rules permit otherwise"
+            )
+
         for member in party:
             if member.attacked_turn != self.state.turn:
                 member.attacks_this_turn = 0
@@ -1743,7 +1895,7 @@ class Game:
             self._resolve_unblocked()
             return
 
-        atk_first = any(
+        atk_first = all(
             has_keyword(member, "First Strike", self.state.turn, self)
             for member in members
         )

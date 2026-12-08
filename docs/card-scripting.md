@@ -183,8 +183,11 @@ Window abilities can still declare `dull_source`, `special_discard`,
 `on_attack_phase_start` handler fires once for the turn player when the Attack
 Phase begins (1-173C Mime). A script can set `party_damage_zero = true` to
 prevent damage to the *other* Forwards in a party with it (1-165C/1-166C
-Knight). Party attacks themselves are declared with the engine `PartyAttack`
-action and can be detected in `on_attack` through `is_party_attack`.
+Knight). A script can set `party_any_element = true` to explicitly permit
+mixed-Element parties. Printed any-Element, matching-Job, or matching-Category
+exceptions are also recognized. Party attacks require shared Element unless
+such an exception applies. They themselves are declared with the engine
+`PartyAttack` action and can be detected in `on_attack` through `is_party_attack`.
 
 `power_grants` declares continuous power bonuses filtered by element or job.
 Its `scale` field supports `backups`, `other_forwards` and `self` for

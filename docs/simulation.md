@@ -75,6 +75,12 @@ independent of it.
   silently claim invalid overflow is resolved.
 - Combat: attack declaration, blockers, simultaneous damage, First Strike,
   Brave, Haste, break at damage >= power.
+- Party Attack requires two or more Forwards sharing at least one Element;
+  printed any-Element exceptions may apply. Printed matching-Job /
+  matching-Category exceptions require every member to match. Conditional +
+  temporary wording isn't inferred as unconditional; `party_any_element=true`
+  is supported for explicitly scripted any-Element permission. Party First
+  Strike applies only when every attacking member has First Strike.
 - Loss conditions: 7 damage, drawing from an empty deck, taking damage with
   an empty deck; simultaneous defeat is a draw.
 - First ability slice: enter-the-field and attack triggers collected
