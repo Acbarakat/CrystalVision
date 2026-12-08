@@ -82,7 +82,8 @@ class PowerGrant(NamedTuple):
     ``scale`` selects who benefits and how the amount multiplies:
     ``None`` (every matching Forward the source's controller controls),
     ``"self"`` (only the source), ``"backups"`` / ``"other_forwards"`` /
-    ``"opponent_forwards"`` (only the source, once per counted card).
+    ``"opponent_forwards"`` / ``"damage_received"`` (only the source, once per
+    counted card or per point of damage its controller has received).
     ``control_name`` / ``control_category`` are "if you control ..."
     conditions; ``control_other`` excludes cards sharing the source's name
     (printed "other than <name>").

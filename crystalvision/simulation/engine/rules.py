@@ -433,6 +433,10 @@ class Game:
             )
         if scale == "opponent_forwards":
             return grant.amount * len(opponent.forwards)
+        if scale == "damage_received":
+            # "For each point of damage you have received": the controller's
+            # Damage Zone size, not damage marked on any Forward.
+            return grant.amount * player.damage
         return 0
 
     @staticmethod

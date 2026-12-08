@@ -77,7 +77,7 @@ Backup CP only.
 | 1-074R | Sylph (Summon) | `on_play`, `activate` chosen Forward + all own Forwards +1000 EOT; EX Burst ignored |
 | 1-077C | Devout | implemented: `on_enter` + `ctx:play_from_break_zone("Forward", 2)` |
 | 1-087C | Archer | keyword First Strike only |
-| 1-092C | Dark Knight | `gain_power` +1000 per point of damage received (track own damage received; see blocked #7) |
+| 1-092C | Dark Knight | **Implemented**: `power_grants = { { amount = 1000, scale = "damage_received" } }` (controller's Damage Zone size; tests in `tests/test_simulation_dark_knight_damage_power.py`) |
 | 1-120C | Monk | activated `《Earth》《Dull》`, `discard_source`, +2000 power EOT to chosen Forward |
 | 1-167C | Viking | `on_enter`, `ctx:draw(1)` |
 | 1-168C | Geomancer (Water, in **2016_FFX**; "when put from the field into the Break Zone, draw 1"; generic) | zone-move `on_leave_field` trigger + `ctx:draw(1)` — see blocked #1 |
@@ -119,7 +119,7 @@ is `《S》`; see blocked #4).
    Researcher confirms 5 `sability=true` cards in these decks.
 5. **Static/continuous effects.** `derive(card, state)` recomputation;
    effect ordering; restrictions as queries (docs/abilities.md §Continuous
-   effects). *Cards:* 1-092C Dark Knight, 1-165C Knight (party), 1-187S
+   effects). *Cards:* 1-165C Knight (party), 1-187S
    Cloud, 1-199S Paine (condition), 1-201S Rikku, 1-213S Tidus, 1-214S
    Yuna-adjacent, 1-216S (power scaling).
 6. **Cost reduction.** Per-card cost adjustments evaluated before payment
@@ -127,7 +127,7 @@ is `《S》`; see blocked #4).
    VII Forwards controlled), 1-213S Tidus (reduce by X Forwards controlled).
 7. **Condition checks / target filters.** `if you control [Card Name (X)]`,
    `[Category (Y)]`, `[Job (Z)]`, element filters, cost/power filters,
-   "cannot be chosen". *Cards:* 1-092C, 1-165C, 1-187S, 1-189S…,
+   "cannot be chosen". *Cards:* 1-165C, 1-187S, 1-189S…,
    1-199S Paine, 1-201S Rikku, 1-203S Wedge, 1-204S Jessie, 1-205S,
    1-214S Yuna, 1-216S Wakka. (Partially: `Card.categories`, `Card.job`
    are loaded; `Permanent.category` exposed.)
@@ -167,7 +167,7 @@ is `《S》`; see blocked #4).
 
 ### Category-(c) card list
 
-1-074R Sylph, 1-077C Devout, 1-092C Dark Knight, 1-165C Knight, 1-168C
+1-074R Sylph, 1-077C Devout, 1-165C Knight, 1-168C
 Geomancer(1-168C), 1-178R Leviathan, 1-187S Cloud, 1-188S Zangan, 1-189S
 Tifa, 1-190S Bahamut Fury, 1-197S Brother, 1-198S Valefor, 1-199S Paine,
 1-201S Rikku, 1-203S Wedge, 1-204S Jessie, 1-205S Barret, 1-206S Biggs,
