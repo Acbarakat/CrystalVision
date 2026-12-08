@@ -3,9 +3,11 @@
 The observation is a small numeric summary of the game plus an action mask;
 the action space is a padded Discrete space over the legal actions.
 
-Rendering defaults to reveal-all (both hands visible; debug/spectator only).
-Pass ``reveal_all=False`` and ``viewer`` (a seat index or agent name) to
-render only what that player may see (issue #19, FFTCG CR ver.3.3).
+Rendering is no-reveal by default (issue #19, FFTCG CR ver.3.3): each frame
+shows only what the currently selected agent's seat may see, or a fixed
+seat when ``viewer`` (a seat index or agent name) is given.
+``reveal_all=True`` is the explicit debug/spectator opt-in that shows both
+hands. Observations and action masks are unaffected.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ class FFTCGAECEnv(AECEnv):
         render_mode: str | None = None,
         seed: int | None = None,
         rules: GameRules | None = None,
-        reveal_all: bool = True,
+        reveal_all: bool = False,
         viewer: int | str | None = None,
     ) -> None:
         super().__init__()
@@ -57,7 +59,7 @@ class FFTCGAECEnv(AECEnv):
             if viewer not in PLAYERS:
                 raise ValueError(f"viewer must be one of {PLAYERS}, got {viewer!r}")
             viewer = PLAYERS.index(viewer)
-        if (not reveal_all or viewer is not None) and (
+        if viewer is not None and (
             isinstance(viewer, bool)
             or not isinstance(viewer, int)
             or not 0 <= viewer < len(PLAYERS)
@@ -227,6 +229,10 @@ class FFTCGAECEnv(AECEnv):
             )
             return None
         assert self.game is not None
+        viewer = self.viewer
+        if viewer is None:
+            # Default: render for the agent whose turn it is to act.
+            viewer = self.possible_agents.index(self.agent_selection)
         if self.renderer is None:
             from ..engine.render import PygameRenderer
 
@@ -234,8 +240,9 @@ class FFTCGAECEnv(AECEnv):
                 self.game,
                 render_mode=self.render_mode,
                 reveal_all=self.reveal_all,
-                viewer=self.viewer,
+                viewer=viewer,
             )
+        self.renderer.inner.set_visibility(self.reveal_all, viewer)
         return self.renderer.render()
 
     def close(self) -> None:
@@ -249,7 +256,7 @@ def env(
     render_mode: str | None = None,
     seed: int | None = None,
     rules: GameRules | None = None,
-    reveal_all: bool = True,
+    reveal_all: bool = False,
     viewer: int | str | None = None,
 ) -> FFTCGAECEnv:
     return FFTCGAECEnv(

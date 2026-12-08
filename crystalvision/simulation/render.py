@@ -226,20 +226,21 @@ class FFTCGRender:
     any engine or environment internals. Cached surfaces are treated as
     immutable: callers always receive scaled copies.
 
-    Visibility (issue #19): ``reveal_all=True`` (the default, and the
-    historical behaviour) draws every card, including both hands and the
-    Main Deck top; it is for debugging/hotseat only and leaks private
-    information. ``reveal_all=False`` with ``viewer=i`` draws only what seat
-    ``i`` may see under CR ver.3.3 (see :func:`card_visible`): hidden cards
-    become a generic card back that carries no card information.
+    Visibility (issue #19): no-reveal is the default. ``reveal_all=False``
+    with ``viewer=i`` (default seat 0, "Player 1", drawn at the bottom)
+    draws only what seat ``i`` may see under CR ver.3.3 (see
+    :func:`card_visible`): hidden cards become a generic card back that
+    carries no card information. ``reveal_all=True`` is the explicit opt-in
+    that draws every card, including both hands and the Main Deck top; it is
+    for debugging/hotseat only and leaks private information.
     """
 
     def __init__(
         self,
         screen_height: int,
         render_mode: str,
-        reveal_all: bool = True,
-        viewer: int | None = None,
+        reveal_all: bool = False,
+        viewer: int | None = 0,
     ) -> None:
         self.screen_height = screen_height
         self.render_mode = render_mode
@@ -261,12 +262,12 @@ class FFTCGRender:
         self.hover_preview = True
         self.preview_height: int | None = None
         self.last_preview_rect: pygame.Rect | None = None
-        # Visibility (issue #19). ``reveal_all`` (the historical behaviour)
-        # draws both hands and the deck top; otherwise only what ``viewer``
-        # may see is drawn. The deck is never recorded for hover in either
-        # mode. Checked again by every ``render_game``.
-        self.reveal_all = True
-        self.viewer: int | None = None
+        # Visibility (issue #19). No-reveal (default) draws only what
+        # ``viewer`` may see; ``reveal_all`` (explicit opt-in) draws both
+        # hands and the deck top. The deck is never recorded for hover in
+        # either mode. Checked again by every ``render_game``.
+        self.reveal_all = False
+        self.viewer: int | None = 0
         self.set_visibility(reveal_all, viewer)
         # Fonts are needed for placeholders and labels; this does not
         # create a display, so rgb_array stays headless.
@@ -278,8 +279,8 @@ class FFTCGRender:
             f"render_mode: {self.render_mode})>"
         )
 
-    def set_visibility(self, reveal_all: bool = True, viewer: int | None = None):
-        """Select reveal-all or no-reveal for ``viewer`` (validated)."""
+    def set_visibility(self, reveal_all: bool = False, viewer: int | None = 0):
+        """Select no-reveal for ``viewer`` (validated) or reveal-all."""
         if not reveal_all or viewer is not None:
             viewer = validate_viewer(viewer, len(self.possible_agents))
         self.reveal_all = bool(reveal_all)
@@ -1404,11 +1405,12 @@ class FFTCGRender:
         changes the board drawing itself.
 
         ``reveal_all`` / ``viewer``, when given, switch the renderer's
-        visibility mode (see :meth:`set_visibility`); otherwise the current
-        mode is used. No-reveal raises ``ValueError`` for an invalid seat.
+        visibility mode (see :meth:`set_visibility`); an omitted one keeps
+        its current value. No-reveal raises ``ValueError`` for an invalid
+        seat.
         """
         if reveal_all is not None:
-            self.set_visibility(reveal_all, viewer)
+            self.set_visibility(reveal_all, self.viewer if viewer is None else viewer)
         elif viewer is not None:
             self.set_visibility(self.reveal_all, viewer)
         if not self.reveal_all:

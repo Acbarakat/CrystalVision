@@ -124,8 +124,8 @@ independent of it.
   fallbacks. Full printed card text is preserved for rendering; unknown
   printed tokens render safe text.
 - Optional pygame board view (`--pygame`) showing both players' zones,
-  permanents, power/damage and dull state (reveal-all by default; see
-  "Visibility" below for `--no-reveal`). Revealed hand + field cards render
+  permanents, power/damage and dull state (no-reveal by default; see
+  "Visibility" below for `--reveal-all`). Revealed hand + field cards render
   actual artwork when local images are available, placeholder artwork
   otherwise. `render_card_cost_icons` overlays printed numeric cost + printed
   element icons. Source FFTCG markup PNGs live in
@@ -216,20 +216,25 @@ are explicitly incomplete.
 
 ### Visibility: reveal-all vs no-reveal (issue #19)
 
-Every board surface takes the same two settings: `reveal_all` (default
-`True`) and `viewer` (a seat index, required when `reveal_all=False`; an
-invalid seat raises `ValueError`). The policy lives in one place,
+**No-reveal is the default on every surface**; reveal-all is an explicit
+opt-in (`reveal_all=True`, CLI `--reveal-all`) for debugging, hotseat or a
+trusted spectator. This deliberately departs from issue #19 acceptance
+items 1-2, which kept reveal-all as the compatible default: the owner
+overrode that on PR #73. The two modes and the CR v3.3 matrix below are
+unchanged. Every board surface takes the same two settings: `reveal_all`
+(default `False`) and `viewer` (a seat index; an invalid seat raises
+`ValueError` under no-reveal). The policy lives in one place,
 `crystalvision/simulation/render.py` (`card_visible`, `PUBLIC_ZONES`,
 `HIDDEN_ZONES`, `visible_log_entries`); `FFTCGRender.card_identity_visible`
 and `hover_identity_visible` apply it for drawing, hover and applied-effect
 source names, so later zone displays (issue #29) can reuse it.
 
-- **Reveal-all** (`reveal_all=True`): the historical board. Both hands and
-  the Main Deck top are drawn face up, the full game log and action details
-  are shown. Use it only for debugging, hotseat or a trusted spectator: it
-  leaks private information.
-- **No-reveal** (`reveal_all=False, viewer=i`): only what seat `i` may see
-  under FFTCG Comprehensive Rules ver.3.3:
+- **Reveal-all** (`reveal_all=True`, opt-in): the historical board. Both
+  hands and the Main Deck top are drawn face up, the full game log and
+  action details are shown. Use it only for debugging, hotseat or a trusted
+  spectator: it leaks private information.
+- **No-reveal** (default, `viewer=i`): only what seat `i` may see under
+  FFTCG Comprehensive Rules ver.3.3:
 
   | Zone | CR v3.3 | No-reveal drawing |
   | --- | --- | --- |
@@ -259,15 +264,22 @@ source names, so later zone displays (issue #29) can reuse it.
   hand") to one neutral phrase. Every other engine log entry names only cards
   that are searched and so revealed (CR 15.1.1.8.1), played, or moved to or
   from a public zone. Draws are logged as counts.
-- **PygameUI** (`reveal_all=False`): the viewer is always `human_player`. The
+- **PygameUI** (no-reveal by default): the viewer is always `human_player`. The
   action panel and selected-card detail are drawn only while the human seat
   decides, so an opponent's legal actions and hand cards are never shown.
-- Wiring: `FFTCGRender(..., reveal_all, viewer)` /
-  `render_game(..., reveal_all=, viewer=)`, `PygameRenderer(..., reveal_all,
-  viewer)`, `PygameUI(..., reveal_all)`, the PettingZoo env
-  (`env(..., reveal_all=False, viewer="player_1")`, seat index or agent name),
-  and the CLI: `python -m crystalvision.simulate DECK DECK --pygame
-  --no-reveal [--viewer 1|2]` (`--human` always views as player 1).
+- Defaults per surface: `FFTCGRender(..., reveal_all=False, viewer=0)` and
+  `PygameRenderer(..., reveal_all=False, viewer=0)` (seat 0 is "Player 1",
+  drawn at the bottom); `render_game(..., reveal_all=None, viewer=None)`
+  keeps the renderer's current setting for an omitted argument;
+  `PygameUI(..., reveal_all=False)` views as `human_player`; the PettingZoo
+  env (`env(..., reveal_all=False, viewer=None)`) renders each frame for the
+  seat of the agent currently selected to act, or a fixed `viewer` (seat
+  index or agent name). AEC observations and action masks are unchanged.
+- CLI: `python -m crystalvision.simulate DECK DECK --pygame [--viewer 1|2]`
+  draws player 1's view by default (`--human` plays and always views as
+  player 1, so `--human --viewer 2` is an error). `--reveal-all` opts into
+  the debug board; `--viewer` is ignored with it. The old `--no-reveal` flag
+  is gone (no-reveal is the default).
 
 Safe to show seat `i` (and anyone allowed to see seat `i`'s hand):
 no-reveal frames for `viewer=i` (`human` window or `rgb_array`) and the

@@ -190,8 +190,9 @@ def test_invalid_viewer_is_rejected(pg, viewer):
     with pytest.raises(ValueError):
         make_renderer(game, reveal_all=False, viewer=viewer)
     renderer = make_renderer(game)
-    with pytest.raises(ValueError):
-        renderer.inner.render_game(game.state, reveal_all=False, viewer=viewer)
+    if viewer is not None:  # render_game(viewer=None) keeps the current seat
+        with pytest.raises(ValueError):
+            renderer.inner.render_game(game.state, reveal_all=False, viewer=viewer)
     # Attributes set directly are also checked at render time.
     renderer.inner.reveal_all, renderer.inner.viewer = False, viewer
     with pytest.raises(ValueError):
@@ -199,18 +200,49 @@ def test_invalid_viewer_is_rejected(pg, viewer):
     renderer.close()
 
 
-def test_defaults_stay_reveal_all(pg):
+def test_defaults_are_no_reveal_for_seat_0(pg, monkeypatch):
+    """Owner decision on PR #73: no-reveal is the default everywhere."""
     from crystalvision.simulation.render import FFTCGRender
 
     inner = FFTCGRender(400, "rgb_array")
-    assert inner.reveal_all is True and inner.viewer is None
-    renderer = make_renderer(make_game())
-    assert renderer.inner.reveal_all is True
+    assert inner.reveal_all is False and inner.viewer == 0
+    game = board_game()
+    renderer = make_renderer(game)  # no visibility arguments at all
+    assert renderer.inner.reveal_all is False and renderer.inner.viewer == 0
+    codes, cards, texts = install_spies(renderer.inner, monkeypatch)
+    renderer.render()
+    assert_no_leak(hidden_cards(game, 0), codes, cards, texts)
+    for card in game.state.players[0].hand:  # own hand still drawn
+        assert card.code in codes
+    renderer.close()
+
+    # Pixel equality on the default call; explicit reveal-all differs.
+    other = board_game()
+    swap_hidden(other, 0)
+    assert np.array_equal(
+        frame(make_renderer(board_game())), frame(make_renderer(other))
+    )
+    assert not np.array_equal(
+        frame(make_renderer(board_game(), reveal_all=True)),
+        frame(make_renderer(other, reveal_all=True)),
+    )
+
+
+def test_render_game_viewer_keyword_switches_seat(pg):
+    game = board_game()
+    renderer = make_renderer(game)
+    inner = renderer.inner
+    inner.render_game(game.state, viewer=1)
+    recorded = {card.code for _rect, card in inner.card_hit_rects}
+    assert inner.viewer == 1 and inner.reveal_all is False
+    assert "BH-0" in recorded and "AH-0" not in recorded
+    inner.render_game(game.state, reveal_all=True)
+    assert inner.viewer == 1 and inner.reveal_all is True
     renderer.close()
 
 
 # ----------------------------------------------------------------------
-# Reveal-all compatibility + pixel equality
+# Explicit reveal-all + pixel equality
 # ----------------------------------------------------------------------
 @pytest.mark.parametrize("viewer", [0, 1])
 def test_hidden_cards_cannot_change_no_reveal_pixels(pg, viewer):
@@ -232,7 +264,7 @@ def test_hidden_cards_cannot_change_no_reveal_pixels(pg, viewer):
 
 def test_reveal_all_renders_both_hands_and_deck_top_as_before(pg, monkeypatch):
     game = board_game()
-    renderer = make_renderer(game)
+    renderer = make_renderer(game, reveal_all=True)
     codes, cards, _texts = install_spies(renderer.inner, monkeypatch)
     renderer.render()
     for player in game.state.players:
@@ -473,9 +505,25 @@ def make_ui(game, human_player, **kwargs):
     )
 
 
-def test_ui_defaults_to_reveal_all(pg):
-    ui = make_ui(board_game(), 0)
-    assert ui.reveal_all is True and ui.renderer.inner.reveal_all is True
+@pytest.mark.parametrize("human", [0, 1])
+def test_ui_defaults_to_no_reveal_for_the_human_seat(pg, monkeypatch, human):
+    game = board_game()
+    game.state.turn_player = human
+    ui = make_ui(game, human)  # no reveal_all argument
+    inner = ui.renderer.inner
+    assert ui.reveal_all is False and inner.reveal_all is False
+    assert inner.viewer == human
+    codes, cards, texts = install_spies(inner, monkeypatch)
+    ui._draw(game.legal_actions())
+    assert_no_leak(hidden_cards(game, human), codes, cards, texts)
+    ui.renderer.pygame.quit()
+
+    # Explicit reveal-all (hotseat) draws both hands.
+    ui = make_ui(board_game(), human, reveal_all=True)
+    codes, _cards, _texts = install_spies(ui.renderer.inner, monkeypatch)
+    ui._draw()
+    for player in ui.game.state.players:
+        assert {card.code for card in player.hand} <= set(codes)
     ui.renderer.pygame.quit()
 
 
@@ -527,16 +575,39 @@ def test_pettingzoo_no_reveal_wiring(pg):
     from .test_simulation_ui import make_deck
 
     decks = [make_deck("A"), make_deck("B")]
-    with pytest.raises(ValueError):
-        env(decks, render_mode="rgb_array", reveal_all=False)
-    with pytest.raises(ValueError):
-        env(decks, render_mode="rgb_array", reveal_all=False, viewer="player_9")
+    for bad in ("player_9", -1, 2, True, 1.0):
+        with pytest.raises(ValueError):
+            env(decks, render_mode="rgb_array", viewer=bad)
 
+    # Default: no-reveal for the seat of the agent selected to act.
     default = env(decks, render_mode="rgb_array", seed=3)
     default.reset(seed=3)
+    seat = default.possible_agents.index(default.agent_selection)
     default.render()
-    assert default.renderer.inner.reveal_all is True
+    assert default.renderer.inner.reveal_all is False
+    assert default.renderer.inner.viewer == seat
+    observation = default.observe(default.agent_selection)
+    default.step(int(np.flatnonzero(observation["action_mask"])[0]))
+    seat = default.possible_agents.index(default.agent_selection)
+    default.render()
+    assert default.renderer.inner.viewer == seat
     default.close()
+
+    frames = []
+    for tag in "XY":
+        aec = env(decks, render_mode="rgb_array", seed=3)
+        aec.reset(seed=3)
+        seat = aec.possible_agents.index(aec.agent_selection)
+        swap_hidden(aec.game, seat, tag)
+        frames.append(aec.render().copy())
+        aec.close()
+    assert np.array_equal(*frames)
+
+    explicit = env(decks, render_mode="rgb_array", seed=3, reveal_all=True)
+    explicit.reset(seed=3)
+    explicit.render()
+    assert explicit.renderer.inner.reveal_all is True
+    explicit.close()
 
     frames = []
     for tag in "XY":
@@ -556,16 +627,47 @@ def test_cli_visibility_flags(pg, monkeypatch):
     import crystalvision.simulation.engine.render as engine_render
     from crystalvision.simulate import build_parser, main
 
-    args = build_parser().parse_args(["A", "B", "--pygame", "--no-reveal"])
-    assert args.no_reveal is True and args.viewer is None
+    import crystalvision.simulation.engine.ui as engine_ui
+
+    args = build_parser().parse_args(["A", "B", "--pygame"])
+    assert args.reveal_all is False and args.viewer is None
     for bad in (
-        ["--no-reveal"],  # requires --pygame
-        ["--pygame", "--viewer", "2"],  # requires --no-reveal
-        ["--pygame", "--human", "--no-reveal", "--viewer", "2"],
-        ["--pygame", "--no-reveal", "--viewer", "3"],
+        ["--no-reveal"],  # removed: no-reveal is the default
+        ["--pygame", "--human", "--viewer", "2"],  # --human is player 1
+        ["--pygame", "--viewer", "3"],
     ):
         with pytest.raises(SystemExit):
             main(["2016_FFVII", "2016_FFX", *bad])
+
+    uis = []
+
+    class FakeUI:
+        def __init__(self, game, **kwargs):
+            uis.append(kwargs)
+
+        def start_with_mulligan(self):
+            pass
+
+        def play(self):
+            pass
+
+    monkeypatch.setattr(engine_ui, "PygameUI", FakeUI)
+    main(["2016_FFVII", "2016_FFX", "--pygame", "--human"])
+    main(["2016_FFVII", "2016_FFX", "--pygame", "--human", "--reveal-all"])
+    # --viewer is ignored under --reveal-all.
+    main(
+        [
+            "2016_FFVII",
+            "2016_FFX",
+            "--pygame",
+            "--human",
+            "--reveal-all",
+            "--viewer",
+            "2",
+        ]
+    )
+    assert [ui["reveal_all"] for ui in uis] == [False, True, True]
+    assert all(ui["human_player"] == 0 for ui in uis)
 
     seen = []
 
@@ -586,7 +688,9 @@ def test_cli_visibility_flags(pg, monkeypatch):
             pass
 
     monkeypatch.setattr(engine_render, "PygameRenderer", FakeRenderer)
-    main(["2016_FFVII", "2016_FFX", "--pygame", "--no-reveal", "--viewer", "2"])
     main(["2016_FFVII", "2016_FFX", "--pygame"])
-    assert seen[0]["reveal_all"] is False and seen[0]["viewer"] == 1
-    assert seen[1]["reveal_all"] is True and seen[1]["viewer"] is None
+    main(["2016_FFVII", "2016_FFX", "--pygame", "--viewer", "2"])
+    main(["2016_FFVII", "2016_FFX", "--pygame", "--reveal-all"])
+    assert seen[0]["reveal_all"] is False and seen[0]["viewer"] == 0
+    assert seen[1]["reveal_all"] is False and seen[1]["viewer"] == 1
+    assert seen[2]["reveal_all"] is True

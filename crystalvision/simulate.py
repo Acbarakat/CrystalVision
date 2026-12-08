@@ -45,11 +45,12 @@ def build_parser() -> ArgumentParser:
         help="Show the board in a pygame window (requires the simulation group)",
     )
     parser.add_argument(
-        "--no-reveal",
+        "--reveal-all",
         action="store_true",
         help=(
-            "With --pygame, draw only what one player may see (FFTCG CR 3.3 "
-            "7.6-7.13) instead of revealing both hands"
+            "With --pygame, show both hands and the deck top (debug/hotseat "
+            "only: leaks private information). By default the board shows "
+            "only what one player may see (FFTCG CR 3.3 7.6-7.13)"
         ),
     )
     parser.add_argument(
@@ -57,18 +58,20 @@ def build_parser() -> ArgumentParser:
         type=int,
         choices=(1, 2),
         default=None,
-        help="Player whose view --no-reveal draws (default 1; --human is player 1)",
+        help=(
+            "Player whose view the --pygame board draws (default 1; --human "
+            "is player 1). Ignored with --reveal-all"
+        ),
     )
     return parser
 
 
 def _viewer_seat(parser: ArgumentParser, args) -> int | None:
-    """Validate the visibility flags; return the 0-based viewer seat."""
-    if args.viewer is not None and not args.no_reveal:
-        parser.error("--viewer requires --no-reveal")
-    if args.no_reveal and not args.pygame:
-        parser.error("--no-reveal requires --pygame")
-    if not args.no_reveal:
+    """Validate the visibility flags; return the 0-based viewer seat.
+
+    ``None`` under ``--reveal-all``, where ``--viewer`` is ignored.
+    """
+    if args.reveal_all:
         return None
     seat = (args.viewer or 1) - 1
     if args.human and seat != 0:
@@ -138,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             human_player=0,
             ai_delay_ms=300,
             max_steps=args.max_steps,
-            reveal_all=not args.no_reveal,
+            reveal_all=args.reveal_all,
         )
         ui.start_with_mulligan()  # dialogue; game.start() inside
         ui.play()
@@ -152,8 +155,8 @@ def main(argv: list[str] | None = None) -> int:
         renderer = PygameRenderer(
             game,
             render_mode="human",
-            reveal_all=not args.no_reveal,
-            viewer=viewer,
+            reveal_all=args.reveal_all,
+            viewer=0 if viewer is None else viewer,
         )
 
     try:

@@ -7,11 +7,11 @@ rows). It supports the PettingZoo-style render modes ``"human"`` (a window)
 and ``"rgb_array"`` (an off-screen surface returned as a numpy array), which
 makes it usable headlessly and in the AEC environment.
 
-``reveal_all=True`` (default) keeps the historical board that shows both
-hands; it is for debugging/hotseat only. ``reveal_all=False, viewer=i``
-draws only what seat ``i`` may see (FFTCG CR ver.3.3 §§7.6-7.13; see
+No-reveal is the default: ``viewer=i`` (seat 0 unless given) sees only
+what seat ``i`` may see (FFTCG CR ver.3.3 §§7.6-7.13; see
 ``crystalvision.simulation.render.card_visible``), so its frames are safe
-to show that player.
+to show that player. ``reveal_all=True`` is the explicit debug/hotseat
+opt-in that shows both hands and leaks private information.
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ class PygameRenderer:
         caption: str = "FFTCG 1v1",
         hover_preview: bool = True,
         preview_height: int | None = None,
-        reveal_all: bool = True,
-        viewer: int | None = None,
+        reveal_all: bool = False,
+        viewer: int | None = 0,
     ) -> None:
         if render_mode not in RENDER_MODES:
             raise ValueError(f"render_mode must be one of {RENDER_MODES}")

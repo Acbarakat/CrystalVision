@@ -272,13 +272,14 @@ class PygameUI:
         end_delay_ms: int = 1500,
         hover_preview: bool = True,
         preview_height: int | None = None,
-        reveal_all: bool = True,
+        reveal_all: bool = False,
     ) -> None:
         self.game = game
         self.human_player = human_player
-        # Issue #19: ``reveal_all`` (default) keeps showing both hands; with
-        # ``reveal_all=False`` the board, log and panels are drawn for the
-        # human seat only (the viewer is always ``human_player``).
+        # Issue #19: no-reveal by default, so the board, log and panels are
+        # drawn for the human seat only (the viewer is always
+        # ``human_player``). ``reveal_all=True`` is the explicit
+        # debug/hotseat opt-in that shows both hands.
         self.reveal_all = reveal_all
         self.fps = fps
         self.ai_delay_ms = ai_delay_ms

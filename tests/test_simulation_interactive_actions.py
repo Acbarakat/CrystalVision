@@ -744,8 +744,10 @@ def test_payment_label_and_detail_use_decision_player_hand(ui_module):
     game.state.players[0].hand = [card("1-147C")]
     game.state.players[1].hand = [card("1-004C"), card("1-029C")]
     game.apply(Attack(0))
+    # Explicit reveal-all (hotseat): seat 1 decides while human_player is 0,
+    # so the default no-reveal UI would rightly hide seat 1's hand detail.
     instance = ui_module.PygameUI(
-        game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0
+        game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0, reveal_all=True
     )
     try:
         assert game.decision_player == 1
