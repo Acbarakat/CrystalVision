@@ -163,7 +163,9 @@ is `《S》`; see blocked #4).
     (CR 11.8.13). *Cards:* 1-190S Bahamut Fury (optional discard for +7000).
 16. **"Cannot" restrictions.** "cannot be chosen", "cannot attack/block",
     damage prevention (CR 11.12). *Cards:* 1-201S Rikku, 1-165C Knight,
-    1-205S…
+    1-205S… "Cannot be chosen / broken / become dull" by (opponent's)
+    Summons or abilities is implemented by `Game.is_protected_from`
+    (`unselectable_by` / `effect_protection`; see `docs/card-scripting.md`).
 
 ### Category-(c) card list
 
