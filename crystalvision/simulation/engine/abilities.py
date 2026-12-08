@@ -13,7 +13,12 @@ from typing import TYPE_CHECKING, Any, Callable, TypeAlias
 
 from .actions import Payment
 from .cards import Card
-from .state import Permanent
+from .state import (
+    NO_EXPIRY,
+    AppliedEffect,
+    Permanent,
+    expiry_duration,
+)
 
 if TYPE_CHECKING:
     from .rules import Game
@@ -170,8 +175,14 @@ EVENT_NAMES = {
     CardLeftField: "leave_field",
 }
 
-# Sentinel expiry for keywords that are never removed automatically.
-NO_EXPIRY = 10**9
+
+# ``AppliedEffect.value`` labels for "other" temporary effects.
+CANNOT_BE_BROKEN = "Cannot be broken"
+NEXT_DAMAGE_ZERO = "Next damage becomes 0"
+ATTACK_LIMIT = "Attack limit"
+MUST_BLOCK = "Must block"
+LOSES_ABILITIES = "Loses all abilities"
+TEMPORARY_FORWARD = "Is also a Forward"
 
 
 def _source_card(source) -> Card | None:
@@ -306,6 +317,50 @@ class LuaTarget:
         suffix = f" {detail}" if detail else ""
         self.game.state.record(f"{source} - {effect}: {verb} {target}{suffix}")
 
+    def _provenance(
+        self,
+        kind: str,
+        *,
+        amount: int | None = None,
+        value: str | None = None,
+        expires_turn: int | None = None,
+        basis: str | None = None,
+    ) -> AppliedEffect:
+        """Record who applied a temporary effect to this permanent (#69).
+
+        Every temporary mutation of an applied-effect field (power bonus,
+        override, keywords, named Element, break/damage protection, attack
+        limits, ...) goes through this so ``Game.applied_effects`` can name
+        the source card and expiry. ``expires_turn`` defaults to this turn.
+        """
+        turn = self.game.state.turn
+        expires = turn if expires_turn is None else expires_turn
+        card = _source_card(self.source)
+        record = AppliedEffect(
+            kind=kind,
+            amount=amount,
+            value=value,
+            source_name=card.name if card is not None else None,
+            source_code=card.code if card is not None else None,
+            source_controller=self.controller,
+            duration=expiry_duration(expires, turn),
+            expires_turn=None if expires == NO_EXPIRY else expires,
+            applied_turn=turn,
+            ability=self.effect,
+            basis=basis,
+            source_card=card,
+        )
+        self.permanent.effect_records.append(record)
+        return record
+
+    def _drop_records(self, kind: str, value: str | None = None) -> None:
+        """Forget superseded provenance of ``kind`` (and ``value``)."""
+        self.permanent.effect_records[:] = [
+            record
+            for record in self.permanent.effect_records
+            if not (record.kind == kind and (value is None or record.value == value))
+        ]
+
     def power(self) -> int:
         return self.game.power_of(self.permanent)
 
@@ -318,6 +373,8 @@ class LuaTarget:
         self._record_effect("activates")
 
     def freeze(self) -> None:
+        # Status (like dull), not an applied-effect row: cleared by the
+        # controller's next Active Phase, shown by the board itself.
         self.permanent.frozen = True
         self._record_effect("freezes")
 
@@ -331,28 +388,44 @@ class LuaTarget:
     def gain_power(self, amount: int) -> None:
         change = int(amount)
         self.permanent.power_bonus += change
+        # Bonuses stack additively, so each application is its own record.
+        self._provenance("power", amount=change)
         self._record_effect("gives", f"{change:+d} power")
 
     def set_power(self, amount: int) -> None:
         self.permanent.power_override = int(amount)
         self.permanent.power_override_until = self.game.state.turn
         self.permanent.power_bonus = 0
+        # The override replaces earlier bonuses and any earlier override.
+        self._drop_records("power")
+        self._drop_records("override")
+        self._provenance("override", amount=int(amount))
         self._record_effect("sets power", f"to {int(amount)}")
 
     def prevent_break(self) -> None:
         self.permanent.cannot_break_turn = self.game.state.turn
+        self._drop_records("other", CANNOT_BE_BROKEN)
+        self._provenance("other", value=CANNOT_BE_BROKEN)
 
     def prevent_next_damage(self) -> None:
         self.permanent.next_damage_zero_turn = self.game.state.turn
+        self._drop_records("other", NEXT_DAMAGE_ZERO)
+        self._provenance("other", value=NEXT_DAMAGE_ZERO)
 
     def allow_attack_twice(self) -> None:
-        self.permanent.attack_limit = 2
+        self.set_attack_limit(2)
 
     def set_attack_limit(self, amount: int) -> None:
         self.permanent.attack_limit = max(0, int(amount))
+        self._drop_records("other", ATTACK_LIMIT)
+        # End-of-turn cleanup only resets limits above 1 (see Game._end_turn).
+        expires = self.game.state.turn if self.permanent.attack_limit > 1 else NO_EXPIRY
+        self._provenance("other", value=ATTACK_LIMIT, expires_turn=expires)
 
     def force_block(self, attacker: LuaTarget) -> None:
         self.permanent.must_block_attacker = attacker.permanent
+        self._drop_records("other", MUST_BLOCK)
+        self._provenance("other", value=MUST_BLOCK)
 
     def may_be_broken(self) -> bool:
         return self.permanent.cannot_break_turn != self.game.state.turn
@@ -369,11 +442,15 @@ class LuaTarget:
     def suppress_abilities(self) -> None:
         """Remove all abilities from this permanent until end of turn."""
         self.permanent.abilities_suppressed_turn = self.game.state.turn
+        self._drop_records("other", LOSES_ABILITIES)
+        self._provenance("other", value=LOSES_ABILITIES)
 
     def set_named_element(self, element: str) -> None:
         """Set this permanent's Element until end of turn (CR 11.12)."""
         self.permanent.named_element = str(element)
         self.permanent.named_element_turn = self.game.state.turn
+        self._drop_records("element")
+        self._provenance("element", value=str(element))
 
     def grant_keyword(
         self, keyword: str, duration: str | None = None, until_turn: int | None = None
@@ -398,6 +475,9 @@ class LuaTarget:
             expires = turn
 
         self.permanent.temporary_keywords[keyword] = expires
+        # Re-granting overwrites the expiry, so it replaces the provenance.
+        self._drop_records("keyword", keyword)
+        self._provenance("keyword", value=keyword, expires_turn=expires)
         self._record_effect(
             "grants", f"{keyword} [duration={duration or 'end_of_turn'}]"
         )
@@ -411,10 +491,25 @@ class LuaTarget:
         a source that entered as a non-Forward stays a Forward; whether a
         conversion expires at end of turn is card-specific.
         """
+        expire_end_of_turn = (duration or "permanent") == "end_of_turn"
         self.game.become_forward(
-            self.permanent,
-            power,
-            expire_end_of_turn=(duration or "permanent") == "end_of_turn",
+            self.permanent, power, expire_end_of_turn=expire_end_of_turn
+        )
+        if not self.permanent.temporary_forward:
+            return
+        # become_forward resets the power bonus, superseding earlier bonuses.
+        self._drop_records("power")
+        if self.permanent.power_bonus:
+            self._provenance(
+                "power",
+                amount=self.permanent.power_bonus,
+                basis=f"becomes a Forward with {int(power)} power",
+            )
+        self._drop_records("other", TEMPORARY_FORWARD)
+        self._provenance(
+            "other",
+            value=TEMPORARY_FORWARD,
+            expires_turn=None if expire_end_of_turn else NO_EXPIRY,
         )
 
     def destroy(self) -> None:
@@ -903,11 +998,7 @@ class LuaEffectContext:
 
     def attacked_forward(self) -> LuaTarget | None:
         source = getattr(self.event, "source", None)
-        return (
-            LuaTarget(self.game, source, self.controller)
-            if source is not None
-            else None
-        )
+        return self._wrap_target(source) if source is not None else None
 
     def controls_card_name(self, name: str) -> bool:
         wanted = str(name).strip().lower()
@@ -1137,16 +1228,12 @@ class LuaEffectContext:
     def attacking_forward(self) -> LuaTarget | None:
         """The attacking Forward still on the field, if any (CR 10.1.2.4)."""
         members = self.game._attacking_members()
-        return LuaTarget(self.game, members[0], self.controller) if members else None
+        return self._wrap_target(members[0]) if members else None
 
     def blocking_forward(self) -> LuaTarget | None:
         """The blocking Forward still on the field, if any (CR 10.1.3)."""
         blocker = self._blocker_on_field()
-        return (
-            LuaTarget(self.game, blocker, self.controller)
-            if blocker is not None
-            else None
-        )
+        return self._wrap_target(blocker) if blocker is not None else None
 
     def has_attacking_element(self, element: str) -> bool:
         """An attacking Forward of ``element`` is still on the field."""
@@ -1702,7 +1789,7 @@ class LuaEffectContext:
         played = []
         for card in chosen:
             permanent = self.game.deploy_card(player, card, suppress_auto=True)
-            played.append(LuaTarget(self.game, permanent, self.controller))
+            played.append(self._wrap_target(permanent))
         return self._lua_array(played)
 
     def search_card_job(self, job: str) -> bool:
@@ -1835,14 +1922,55 @@ def _script_entries(script, key: str) -> list:
     return [entry for _, entry in table.items()]
 
 
+def temporary_keyword_active(permanent: Permanent, keyword: str, turn: int) -> bool:
+    """Whether a granted (``temporary_keywords``) keyword applies on ``turn``."""
+    expires = permanent.temporary_keywords.get(keyword, -1)
+    return expires == NO_EXPIRY or expires >= turn
+
+
+def static_keyword_grants(
+    game: Game, permanent: Permanent, turn: int, owner: int | None
+):
+    """Yield ``(keyword, source, controller)`` for continuous Lua grants.
+
+    One entry per ``static_grants`` row of each unsuppressed permanent its
+    controller (``owner``) controls that matches ``permanent``. Shared by
+    :func:`has_keyword` and ``Game.applied_effects`` (issue #69).
+    """
+    if owner is None:
+        return
+    try:
+        from .scripting import get_registry
+    except ImportError:
+        return
+    player = game.state.players[owner]
+    for source in (*player.forwards, *player.backups, *player.monsters):
+        if source.abilities_suppressed_turn == turn:
+            continue
+        script = get_registry().get(source.card.code)
+        if script is None:
+            continue
+        for granted_keyword, card_name, max_cost, job, category in script.static_grants:
+            if card_name is not None and (
+                permanent.card.name.lower() != card_name.lower()
+            ):
+                continue
+            if max_cost is not None and permanent.card.cost > max_cost:
+                continue
+            if job is not None and permanent.card.job != job:
+                continue
+            if category is not None and category not in permanent.card.categories:
+                continue
+            yield granted_keyword, source, owner
+
+
 def has_keyword(
     permanent: Permanent, keyword: str, turn: int, game: Game | None = None
 ) -> bool:
     """Check temporary, Lua-scripted and printed keywords."""
     if permanent.abilities_suppressed_turn == turn:
         return False
-    expires = permanent.temporary_keywords.get(keyword, -1)
-    if expires == NO_EXPIRY or expires >= turn:
+    if temporary_keyword_active(permanent, keyword, turn):
         return True
 
     try:
@@ -1879,39 +2007,11 @@ def has_keyword(
                         required = entry["control_name"]
                         if required and game._controls_name(player, str(required)):
                             return True
-            for index, player in enumerate(game.state.players):
-                if owner is None or index != owner:
-                    continue
-                for source in (*player.forwards, *player.backups, *player.monsters):
-                    if source.abilities_suppressed_turn == turn:
-                        continue
-                    script = get_registry().get(source.card.code)
-                    if script is None:
-                        continue
-                    for (
-                        granted_keyword,
-                        card_name,
-                        max_cost,
-                        job,
-                        category,
-                    ) in script.static_grants:
-                        if granted_keyword != keyword:
-                            continue
-                        if (
-                            card_name is not None
-                            and permanent.card.name.lower() != card_name.lower()
-                        ):
-                            continue
-                        if max_cost is not None and permanent.card.cost > max_cost:
-                            continue
-                        if job is not None and permanent.card.job != job:
-                            continue
-                        if (
-                            category is not None
-                            and category not in permanent.card.categories
-                        ):
-                            continue
-                        return True
+            for granted, _source, _controller in static_keyword_grants(
+                game, permanent, turn, owner
+            ):
+                if granted == keyword:
+                    return True
 
     return permanent.card.has_keyword(keyword)
 

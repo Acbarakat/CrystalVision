@@ -7,6 +7,79 @@ from enum import Enum
 
 from .cards import Card
 
+# Sentinel expiry turn for temporary effects that are never removed
+# automatically (re-exported by ``abilities``).
+NO_EXPIRY = 10**9
+
+# ``AppliedEffect.duration`` values.
+CONTINUOUS = "continuous"  # static grant, lasts while its source is in play
+END_OF_TURN = "end_of_turn"  # expires in the end-of-turn cleanup it was made in
+UNTIL_TURN = "until_turn"  # expires at the end of ``expires_turn``
+PERMANENT = "permanent"  # genuine no-expiry temporary effect (``NO_EXPIRY``)
+
+
+@dataclass(frozen=True)
+class AppliedEffect:
+    """One effect currently applied to a permanent, with its provenance.
+
+    ``Game.applied_effects`` enumerates these; the same records feed
+    ``Game.power_of`` and keyword/element checks, so the UI cannot disagree
+    with the rules. Temporary effects are also stored on the permanent
+    (``Permanent.effect_records``) when applied, carrying the source that
+    applied them; continuous grants are derived on every read.
+
+    ``kind`` is ``"power"`` (signed ``amount`` added to power),
+    ``"override"`` (``amount`` replaces printed power), ``"keyword"``
+    (``value`` is the keyword), ``"element"`` (``value`` replaces the
+    Element) or ``"other"`` (``value`` describes it). ``basis`` explains a
+    scaled amount (e.g. ``"1000 x 3 Backups"``).
+    """
+
+    kind: str
+    amount: int | None = None
+    value: str | None = None
+    source_name: str | None = None
+    source_code: str | None = None
+    source_controller: int | None = None
+    duration: str = END_OF_TURN
+    expires_turn: int | None = None
+    applied_turn: int | None = None
+    ability: str | None = None
+    basis: str | None = None
+    # The source card object (identity, not value) for visibility checks;
+    # excluded from equality so records compare by what they describe.
+    source_card: Card | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def source_label(self) -> str:
+        """``Name (code)`` of the source, or a generic label."""
+        if self.source_name is None:
+            return "Unknown source"
+        if self.source_code:
+            return f"{self.source_name} ({self.source_code})"
+        return self.source_name
+
+    @property
+    def duration_label(self) -> str:
+        """Human-readable expiry derived from ``duration``/``expires_turn``."""
+        if self.duration == CONTINUOUS:
+            name = self.source_name or "its source"
+            return f"Always (while {name} is in play)"
+        if self.duration == PERMANENT:
+            return "Permanent (no expiry)"
+        if self.duration == UNTIL_TURN and self.expires_turn is not None:
+            return f"Until end of turn {self.expires_turn}"
+        return "Until end of turn"
+
+
+def expiry_duration(expires_turn: int, applied_turn: int) -> str:
+    """Classify an engine expiry turn as an ``AppliedEffect.duration``."""
+    if expires_turn == NO_EXPIRY:
+        return PERMANENT
+    if expires_turn <= applied_turn:
+        return END_OF_TURN
+    return UNTIL_TURN
+
 
 class Phase(str, Enum):
     ACTIVE = "active"
@@ -53,6 +126,12 @@ class Permanent:
     once_per_turn_used: dict[str, int] = field(default_factory=dict)
     named_element: str | None = None
     named_element_turn: int | None = None
+    # Provenance of temporary applied effects (issue #69), appended where
+    # they are applied and pruned with the fields they describe. The fields
+    # above stay authoritative; records only say who applied what.
+    effect_records: list[AppliedEffect] = field(
+        default_factory=list, compare=False, repr=False
+    )
 
     @property
     def power(self) -> int:

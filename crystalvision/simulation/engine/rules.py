@@ -24,7 +24,7 @@ import itertools
 import random
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Iterable, Sequence
 
 from .actions import (
@@ -49,14 +49,33 @@ from .abilities import (
     SummonCast,
     TargetSelector,
     NO_EXPIRY,
+    ATTACK_LIMIT,
+    CANNOT_BE_BROKEN,
+    LOSES_ABILITIES,
+    MUST_BLOCK,
+    NEXT_DAMAGE_ZERO,
+    TEMPORARY_FORWARD,
     activated_actions,
     has_keyword,
+    static_keyword_grants,
+    temporary_keyword_active,
     _lua_registry,
     resolve_activation,
     run_lua_effect,
 )
 from .cards import Card
-from .state import GameState, Permanent, Phase, PlayerState, Step
+from .state import (
+    CONTINUOUS,
+    END_OF_TURN,
+    PERMANENT,
+    UNTIL_TURN,
+    AppliedEffect,
+    GameState,
+    Permanent,
+    Phase,
+    PlayerState,
+    Step,
+)
 
 LIGHT_DARK = {"Light", "Dark"}
 RESPONSE_STEPS = (Step.ATTACK_RESPONSE, Step.BLOCK_RESPONSE, Step.DAMAGE_RESOLUTION)
@@ -300,8 +319,7 @@ class Game:
 
     @staticmethod
     def _has_temporary_keyword(permanent: Permanent, keyword: str, turn: int) -> bool:
-        expiry = permanent.temporary_keywords.get(keyword, -1)
-        return expiry == NO_EXPIRY or expiry >= turn
+        return temporary_keyword_active(permanent, keyword, turn)
 
     @staticmethod
     def _text_clauses(card: Card) -> list[str]:
@@ -374,15 +392,116 @@ class Game:
     def power_of(self, permanent: Permanent) -> int:
         """Return current power, including continuous Lua card grants.
 
-        Grants are recomputed on every read, so they track the board (who
-        controls what, how many Forwards/Backups) and stop applying as soon
-        as their source leaves the field or loses its abilities.
+        Printed power (or an active override) plus every ``"power"`` effect
+        from :meth:`applied_effects`. Grants are recomputed on every read,
+        so they track the board (who controls what, how many
+        Forwards/Backups) and stop applying as soon as their source leaves
+        the field or loses its abilities.
         """
-        power = permanent.power
+        base = (
+            permanent.power_override
+            if permanent.power_override is not None
+            else permanent.card.power
+        )
+        return base + sum(effect.amount for effect in self._power_effects(permanent))
+
+    # ------------------------------------------------------------------
+    # Applied effects (issue #69)
+    # ------------------------------------------------------------------
+    def applied_effects(self, permanent: Permanent) -> list[AppliedEffect]:
+        """Every effect currently applied to ``permanent``, with provenance.
+
+        This is the single enumeration behind :meth:`power_of`, granted
+        keywords and the named Element: rows are derived from the engine's
+        authoritative fields and continuous grants, and only *attributed*
+        through ``Permanent.effect_records``, so a row can never outlive the
+        effect it describes. Order: override, power, keywords, Element,
+        other. Printed keywords/Elements, a card's own conditional
+        abilities and status (damage, dull, frozen, entered turn) are not
+        applied effects and are not listed.
+
+        Continuous grants are listed once per source instance (two copies of
+        Lebreau give two rows); a grant whose amount is currently 0 is
+        omitted.
+        """
+        turn = self.state.turn
+        effects: list[AppliedEffect] = []
+        if permanent.power_override is not None:
+            effects.append(
+                self._attributed(
+                    permanent,
+                    "override",
+                    amount=permanent.power_override,
+                    **self._expiry_fields(permanent.power_override_until),
+                )
+            )
+        effects.extend(self._power_effects(permanent))
+        suppressed = permanent.abilities_suppressed_turn == turn
+        if not suppressed:
+            for keyword, expires in permanent.temporary_keywords.items():
+                if temporary_keyword_active(permanent, keyword, turn):
+                    effects.append(
+                        self._attributed(
+                            permanent,
+                            "keyword",
+                            match=keyword,
+                            value=keyword,
+                            **self._expiry_fields(expires),
+                        )
+                    )
+            for keyword, source, controller in static_keyword_grants(
+                self, permanent, turn, self._owner_index(permanent)
+            ):
+                effects.append(
+                    self._continuous_effect(
+                        "keyword", source, controller, value=keyword
+                    )
+                )
+        if self._named_element_active(permanent):
+            effects.append(
+                self._attributed(
+                    permanent,
+                    "element",
+                    value=permanent.named_element,
+                    duration=END_OF_TURN,
+                    expires_turn=turn,
+                )
+            )
+        effects.extend(self._other_effects(permanent))
+        return effects
+
+    def _power_effects(self, permanent: Permanent) -> list[AppliedEffect]:
+        """``"power"`` rows: recorded temporary bonuses, then continuous grants.
+
+        The temporary rows always sum to ``permanent.power_bonus``: a bonus
+        applied without provenance (e.g. set directly) appears as one
+        unattributed row for the difference.
+        """
+        effects: list[AppliedEffect] = []
+        bonus = permanent.power_bonus
+        records = [
+            record for record in permanent.effect_records if record.kind == "power"
+        ]
+        recorded = sum(record.amount for record in records)
+        if records and recorded == bonus:
+            effects.extend(records)
+        elif bonus:
+            effects.extend(records)
+            effects.append(
+                AppliedEffect(
+                    kind="power", amount=bonus - recorded, duration=END_OF_TURN
+                )
+            )
+        effects.extend(self._continuous_power_effects(permanent))
+        return effects
+
+    def _continuous_power_effects(self, permanent: Permanent) -> list[AppliedEffect]:
+        """One row per (source instance, ``PowerGrant``) currently giving power."""
+        effects: list[AppliedEffect] = []
         try:
             from .scripting import get_registry
         except ImportError:
-            return power
+            return effects
         for index, player in enumerate(self.state.players):
             if not any(candidate is permanent for candidate in player.forwards):
                 continue
@@ -394,10 +513,133 @@ class Game:
                 if not script:
                     continue
                 for grant in script.power_grants:
-                    power += self._power_grant_amount(
+                    amount = self._power_grant_amount(
                         grant, source, permanent, player, opponent
                     )
-        return power
+                    if amount:
+                        effects.append(
+                            self._continuous_effect(
+                                "power",
+                                source,
+                                index,
+                                amount=amount,
+                                basis=self._power_grant_basis(grant, amount),
+                            )
+                        )
+        return effects
+
+    @staticmethod
+    def _power_grant_basis(grant, amount: int) -> str | None:
+        """Explain a scaled grant's amount, e.g. ``"1000 x 3 Backups"``."""
+        nouns = {
+            "backups": "Backup",
+            "other_forwards": "other Forward",
+            "opponent_forwards": "opponent Forward",
+            "damage_received": "damage received",
+        }
+        noun = nouns.get(grant.scale or "")
+        if noun is None or not grant.amount:
+            return None
+        count = amount // grant.amount
+        if grant.scale != "damage_received" and count != 1:
+            noun += "s"
+        return f"{grant.amount} x {count} {noun}"
+
+    @staticmethod
+    def _continuous_effect(
+        kind: str, source: Permanent, controller: int, **fields
+    ) -> AppliedEffect:
+        return AppliedEffect(
+            kind=kind,
+            source_name=source.card.name,
+            source_code=source.card.code,
+            source_controller=controller,
+            duration=CONTINUOUS,
+            source_card=source.card,
+            **fields,
+        )
+
+    def _expiry_fields(self, expires: int | None) -> dict:
+        """``duration``/``expires_turn`` for an engine expiry turn."""
+        if expires is None or expires == NO_EXPIRY:
+            return {"duration": PERMANENT, "expires_turn": None}
+        if expires <= self.state.turn:
+            return {"duration": END_OF_TURN, "expires_turn": expires}
+        return {"duration": UNTIL_TURN, "expires_turn": expires}
+
+    @staticmethod
+    def _attributed(
+        permanent: Permanent, kind: str, match: str | None = None, **truth
+    ) -> AppliedEffect:
+        """Latest provenance record for an active effect, else unattributed.
+
+        ``truth`` (amount/value/duration, read from the engine fields) wins
+        over the record, so a record can only add *who* applied it. A
+        record's own duration is kept when present (it knows the turn the
+        effect was applied, e.g. "until end of turn N").
+        """
+        wanted = match if match is not None else truth.get("value")
+        for record in reversed(permanent.effect_records):
+            if record.kind == kind and (wanted is None or record.value == wanted):
+                truth.pop("duration", None)
+                truth.pop("expires_turn", None)
+                return replace(record, **truth)
+        return AppliedEffect(kind=kind, **truth)
+
+    def _named_element_active(self, permanent: Permanent) -> bool:
+        return (
+            permanent.named_element is not None
+            and permanent.named_element_turn == self.state.turn
+        )
+
+    def _other_effects(self, permanent: Permanent) -> list[AppliedEffect]:
+        """Rows for the remaining temporary applied-effect fields."""
+        turn = self.state.turn
+        this_turn = {"duration": END_OF_TURN, "expires_turn": turn}
+        rows: list[tuple[str, str, dict]] = []
+        if permanent.cannot_break_turn == turn:
+            rows.append((CANNOT_BE_BROKEN, CANNOT_BE_BROKEN, this_turn))
+        if permanent.next_damage_zero_turn == turn:
+            rows.append((NEXT_DAMAGE_ZERO, NEXT_DAMAGE_ZERO, this_turn))
+        if permanent.abilities_suppressed_turn == turn:
+            rows.append((LOSES_ABILITIES, LOSES_ABILITIES, this_turn))
+        limit = permanent.attack_limit
+        if limit is not None and limit != 1:
+            label = "Cannot attack" if limit == 0 else f"Can attack {limit} times"
+            # Cleanup resets only limits above 1 (see _end_turn).
+            expiry = this_turn if limit > 1 else self._expiry_fields(None)
+            rows.append((ATTACK_LIMIT, label, expiry))
+        if permanent.must_block_attacker is not None:
+            attacker = permanent.must_block_attacker.card.name
+            rows.append((MUST_BLOCK, f"Must block {attacker}", this_turn))
+        if permanent.temporary_forward:
+            expiry = (
+                this_turn
+                if permanent.forward_expires_end_of_turn
+                else self._expiry_fields(None)
+            )
+            rows.append((TEMPORARY_FORWARD, TEMPORARY_FORWARD, expiry))
+        return [
+            self._attributed(permanent, "other", match=match, value=value, **expiry)
+            for match, value, expiry in rows
+        ]
+
+    def _prune_effect_records(self, permanent: Permanent) -> None:
+        """Drop provenance whose effect the end-of-turn cleanup just removed.
+
+        Mirrors the cleanup in :meth:`_end_turn`: power bonuses always reset;
+        everything else expires with its recorded expiry turn.
+        """
+        turn = self.state.turn
+        permanent.effect_records[:] = [
+            record
+            for record in permanent.effect_records
+            if record.kind != "power"
+            and (
+                record.duration == PERMANENT
+                or (record.expires_turn is not None and record.expires_turn > turn)
+            )
+        ]
 
     def _power_grant_amount(
         self,
@@ -456,11 +698,13 @@ class Game:
         )
 
     def elements_of(self, permanent: Permanent) -> tuple[str, ...]:
-        """Return current Elements: named override, else printed plus gains."""
-        if (
-            permanent.named_element is not None
-            and permanent.named_element_turn == self.state.turn
-        ):
+        """Return current Elements: named override, else printed plus gains.
+
+        The named Element is the ``"element"`` row of :meth:`applied_effects`
+        (same predicate). ``gained_elements`` come from the card's own
+        script (printed text), so they are intrinsic, not applied effects.
+        """
+        if self._named_element_active(permanent):
             return (permanent.named_element,)
         if not any(
             permanent in self._all_permanents(player) for player in self.state.players
@@ -1907,6 +2151,7 @@ class Game:
                     for keyword, expires in permanent.temporary_keywords.items()
                     if expires > state.turn or expires == NO_EXPIRY
                 }
+                self._prune_effect_records(permanent)
         self.delayed_break_watches = [
             watch for watch in self.delayed_break_watches if watch[0] > state.turn
         ]

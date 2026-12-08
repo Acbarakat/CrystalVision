@@ -60,6 +60,76 @@ class GameStateView(Protocol):
     draw: bool
 
 
+# ----------------------------------------------------------------------
+# Applied-effect rows (issue #69)
+# ----------------------------------------------------------------------
+HIDDEN_SOURCE = "Hidden source"
+
+
+def format_applied_effect(effect, source_visible: bool = True) -> str:
+    """One human-readable row for an ``AppliedEffect``-like record.
+
+    e.g. ``+1000 Power — Lebreau (1-030R) · Always (while Lebreau is in
+    play)``. Amounts, kinds and durations come from the record (the engine's
+    ``Game.applied_effects``); nothing is recomputed here. A source the
+    viewer may not see is replaced by a generic label everywhere (including
+    the continuous duration, which names the source).
+    """
+    kind = getattr(effect, "kind", "other")
+    amount = getattr(effect, "amount", None)
+    value = getattr(effect, "value", None)
+    if kind == "power":
+        what = f"{amount:+d} Power"
+    elif kind == "override":
+        what = f"Power set to {amount}"
+    elif kind == "element":
+        what = f"Element becomes {value}"
+    else:  # keyword / other
+        what = str(value)
+    basis = getattr(effect, "basis", None)
+    if basis:
+        what += f" ({basis})"
+
+    duration = effect.duration_label
+    if getattr(effect, "source_name", None) is None:
+        return f"{what} · {duration}"
+    if not source_visible:
+        if getattr(effect, "duration", None) == "continuous":
+            duration = "Always (while its source is in play)"
+        return f"{what} — {HIDDEN_SOURCE} · {duration}"
+    return f"{what} — {effect.source_label} · {duration}"
+
+
+def applied_effect_lines(
+    effects,
+    printed_power: int | None = None,
+    current_power: int | None = None,
+    source_visible=None,
+) -> tuple[list[str], list[str]]:
+    """``(summary, rows)`` text for an applied-effects section.
+
+    ``summary`` explains power when any power effect applies: printed power
+    (or the override) plus the listed amounts equals ``current_power``.
+    ``rows`` holds one :func:`format_applied_effect` line per effect.
+    ``source_visible(effect)`` decides whether a source may be named.
+    """
+    effects = list(effects or ())
+    visible = source_visible or (lambda _effect: True)
+    rows = [format_applied_effect(effect, visible(effect)) for effect in effects]
+    summary: list[str] = []
+    override = next((e for e in effects if e.kind == "override"), None)
+    bonus = sum(e.amount for e in effects if e.kind == "power")
+    has_power = override is not None or any(e.kind == "power" for e in effects)
+    if has_power and (printed_power is not None or override is not None):
+        if override is not None:
+            base, label = override.amount, "set"
+        else:
+            base, label = printed_power, "printed"
+        total = current_power if current_power is not None else base + bonus
+        summary.append(f"Power {base} {label} {bonus:+d} = {total}")
+    return summary, rows
+
+
 class FFTCGRender:
     """Pygame renderer for FFTCG game states.
 
@@ -76,6 +146,16 @@ class FFTCGRender:
         # the viewer, in draw (z) order; it is rebuilt by every
         # ``render_game`` so removed cards never keep a stale rect.
         self.card_hit_rects: list[tuple[pygame.Rect, Any]] = []
+        # Field permanents behind recorded hit rects (index into
+        # ``card_hit_rects``), so hover can list their applied effects.
+        self.card_hit_permanents: dict[int, Any] = {}
+        # Providers from the latest ``render_game`` (issue #69).
+        self._power_of = None
+        self._applied_effects = None
+        self._state = None
+        # Applied-effect rows shown before collapsing into "+N more".
+        self.max_effect_rows = 8
+        self.last_effect_lines: list[str] = []
         self.hover_preview = True
         self.preview_height: int | None = None
         self.last_preview_rect: pygame.Rect | None = None
@@ -503,16 +583,19 @@ class FFTCGRender:
         font = self.get_font(os.path.join("font", "Minecraft.ttf"), size)
         self.screen.blit(font.render(str(text), True, color), (x, y))
 
-    def blit_card(self, card_code: str, x: int, y: int, height: int, card=None) -> int:
+    def blit_card(
+        self, card_code: str, x: int, y: int, height: int, card=None, permanent=None
+    ) -> int:
         """Draw a card image scaled to ``height``; return its width.
 
         Pass ``card`` (only for a card whose identity the viewer may see) to
-        record its hit rectangle for hover inspection.
+        record its hit rectangle for hover inspection, and ``permanent`` for
+        a field card so hover can list its applied effects.
         """
-        return self.blit_card_rect(card_code, x, y, height, card).width
+        return self.blit_card_rect(card_code, x, y, height, card, permanent).width
 
     def blit_card_rect(
-        self, card_code: str, x: int, y: int, height: int, card=None
+        self, card_code: str, x: int, y: int, height: int, card=None, permanent=None
     ) -> pygame.Rect:
         """Draw a card image scaled to ``height``; return its screen rect.
 
@@ -523,6 +606,8 @@ class FFTCGRender:
         self.screen.blit(img, (x, y))
         rect = img.get_rect(topleft=(x, y))
         if card is not None:
+            if permanent is not None:
+                self.card_hit_permanents[len(self.card_hit_rects)] = permanent
             self.card_hit_rects.append((rect, card))
         return rect
 
@@ -549,7 +634,9 @@ class FFTCGRender:
     def clear_hover(self) -> None:
         """Forget all recorded hit rects and the last preview rect."""
         self.card_hit_rects = []
+        self.card_hit_permanents = {}
         self.last_preview_rect = None
+        self.last_effect_lines = []
 
     def resize(self, screen_height: int) -> None:
         """Change the screen size; drops cached geometry and hit rects."""
@@ -568,6 +655,51 @@ class FFTCGRender:
             if rect.collidepoint(pos):
                 return card
         return None
+
+    def permanent_at(self, pos) -> Any:
+        """Field permanent behind the topmost recorded card under ``pos``."""
+        if pos is None:
+            return None
+        for index in range(len(self.card_hit_rects) - 1, -1, -1):
+            if self.card_hit_rects[index][0].collidepoint(pos):
+                return self.card_hit_permanents.get(index)
+        return None
+
+    def effect_source_visible(self, effect) -> bool:
+        """Whether the viewer may see ``effect``'s source card (issue #19).
+
+        A source is nameable only while its card object sits in a zone
+        ``hover_identity_visible`` allows (field, Damage/Break Zone, or a
+        visible hand). Anything else (deck, an unseen hand, removed from
+        game, unknown) yields a generic row.
+        """
+        card = getattr(effect, "source_card", None)
+        if card is None:
+            return getattr(effect, "source_name", None) is None
+        players = getattr(self._state, "players", None) or ()
+        for index, player in enumerate(players):
+            for zone in ("forwards", "backups", "monsters"):
+                if any(p.card is card for p in getattr(player, zone, ())):
+                    return self.hover_identity_visible(index, zone)
+            for zone in ("damage_zone", "break_zone", "hand"):
+                if any(c is card for c in getattr(player, zone, ())):
+                    return self.hover_identity_visible(index, zone)
+        return False
+
+    def effect_lines_for(self, permanent) -> tuple[list[str], list[str]]:
+        """``(summary, rows)`` for ``permanent`` from the engine providers."""
+        if permanent is None or self._applied_effects is None:
+            return [], []
+        effects = self._applied_effects(permanent)
+        if not effects:
+            return [], []
+        current = self._power_of(permanent) if self._power_of is not None else None
+        return applied_effect_lines(
+            effects,
+            printed_power=permanent.card.power,
+            current_power=current,
+            source_visible=self.effect_source_visible,
+        )
 
     def default_preview_height(self) -> int:
         """Preview image height: ``preview_height`` or ~45% of the screen.
@@ -589,17 +721,33 @@ class FFTCGRender:
             return None
         return self.render_hover_preview(card, pos)
 
-    def render_hover_preview(self, card, pos=None) -> pygame.Rect:
+    def render_hover_preview(self, card, pos=None, permanent=None) -> pygame.Rect:
         """Draw an enlarged, aspect-preserving preview of ``card``.
 
         ``card`` must come from ``card_hit_rects`` (i.e. it was drawn with
         its identity visible). The overlay is clamped to the screen and
         placed beside the cursor where possible. Returns the overlay rect.
+
+        For a field permanent (``permanent``, or the one recorded under
+        ``pos``) an "Effects applied" section lists its applied effects
+        below the image; it is omitted when there are none.
         """
         screen = self.screen
         screen_rect = screen.get_rect()
         margin, pad = 12, 10
+        if permanent is None and pos is not None:
+            permanent = self.permanent_at(pos)
+            if permanent is not None and permanent.card is not card:
+                permanent = None
+        summary, rows = self.effect_lines_for(permanent)
+        line_h = 18
+        bounds_h = screen_rect.height - 2 * margin
         height = self.default_preview_height()
+        if rows:
+            # Keep room below the image for the header, summary and a few
+            # rows; shrink the image rather than overflow the screen.
+            wanted = (1 + len(summary) + min(len(rows), 4)) * line_h + pad
+            height = max(60, min(height, bounds_h - 2 * pad - wanted))
         # Copy: the cached scaled surface is shared and must stay immutable.
         image = self.get_scaled_card_image(card.code, height).copy()
         max_image_width = screen_rect.width - 2 * margin - 2 * pad
@@ -615,6 +763,15 @@ class FFTCGRender:
         show_info = info_w >= 160
         overlay_w = image_w + 2 * pad + ((info_w + pad) if show_info else 0)
         overlay_h = image_h + 2 * pad
+        effect_lines: list[str] = []
+        if rows:
+            room = max(0, bounds_h - overlay_h - pad) // line_h - 1 - len(summary)
+            fit = max(1, min(self.max_effect_rows, room))
+            if len(rows) > fit:
+                hidden = len(rows) - (fit - 1)
+                rows = rows[: fit - 1] + [f"+{hidden} more"]
+            effect_lines = summary + rows
+            overlay_h += (1 + len(effect_lines)) * line_h + pad
         overlay = pygame.Rect(0, 0, overlay_w, overlay_h)
 
         bounds = screen_rect.inflate(-2 * margin, -2 * margin)
@@ -660,8 +817,50 @@ class FFTCGRender:
             finally:
                 screen.set_clip(previous_clip)
 
+        if effect_lines:
+            section = pygame.Rect(
+                overlay.x + pad,
+                overlay.y + image_h + 2 * pad,
+                overlay.w - 2 * pad,
+                overlay.h - image_h - 3 * pad,
+            )
+            previous_clip = screen.get_clip()
+            screen.set_clip(section.clip(previous_clip))
+            try:
+                self._render_effect_lines(effect_lines, len(summary), section)
+            finally:
+                screen.set_clip(previous_clip)
+
+        self.last_effect_lines = effect_lines
         self.last_preview_rect = overlay
         return overlay
+
+    def _render_effect_lines(
+        self, lines: list[str], summary_count: int, rect: pygame.Rect
+    ) -> None:
+        """Draw the "Effects applied" header, power summary and rows.
+
+        Uses pygame's default font: the board font lacks the em dash and
+        middle dot separators. Lines are ellipsised to the section width.
+        """
+        gold, light = (245, 220, 150), (225, 225, 230)
+        up, down = (150, 235, 160), (255, 140, 140)
+        header_font = pygame.font.Font(None, 20)
+        font = pygame.font.Font(None, 18)
+        y = rect.y
+        self.screen.blit(header_font.render("Effects applied", True, gold), (rect.x, y))
+        y += 18
+        for index, line in enumerate(lines):
+            color = light
+            if index >= summary_count and line[:1] in "+-" and " Power" in line:
+                color = up if line.startswith("+") else down
+            text = line
+            if font.size(text)[0] > rect.width:
+                while text and font.size(text + "…")[0] > rect.width:
+                    text = text[:-1]
+                text = text.rstrip() + "…"
+            self.screen.blit(font.render(text, True, color), (rect.x, y))
+            y += 18
 
     def _render_preview_info(self, card, rect: pygame.Rect) -> None:
         """Readable printed-card metadata beside the enlarged image."""
@@ -1022,7 +1221,9 @@ class FFTCGRender:
             return self.screen_height - distance - height
         return distance
 
-    def render_game(self, state, power_of=None, hover_pos=None) -> None:
+    def render_game(
+        self, state, power_of=None, hover_pos=None, applied_effects=None
+    ) -> None:
         """Render a ``GameState`` from the basic engine.
 
         ``power_of`` (normally ``Game.power_of``) supplies each Forward's
@@ -1033,8 +1234,15 @@ class FFTCGRender:
         and lands on an inspectable card, an enlarged preview is drawn last.
         Callers that draw further overlays should instead call
         ``render_hover_preview_at`` themselves after those overlays.
+
+        ``applied_effects`` (normally ``Game.applied_effects``) lets the
+        hover preview list each field permanent's applied effects; it never
+        changes the board drawing itself.
         """
         self.clear_hover()
+        self._state = state
+        self._power_of = power_of
+        self._applied_effects = applied_effects
         bg_color = (7, 99, 36)
         white = (255, 255, 255)
         self.screen.fill(bg_color)
@@ -1107,6 +1315,7 @@ class FFTCGRender:
                     y,
                     height,
                     permanent.card if visible else None,
+                    permanent if visible else None,
                 )
                 self.render_card_cost_icons(permanent.card, card_x + 2, y + 2, height)
                 if permanent.card.is_forward:

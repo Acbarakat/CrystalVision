@@ -361,7 +361,11 @@ class PygameUI:
     # ------------------------------------------------------------------
     def _draw(self, actions: Sequence[Action] | None = None) -> None:
         self.overlay_rects = []
-        self.renderer.inner.render_game(self.game.state, self.game.power_of)
+        self.renderer.inner.render_game(
+            self.game.state,
+            self.game.power_of,
+            applied_effects=self.game.applied_effects,
+        )
         self._draw_log()
         if actions is not None:
             self._draw_action_panel(actions)
@@ -636,7 +640,39 @@ class PygameUI:
             _card, info = _activation_info(self.game, action)
             kind = f"Special {info.name or ''}".strip() if info.special else "Ability"
             header = f"{kind}: {info.cost} - {header}"
-        return header, card.text or "(no effect text)"
+        body = card.text or "(no effect text)"
+        effects = self._effects_markup(self._permanent_for_action(action))
+        return header, body + effects
+
+    def _effects_markup(self, permanent) -> str:
+        """ "Effects applied" lines for the detail panel (issue #69).
+
+        Shares the hover preview's text builder; the board font lacks the
+        em dash / middle dot, so they are drawn as ASCII separators here.
+        """
+        summary, rows = self.renderer.inner.effect_lines_for(permanent)
+        if not rows:
+            return ""
+        lines = [
+            line.replace(" — ", " - ").replace(" · ", " | ")
+            for line in (*summary, *rows)
+        ]
+        return "[[br]][[br]]Effects applied:[[br]]" + "[[br]]".join(lines)
+
+    def _permanent_for_action(self, action: Action):
+        """The field permanent an action refers to, if any."""
+        player = self.game.active_player()
+        try:
+            match action:
+                case Attack():
+                    return player.forwards[action.forward_index]
+                case Block():
+                    return self.game.opponent().forwards[action.forward_index]
+                case ActivateAbility():
+                    return self.game.resolve_permanent(action.source)
+        except (ValueError, AttributeError, IndexError):
+            return None
+        return None
 
     def _draw_log(self) -> None:
         """Show the most recent game events near the center line."""
@@ -1512,7 +1548,11 @@ class PygameUI:
 
         # redraw board then overlay panel
         self._mulligan_dialogue_args = (player, title, final)
-        self.renderer.inner.render_game(self.game.state, self.game.power_of)
+        self.renderer.inner.render_game(
+            self.game.state,
+            self.game.power_of,
+            applied_effects=self.game.applied_effects,
+        )
         panel_w = min(860, width - 80)
         panel_h = 200 + max(1, len(player.hand)) * 22
         x = (width - panel_w) // 2
