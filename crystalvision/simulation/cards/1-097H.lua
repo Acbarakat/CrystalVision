@@ -1,5 +1,7 @@
--- Guy: Brave. (The "cannot become dull by opponent's Summons or abilities"
--- restriction is not modelled yet.)
+-- Guy: Brave. Guy cannot become dull by your opponent's Summons or abilities.
 return {
     keywords = { "Brave" },
+    effect_protection = {
+        { effect = "dull", kind = "any", opponent = true },
+    },
 }

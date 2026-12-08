@@ -39,6 +39,8 @@ HANDLER_KEYS = {
     "on_attack": "attack",
     "on_attack_phase_start": "attack_phase_start",
     "on_block": "block",
+    # "When X is blocked": CardBlocked for each blocked attacking Forward.
+    "on_blocked": "blocked",
     "on_damage_opponent": "damage_opponent",
     "on_receive_damage": "receive_damage",
     "on_summon_cast": "summon_cast",
@@ -54,6 +56,9 @@ HANDLER_KEYS = {
     # "When X is chosen by a Summon or an ability of your opponent"; resolved
     # immediately by abilities.notify_chosen, not collected on the stack.
     "on_chosen_by_opponent": "chosen_by_opponent",
+    # "When the Forward that took damage from <this> is put from the field
+    # into the Break Zone on the same turn" (damage-source tracking).
+    "on_damaged_forward_break_zone": "damaged_forward_break_zone",
 }
 
 
@@ -69,6 +74,8 @@ class LuaActivatedAbility:
     once_per_turn: bool = False
     special_discard: bool = False
     sacrifice_backup: bool = False
+    discard_cost: bool = False
+    x_cost: bool = False
     min_controller_damage: int = 0
     turn_only: bool = False
     window: str | None = None
@@ -99,6 +106,14 @@ class PowerGrant(NamedTuple):
     control_other: bool = False
 
 
+class DamageReplacement(NamedTuple):
+    """Printed "If <this> deals damage to a Forward [of cost N or more],
+    double the damage instead": ``multiplier`` and optional ``min_cost``."""
+
+    multiplier: int = 2
+    min_cost: int | None = None
+
+
 @dataclass(frozen=True)
 class CardScript:
     code: str
@@ -113,6 +128,7 @@ class CardScript:
     power_grants: tuple[PowerGrant, ...] = ()
     gained_elements: tuple[str, ...] = ()
     replace_break_zone_with_removal: bool = False
+    damage_replacements: tuple[DamageReplacement, ...] = ()
 
     def __post_init__(self) -> None:
         if self.handlers is None:
@@ -172,7 +188,7 @@ class LuaCardRegistry:
         }
 
         activated_list = []
-        for key in ("activated", "activated2", "activated3"):
+        for key in ("activated", "activated2", "activated3", "activated4"):
             activated_data = result[key]
             if activated_data is not None:
                 activated_list.append(
@@ -189,6 +205,8 @@ class LuaCardRegistry:
                         once_per_turn=bool(activated_data["once_per_turn"]),
                         special_discard=bool(activated_data["special_discard"]),
                         sacrifice_backup=bool(activated_data["sacrifice_backup"]),
+                        discard_cost=bool(activated_data["discard_cost"]),
+                        x_cost=bool(activated_data["x_cost"]),
                         min_controller_damage=int(
                             activated_data["min_controller_damage"] or 0
                         ),
@@ -246,6 +264,18 @@ class LuaCardRegistry:
             result["replace_break_zone_with_removal"]
         )
 
+        damage_replacements = []
+        damage_data = result["damage_replacements"]
+        if damage_data is not None:
+            for _, replacement in damage_data.items():
+                min_cost = replacement["min_cost"]
+                damage_replacements.append(
+                    DamageReplacement(
+                        multiplier=int(replacement["multiplier"] or 2),
+                        min_cost=int(min_cost) if min_cost is not None else None,
+                    )
+                )
+
         return CardScript(
             code=code,
             keywords=keywords,
@@ -257,6 +287,7 @@ class LuaCardRegistry:
             power_grants=tuple(power_grants),
             gained_elements=gained_elements,
             replace_break_zone_with_removal=replace_break_zone_with_removal,
+            damage_replacements=tuple(damage_replacements),
         )
 
     def get(self, code: str) -> CardScript | None:

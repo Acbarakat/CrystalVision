@@ -89,6 +89,8 @@ def format_payment(game, action, payment) -> str:
         if payment.special_discard is not None
         else ""
     )
+    if payment.cost_discard is not None:
+        special += f"; discard {player.hand[payment.cost_discard].code} as cost"
     generated = "; ".join(produced) or "no sources"
     unused = (
         sum(1 if index in payment.backups else 0 for index in payment.backups)

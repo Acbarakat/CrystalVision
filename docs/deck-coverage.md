@@ -91,8 +91,8 @@ Backup CP only.
 
 **Simplest (b) subset ready to write now** (no blocked feature needed):
 1-004C Ifrit, 1-010C Black Mage, 1-024C Magus, 1-087C Archer,
-1-120C Monk, 1-167C Viking, 1-191S Red XIII, 1-200S Baralai (partial:
-first chosen target only, or extend API with `choose_up_to`), 1-205S Barret
+1-120C Monk, 1-167C Viking, 1-191S Red XIII, 1-200S Baralai (now uses
+`choose_targets{up_to=true}`), 1-205S Barret
 *if* special abilities are added, otherwise use activated `《Dull》`… (printed
 is `《S》`; see blocked #4).
 
@@ -137,10 +137,15 @@ is `《S》`; see blocked #4).
 9. **Cast triggers.** `on_cast`/`on_summon_cast` events; "when you cast a
    Summon…", "when your opponent casts a Summon…" (CR 11.8). *Cards:*
    1-214S Yuna, 1-215S Lenne.
-10. **Other auto-ability windows.** `on_blocked`, `on_damage_dealt`,
-    `on_party`, `on_activated`, turn-start/end. *Cards:* 1-087C (First
-    Strike printed, no window needed), 1-165C Knight (party), 1-206S Biggs
-    (on Backup break), 1-214S Yuna (on Summon cast).
+10. **Other auto-ability windows.** `on_party`, `on_activated`,
+    turn-start. (Done: `on_damaged_forward_break_zone` for "the Forward that
+    took damage from X" and `ctx:at_end_of_turn` for end-of-turn delayed
+    abilities — 1-072R/1-073C Cid Highwind, 1-104H Kefka; `on_blocked` ("when
+    X is blocked", every member of a blocked party) — 1-041L Squall; granted
+    until-end-of-turn auto-abilities via `LuaTarget:grant_trigger` — 1-141L
+    Lightning.) *Cards:* 1-087C (First Strike printed, no window needed),
+    1-165C Knight (party), 1-206S Biggs (on Backup break), 1-214S Yuna (on
+    Summon cast).
 11. **Party.** Multi-Forward attacks sharing an element; party-blocking;
     damage splitting (CR 10.1.2.1, 10.1.3.4, 10.1.4.2.1). *Cards:*
     1-165C Knight. **Note: this deck's Knight has the official errata
@@ -149,21 +154,27 @@ is `《S》`; see blocked #4).
     Knight don't receive any damage" is superseded). The shield protects
     other party members, not Knight; party attacks and this replacement
     effect are implemented.
-12. **Damage prevention.** "damage becomes 0 instead" replacement effects
-    (CR 11.11.3, 12.4.5). *Cards:* 1-165C Knight.
+12. **Damage prevention / replacement.** "damage becomes 0 instead"
+    replacement effects (CR 11.11.3, 12.4.5). *Cards:* 1-165C Knight.
+    Damage doubling (`damage_replacements`, `grant_damage_multiplier`) and
+    per-card Break Zone → removal replacement are implemented for 1-005R
+    Warrior of Light, 1-047R Terra and 1-018L Bahamut.
 13. **EX Burst.** Damage-zone triggers with optional resolution (CR 6.5.2.1,
     11.10). *Cards:* 1-004C Ifrit, 1-074R Sylph, 1-106C Golem, 1-178R
     Leviathan, 1-188S Zangan, 1-190S Bahamut Fury, 1-198S Valefor,
     1-212S Shuyin. (Can be deferred; base effects are often separable.)
 14. **Summon responses / priority window.** Pass/pass, stack LIFO (CR 11.3,
     11.1): implemented; Summons and abilities wait on the stack and can be
-    answered.
+    answered. `ctx:cancel_summon()` cancels a chosen Summon on the stack
+    (1-053C Summoner).
     *Cards:* 1-214S/1-215S react to Summons.
 15. **Discard effects / random discard.** `ctx:discard`, opponent discard
     (CR 11.8.13). *Cards:* 1-190S Bahamut Fury (optional discard for +7000).
 16. **"Cannot" restrictions.** "cannot be chosen", "cannot attack/block",
     damage prevention (CR 11.12). *Cards:* 1-201S Rikku, 1-165C Knight,
-    1-205S…
+    1-205S… "Cannot be chosen / broken / become dull" by (opponent's)
+    Summons or abilities is implemented by `Game.is_protected_from`
+    (`unselectable_by` / `effect_protection`; see `docs/card-scripting.md`).
 
 ### Category-(c) card list
 
@@ -245,3 +256,11 @@ products (e.g. Opus III/V); not in scope for Opus I and not verified in
 this pass. Community typos seen: `1-2126 Wakka` → `1-216S`;
 `1-077C Ninja` → `1-078C`.
 
+
+## Opus I cast-history / cost slice (issue #34)
+
+Implemented in Lua with shared primitives (per-turn cast history, Card Name
+Summon cost reduction, generic discard-1 cost, 《X》 cost, fourth activated
+ability, printed-keyword detection fix): `1-013H` Sazh, `1-043H` Snow,
+`1-082R` Hope, `1-020R` Fang, `1-022R` Firion, `1-078C` Ninja (also in the FFX
+starter), `1-111C` Tama. Tests: `tests/test_simulation_opus1_cast_cost.py`.

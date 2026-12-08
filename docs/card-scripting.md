@@ -147,7 +147,9 @@ first legal choice. That deterministic default is for headless simulation and
 does not model player choice strategy.
 
 **Printed target filters.** `ctx:choose_target(spec)` returns one target or
-`nil`; `ctx:choose_targets(spec)` returns a Lua array. `spec` keys are all
+`nil`; `ctx:choose_targets(spec)` returns a Lua array (`ctx:all_matching(spec)` takes the same spec for printed
+"all the ..." effects: no choice, so no cannot-be-chosen filtering, 1-080H
+Bartz). `spec` keys are all
 optional: `kind` (`Forward`/`Backup`/`Monster`/`Character`, default
 Character), `scope` (`mine`/`opponent`/`all`), `element` (string or list,
 any-of, derived through `Game.elements_of`), `min_cost`/`max_cost`
@@ -189,11 +191,28 @@ deterministic first-legal fallback. Printed per-card restrictions not listed
 above remain card-script checks; verify printed `you may` separately from
 `you may search up to`.
 
-Scripts may declare `activated`, `activated2` and `activated3` to expose
-multiple abilities on one Character; the original `activated` identifier
+Scripts may declare `activated`, `activated2`, `activated3` and `activated4`
+to expose multiple abilities on one Character (1-022R Firion has four); the original `activated` identifier
 remains stable. `min_controller_damage` declares a minimum damage-zone count.
 `sacrifice_backup` adds a Backup sacrificed as an activation cost; Special
 discard costs match a same-name card across printings.
+`discard_cost = true` adds a generic "discard 1 card from your hand" cost: the
+payer picks any hand card (`Payment.cost_discard`), which cannot also be a CP
+discard or Special discard (1-078C Ninja). `x_cost = true` is a 《X》 cost: the
+payment spends any number of CP beyond the fixed `cp_cost` and the handler
+reads it with `ctx:x_value()` (1-111C Tama plays a Character of cost X or less);
+headless payment enumeration offers X from 0 to the highest hand cost, while
+explicit payments may declare any X.
+
+**Cast history.** The engine records every Summon cast (from hand or by an
+effect) per controller for the current turn (`Game.cast_history`, pruned in the
+end phase). `ctx:cast_this_turn("Brynhildr")` is true when the ability's
+controller cast a Summon with that Card Name this turn (all printings, case
+insensitive); `ctx:cast_this_turn()` matches any Summon (1-013H Sazh, 1-043H
+Snow, 1-082R Hope). `summon_cost_reduction` also accepts `card_name` (alongside
+`element`); its `floor = 1` encodes "it cannot become 0" (1-020R Fang reduces
+[Card Name (Bahamut)] by 2). Printed keywords follow the one rule in
+"Printed keywords" below.
 
 An activated ability may set `window` to restrict when it can be used.
 Omitting `window` makes an ordinary action/Special ability: the turn player
@@ -216,8 +235,9 @@ offered to the non-turn player. Printed `《S》` abilities must set
 Window abilities can still declare `dull_source`, `special_discard`,
 `sacrifice_backup` and `condition`. The Lua context also exposes
 `is_party_attack`, `source_is_attacker`, `source_is_blocker`, `has_blocker`,
-`attacking_forward`, `blocking_forward`, `has_attacking_element`,
-`choose_element` and targets expose `set_named_element`. The
+`attacking_forward`, `party_members` (every on-field member of the
+attacking party, 1-075C/1-076C Chocobo), `blocking_forward`,
+`has_attacking_element`, `choose_element` and targets expose `set_named_element`. The
 `on_attack_phase_start` handler fires once for the turn player when the Attack
 Phase begins (1-173C Mime). A script can set `party_damage_zero = true` to
 prevent damage to the *other* Forwards in a party with it (1-165C/1-166C
@@ -236,8 +256,146 @@ supports `remove_all_forwards_from_game`, `put_top_card_on_bottom`, and targets
 support `remove_from_game`. Cards with `replace_break_zone_with_removal = true`
 can replace Character moves to the Break Zone through the optional-effect
 selector.
+
+**Damage replacement, damage tracking and delayed effects (issue #34).**
+Damage now carries its dealer: `Game.deal_damage(permanent, amount,
+source=None)` takes the dealing Character, a party (sequence of Characters)
+or a Summon/`None`. Target `deal_damage` passes the ability's source (damage
+from a Character's ability is dealt by that Character); battle damage passes
+the attacker, the party members or the blocker.
+
+- `damage_replacements = { { multiplier = 2, min_cost = 4 } }` is a printed
+  "If X deals damage to a Forward [of cost N or more], double the damage
+  instead" (1-005R Warrior of Light). `target:grant_damage_multiplier(mult,
+  min_cost, duration)` grants the same replacement until end of turn (1-047R
+  Terra's Magic Charge) and is listed in applied effects. Both apply only to
+  Forward targets while the dealer is on the field with its abilities, once
+  per replacement (CR 11.12.5.5); a party's damage is doubled as one attack
+  (CR 15.1.1.9.1). Receiving-side "becomes 0" replacements (Gordon, Minwu,
+  Knight) are applied first (CR 11.12.5.7: the damaged card's controller
+  orders replacements; prevention first never deals more damage).
+- `target:remove_instead_of_break_zone()` marks a permanent: if it is put
+  from the field into the Break Zone this turn (broken or otherwise), it is
+  removed from the game instead (1-018L Bahamut). It is mandatory, applies
+  before the optional `replace_break_zone_with_removal` hook, and does not
+  follow the card to a new object.
+- `on_damaged_forward_break_zone(ctx)` is the trigger "When the Forward that
+  took damage from X is put from the field into the Break Zone on the same
+  turn" (1-072R/1-073C Cid Highwind). The engine records every damage event a
+  Forward actually took (`Permanent.damaged_by`, cleared at end of turn); the
+  trigger goes on the stack for X's controller when such a Forward reaches
+  the Break Zone. X must be on the field then, except that a source broken
+  in the same rule-process pass still sees the move (rule processes break
+  simultaneously, CR 11.1.3). Removal or return to hand does not trigger it.
+- `ctx:at_end_of_turn(function(ctx) ... end)` generates an "At the end of the
+  turn, ..." delayed auto-ability (CR 11.8.17) resolved at the start of the
+  End Phase, before the hand-size discard and before damage and
+  until-end-of-turn effects are removed (CR 9.5.1.1-.3), even if its source
+  left the field. Triggers it causes resolve in that End Phase. Targets
+  captured in the closure stop being affected once they leave the field
+  (`target:destroy()` and `target:is_on_field()` check this, CR 11.8.17.3;
+  1-104H Kefka).
+
 The Lua layer remains trusted first-party code, and these additions do not
 change the sandboxing limitations above.
+
+## Targeting and effect protection (issue #34)
+
+`Game.is_protected_from(permanent, effect, source, controller)` is the one
+query behind "cannot be chosen" (`effect="choose"`, applied by
+`filter_target_refs` to every Lua choice), "cannot be broken" (`"break"`,
+checked by `LuaTarget.destroy`) and "cannot become dull" (`"dull"`, checked
+by `LuaTarget.dull`). `source` is the Summon card or ability source and
+`controller` the player whose Summon/ability it is. Rows come from two script
+tables, read on unsuppressed permanents controlled by the protected
+permanent's controller:
+
+```lua
+unselectable_by = {        -- "cannot be chosen"
+    { kind = "summon", opponent = true },                   -- 1-046H Terra
+    { kind = "any", opponent = true, target_name = "Sazh" }, -- 1-017R Dajh
+},
+effect_protection = {      -- "cannot be broken" / "cannot become dull"
+    { effect = "break", target_type = "Backup", kind = "any", opponent = true },
+    { effect = "dull", kind = "any", opponent = true },     -- 1-097H Guy
+},
+```
+
+`kind` is `summon`, `ability` or `any` (default); `opponent = true` limits
+the row to the opponent's Summons/abilities (an unknown controller never
+matches); `control_name` is an "if you control [Card Name]" gate; and
+`target_name` (Card Name) / `target_type` (`Forward`/`Backup`/`Monster`)
+protect other Characters you control instead of the source. Without either
+target field the row protects only its source. A temporary
+`grant_keyword("Cannot Be Chosen")` (`abilities.CANNOT_BE_CHOSEN`) blocks
+every Summon and ability, including its controller's, until it expires
+(1-064R Aerith). Protection from breaking does not stop the card from being
+chosen; rule breaks (damage, field limits) are not Summons or abilities.
+
+`summon_cost_increase = { amount = 1, scope = "opponent" }` (scope
+`opponent`, `mine` or `all`) raises the total cost of Summons cast by that
+scope while its source is on the field with abilities (1-046H Terra). It is
+applied before the caster's `summon_cost_reduction` and its floor.
+
+Terra's temporary First Strike is a grant (`grant_keyword`), not a printed
+keyword; see "Printed keywords" below.
+
+## Printed keywords (issue #34)
+
+`abilities.has_keyword(permanent, keyword, turn, game)` is the only keyword
+query the rules use. A keyword applies when any of these holds, in order:
+
+1. a temporary grant is active (`LuaTarget:grant_keyword`, until its expiry);
+2. the card's script lists it in `keywords = { ... }`;
+3. a `conditional_keywords` row of the card's own script is met
+   (`control_name`, `min_damage`, ...);
+4. a `static_keyword_grants` row of another unsuppressed permanent grants it;
+5. it is a **printed** keyword: `Card.has_keyword` finds it in a keyword
+   paragraph of the card text.
+
+A keyword paragraph is a paragraph (split on `[[br]]`, newlines or `<br />`,
+with inline HTML such as `<p>` stripped) that consists only of keyword names
+(Haste, Brave, First Strike, Back Attack), optionally followed by reminder
+text in parentheses. A keyword named inside an ability sentence ("Squall gains
+First Strike until the end of the turn", "if you have received 6 points of
+damage or more, Gabranth gains Brave") is never printed; the script grants it
+through steps 1-4 only while its condition holds. Abilities being lost
+(`abilities_suppressed_turn`) removes every keyword.
+
+This applies to scripted and unscripted cards alike, so no per-card opt-in is
+needed. A script's `keywords` list must only name printed keywords; it is a
+declaration, not an override. Audit (integration of issue #34, whole
+`fftcg_data.csv`, 4340 codes): every keyword a script declares is also a
+printed keyword paragraph, no printed keyword is lost relative to a plain
+text search (the only paragraphs that search found and the parser initially
+missed were `<p>`-wrapped rows such as 3-114C and 20-038H, now handled), and
+no matched keyword paragraph carries trailing sentence text, so no granted or
+conditional keyword is read as printed.
+
+## Opus I triggers/misc API (issue #34)
+
+- `on_blocked = function(ctx)`: "When X is blocked" (each blocked attacking
+  Forward, party members included). `on_block` remains "when X blocks".
+- `ctx:summons_on_stack()` / `ctx:cancel_summon()`: "Choose 1 Summon. Cancel
+  its effect." The controller picks via `search_choice_selector` when more
+  than one Summon is on the stack (default: the topmost).
+- `ctx:play_from_hand(kind, element, max_cost, dull, name, optional, scope)`:
+  `scope = "opponent"` makes the opponent the chooser and player.
+- `ctx:divide_damage(targets, total, unit)` with
+  `Game.damage_division_selector(game, controller, source, permanents, total,
+  unit) -> amounts`.
+- `ctx:search_remove_card_name(name)`, `ctx:return_source_to_field(dull)`.
+- Script data: `conditional_keywords = { { keyword = "Brave", min_damage = 6 } }`,
+  `all_jobs = true`,
+  `opponent_elements = { exclude = { "Light", "Dark" } }`.
+- `target:grant_trigger("attack", fn)` grants "gains 'When X attacks, ...'"
+  until end of turn; `fn` runs as that printed handler with the holder as
+  source.
+- `target:gain_special_abilities_of(other, free_once)`: copied Specials are
+  offered as `granted:<original ability id>` actions; conditions, windows,
+  `turn_only` and `min_controller_damage` still apply, and `free_once`
+  waives all costs (CP, Special discard, dull, sacrifice, put-into-Break-Zone)
+  for a single use.
 
 ## Applied-effect provenance (issue #69)
 

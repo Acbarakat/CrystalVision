@@ -15,6 +15,16 @@ DEFAULT_CSV = REPO_ROOT / "fftcg_data.csv"
 
 CARD_TYPES = ("Forward", "Backup", "Monster", "Summon")
 
+_KEYWORD_NAMES = r"(?:Haste|Brave|First Strike|Back Attack)"
+KEYWORD_LINE = re.compile(
+    rf"\s*{_KEYWORD_NAMES}(?:[,\s]+{_KEYWORD_NAMES})*(?![\w])", re.I
+)
+KEYWORD_NAME = re.compile(_KEYWORD_NAMES, re.I)
+# Paragraph breaks and inline HTML in card text: some rows wrap their text in
+# ``<p>...</p>`` and break lines with ``<br />`` instead of ``[[br]]``.
+_PARAGRAPH_BREAK = re.compile(r"\[\[br\]\]|\n|<br\s*/?>", re.I)
+_HTML_TAG = re.compile(r"<[^>]+>")
+
 ELEMENT_MAP = {
     "火": "Fire",
     "氷": "Ice",
@@ -114,7 +124,22 @@ class Card:
         return bool(set(self.elements) & {"Light", "Dark"})
 
     def has_keyword(self, keyword: str) -> bool:
-        return bool(re.search(rf"\b{re.escape(keyword)}\b", self.text, re.IGNORECASE))
+        """True when ``keyword`` is a *printed* keyword of this card.
+
+        Printed keywords occupy their own leading paragraph(s) ("Haste",
+        "Brave (Attacking does not ...)", "Haste First Strike"). A keyword
+        mentioned inside an ability sentence ("Fang gains First Strike until
+        the end of the turn") is not a printed keyword. Inline HTML
+        (``<p>Haste<br />``) is ignored.
+        """
+        wanted = keyword.lower()
+        for paragraph in _PARAGRAPH_BREAK.split(self.text):
+            names = KEYWORD_LINE.match(_HTML_TAG.sub("", paragraph))
+            if names and wanted in {
+                name.lower() for name in KEYWORD_NAME.findall(names.group(0))
+            }:
+                return True
+        return False
 
     @property
     def is_forward(self) -> bool:
