@@ -754,6 +754,24 @@ class LuaEffectContext:
 
     def target_candidates(self, spec: Any = None) -> tuple[PermanentRef, ...]:
         """Legal field refs for a printed "choose" filter (see choose_targets)."""
+        return self.game.filter_target_refs(
+            self.controller, self._matching_refs(spec), self.source_card
+        )
+
+    def all_matching(self, spec: Any = None) -> list:
+        """Every field card matching a printed "all the ..." filter.
+
+        Takes the same spec as ``choose_targets`` but is not a choice, so
+        "cannot be chosen" protection does not apply (printed "all").
+        """
+        return self._lua_array(
+            [
+                self._wrap_target(self.game.resolve_permanent(ref))
+                for ref in self._matching_refs(spec)
+            ]
+        )
+
+    def _matching_refs(self, spec: Any = None) -> tuple[PermanentRef, ...]:
         kind = str(_spec_get(spec, "kind") or "character").strip().lower()
         if kind not in _ZONES_FOR_KIND:
             raise ValueError(f"Unknown target kind: {kind!r}")
@@ -818,9 +836,7 @@ class LuaEffectContext:
                     if categories and not categories & set(card.categories):
                         continue
                     refs.append(PermanentRef(player_index, zone, index))
-        return self.game.filter_target_refs(
-            self.controller, tuple(refs), self.source_card
-        )
+        return tuple(refs)
 
     def choose_targets(self, spec: Any = None) -> list:
         """Lua entry point for ``_select_targets``; returns a Lua array."""
@@ -1229,6 +1245,15 @@ class LuaEffectContext:
         """The attacking Forward still on the field, if any (CR 10.1.2.4)."""
         members = self.game._attacking_members()
         return self._wrap_target(members[0]) if members else None
+
+    def party_members(self) -> list:
+        """Every Forward still on the field in the attacking party (10.1.2.4).
+
+        A lone attacker yields a one-element array; no attack yields empty.
+        """
+        return self._lua_array(
+            [self._wrap_target(member) for member in self.game._attacking_members()]
+        )
 
     def blocking_forward(self) -> LuaTarget | None:
         """The blocking Forward still on the field, if any (CR 10.1.3)."""
