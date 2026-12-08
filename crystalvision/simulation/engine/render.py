@@ -54,7 +54,7 @@ class PygameRenderer:
         """Draw the board; return an RGB array in ``rgb_array`` mode."""
         import numpy as np
 
-        self.inner.render_game(self.game.state)
+        self.inner.render_game(self.game.state, self.game.power_of)
 
         if self.render_mode == "human":
             self.pygame.display.flip()

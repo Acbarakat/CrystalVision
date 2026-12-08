@@ -125,3 +125,116 @@ memory/CPU/instructions, and never expose raw mutable engine objects.
 `RestrictedPython`, `asteval` and `simpleeval` are not security boundaries;
 for untrusted card scripts prefer data-only effects, trusted handlers, or
 isolated processes/containers.
+
+## Current Lua API additions
+
+The context now also supports filtered Forward and Backup choices, card name,
+named-alternative, type/category, and Job deck searches, Break Zone recovery,
+opponent discard, mandatory and optional discard, deck-top removal, free
+Summon play, and freezing other Forwards. `play_card_from_deck` searches +
+plays matching cards; `search_play_forwards_distinct_elements` offers up to N
+matching cost-N Forwards with distinct printed Elements. `play_from_break_zone(kind,
+max_cost, dull)` chooses 1 Forward (or any Character) of cost `max_cost` or
+less from the controller's own Break Zone and plays it via `deploy_card`
+(entry triggers run; it entered this turn). Duplicate-name and second
+Light/Dark cards are not offered; the choice is required when a legal card
+exists and does nothing otherwise. `is_my_turn()` backs "only during your
+turn" activation conditions. Targets expose
+`prevent_break`, `prevent_next_damage`, `set_power` and `has_element`. Forward
+filters accept `damaged`, `dull` or `active`; Backup filters accept minimum
+and maximum cost. Unless a caller supplies choice callbacks, selectors use the
+first legal choice. That deterministic default is for headless simulation and
+does not model player choice strategy.
+
+**Printed target filters.** `ctx:choose_target(spec)` returns one target or
+`nil`; `ctx:choose_targets(spec)` returns a Lua array. `spec` keys are all
+optional: `kind` (`Forward`/`Backup`/`Monster`/`Character`, default
+Character), `scope` (`mine`/`opponent`/`all`), `element` (string or list,
+any-of, derived through `Game.elements_of`), `min_cost`/`max_cost`
+(inclusive), `dull` (`true` dull, `false` active), `attacking`/`blocking`,
+`name`/`exclude_name` (Card Name), `job`, `category`, `exclude_self`
+("other than X"), `count` (default 1) and `up_to`. Unlike the older
+`choose_*` helpers, the source card is choosable unless `exclude_self` is set,
+matching printed text (1-019C Chocobo Chick may choose itself). Without
+`up_to` the controller must choose `min(count, legal)` targets; with `up_to`
+zero is legal. No legal target means no chooser call and an empty result.
+Single required picks use `target_selector`; multi or optional picks use
+`AbilityResolver.multi_target_selector(game, controller, source, refs,
+min_count, max_count)`, defaulting to `sequential_target_selection` (repeated
+`target_selector` picks; `None` stops once the minimum is met, so headless
+play takes the first legal targets). Every pick is validated: a ref outside
+the legal set, a repeat, a wrong count or declining a required pick raises
+`ValueError`. The human Pygame seat gets a toggle list with a **Done** row.
+
+**Deck search is not always automatic or always allowed to fail.** Single-card
+searches first filter to cards matching printed name/names, type, category,
+job, cost, Element, zone, and subsequent-action restrictions where the card
+specifies them. `Game.search_choice_selector(game, controller, source,
+matching_cards, requirement, required) -> Card | None` receives only proper
+matching cards + printed requirement + source + controller; it returns which
+card to find or `None` for **choose not to find**. Printed **“you may
+search”** also requires separate `ctx:may()`; **“you may search up to N”**
+can choose fewer or none; **“search for 1 X”** can still choose not to find
+when matching X is in the main deck **unless** printed text requires finding
+it. CR ver.3.3 §15.1.1.8.2 permits failure to find matching cards;
+§15.1.1.8.3 requires finding specified number for effects such as **“search
+for 1 card”** when possible; §15.1.1.8.1 forbids searching when subsequent
+actions can't be performed. `required` preserves that distinction. The
+controller can choose which matching printing/card to take; no automatic
+“first proper card” grab. Matches are revealed/set aside, the main deck is
+shuffled on find **or** no find, then printed instructions resolve. Built-in
+human Pygame `choice_agent=None` uses a matching-card picker with **Choose not
+to find** when permitted; automated/caller controllers retain hooks +
+deterministic first-legal fallback. Printed per-card restrictions not listed
+above remain card-script checks; verify printed `you may` separately from
+`you may search up to`.
+
+Scripts may declare `activated`, `activated2` and `activated3` to expose
+multiple abilities on one Character; the original `activated` identifier
+remains stable. `min_controller_damage` declares a minimum damage-zone count.
+`sacrifice_backup` adds a Backup sacrificed as an activation cost; Special
+discard costs match a same-name card across printings.
+
+An activated ability may set `window` to restrict when it can be used.
+Omitting `window` makes an ordinary action/Special ability: the turn player
+can use it in Main Phases and the Attack Phase, and **either** player can use
+it in the attack and block response steps. `window = "attack_declaration"`
+restricts it to while an attack is in progress: attack response, block
+response and the damage step (1-209S Maqui). `window = "block_response"` restricts it to after
+a blocker is declared (block response and the damage step), for abilities
+usable while blocking or while blocked (1-194S Snow "while Snow is blocking",
+1-112R Delita "Forward blocking Delita"). Each script's `condition` narrows
+its source further. The combat helpers only see Forwards still on the field:
+`source_is_attacker`, `has_attacking_element` and `attacking_forward` count
+on-field attacking members (party members included), while `source_is_blocker`,
+`has_blocker`, `is_blocking` and `blocking_forward` are false or nil once the
+blocker has left the field, even though the engine still records that the
+attack was blocked. `turn_only = true` encodes "You can only use this ability during
+your turn" (1-128R Gilgamesh, 1-181H Onion Knight); such abilities are never
+offered to the non-turn player. Printed `《S》` abilities must set
+`special_discard = true`, and a printed `《ダル》` icon must set `dull_source`.
+Window abilities can still declare `dull_source`, `special_discard`,
+`sacrifice_backup` and `condition`. The Lua context also exposes
+`is_party_attack`, `source_is_attacker`, `source_is_blocker`, `has_blocker`,
+`attacking_forward`, `blocking_forward`, `has_attacking_element`,
+`choose_element` and targets expose `set_named_element`. The
+`on_attack_phase_start` handler fires once for the turn player when the Attack
+Phase begins (1-173C Mime). A script can set `party_damage_zero = true` to
+prevent damage to the *other* Forwards in a party with it (1-165C/1-166C
+Knight). A script can set `party_any_element = true` to explicitly permit
+mixed-Element parties. Printed any-Element, matching-Job, or matching-Category
+exceptions are also recognized. Party attacks require shared Element unless
+such an exception applies. They themselves are declared with the engine
+`PartyAttack` action and can be detected in `on_attack` through `is_party_attack`.
+
+`power_grants` declares continuous power bonuses filtered by element or job.
+Its `scale` field supports `backups`, `other_forwards` and `self` for
+source-dependent bonuses, and `control_name` can gate a grant on another card. The engine derives these values through `Game.power_of`, which is used
+for combat, damage prevention and break checks. `gained_elements` adds static
+elements to the scripted permanent while it is on the field. The context also
+supports `remove_all_forwards_from_game`, `put_top_card_on_bottom`, and targets
+support `remove_from_game`. Cards with `replace_break_zone_with_removal = true`
+can replace Character moves to the Break Zone through the optional-effect
+selector.
+The Lua layer remains trusted first-party code, and these additions do not
+change the sandboxing limitations above.

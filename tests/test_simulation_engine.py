@@ -1,6 +1,7 @@
 """Core rules tests for the basic FFTCG engine."""
 
 import pytest
+from dataclasses import replace
 
 from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.actions import (
@@ -8,13 +9,14 @@ from crystalvision.simulation.engine.actions import (
     Block,
     EndTurn,
     Pass,
+    PartyAttack,
     Payment,
     PlayCard,
 )
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.cards import Card, deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules, IllegalAction
-from crystalvision.simulation.engine.state import Permanent, Phase
+from crystalvision.simulation.engine.state import Permanent, Phase, Step
 
 
 def make_card(
@@ -144,8 +146,10 @@ def test_play_forward_dulls_matching_backup():
         Permanent(make_card("BK-ICE", card_type="Backup", element="Ice")),
     ]
 
-    payment = game.canonical_payment(0)
-    assert payment == Payment((0,), ())
+    payment = game.payment_options(0)[0]
+    assert payment.backups == (0,)
+    assert payment.backup_elements == ("Fire",)
+    assert payment.spent_cp == ("Fire",)
 
     game.apply(PlayCard(0, payment))
 
@@ -175,8 +179,10 @@ def test_discard_gives_two_cp():
     player.hand = [card, spare]
     player.backups = []
 
-    payment = game.canonical_payment(0)
-    assert payment == Payment((), (1,))
+    payment = game.payment_options(0)[0]
+    assert payment.discards == (1,)
+    assert payment.discard_elements == ("Fire",)
+    assert payment.spent_cp == ("Fire", "Fire")
 
     game.apply(PlayCard(0, payment))
 
@@ -191,8 +197,16 @@ def test_element_requirement_rejects_wrong_backup():
     player.hand = [fire_card, make_card("SPARE", element="Fire")]
     player.backups = [Permanent(make_card("BK-ICE", card_type="Backup", element="Ice"))]
 
-    assert game.can_pay(fire_card, Payment((0,))) is False
-    assert game.can_pay(fire_card, Payment((0,), (1,))) is True
+    wrong = Payment(backups=(0,), backup_elements=("Ice",), spent_cp=("Ice",))
+    valid = Payment(
+        backups=(0,),
+        discards=(1,),
+        backup_elements=("Ice",),
+        discard_elements=("Fire",),
+        spent_cp=("Fire", "Fire", "Ice"),
+    )
+    assert game.can_pay(fire_card, wrong) is False
+    assert game.can_pay(fire_card, valid) is True
 
 
 def test_unblocked_attack_deals_damage():
@@ -226,6 +240,298 @@ def test_weaker_blocker_breaks():
     assert player.forwards == [attacker]
 
 
+def test_blocked_attack_logs_blocker_attacker_and_damage_sources():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    attacker = Permanent(make_card("ATK", power=3000), entered_turn=0)
+    blocker = Permanent(make_card("BLK", power=4000))
+    player.forwards = [attacker]
+    opponent.forwards = [blocker]
+
+    game.apply(Attack(0))
+    game.apply(Block(0))
+
+    log = "\n".join(game.state.log)
+    assert "BLK BLK (Forward) blocks ATK ATK (Forward)" in log
+    assert (
+        "BLK BLK (Forward) takes 3000 damage from ATK ATK (Forward) "
+        "[3000 requested; 3000 applied]" in log
+    )
+    assert (
+        "ATK ATK (Forward) takes 4000 damage from BLK BLK (Forward) "
+        "[4000 requested; 4000 applied]" in log
+    )
+
+
+def test_party_attack_requires_same_element_by_default():
+    game = make_game()
+    first = Permanent(make_card("A", element="Fire", power=1000), entered_turn=0)
+    second = Permanent(make_card("B", element="Ice", power=2000), entered_turn=0)
+    game.active_player().forwards = [first, second]
+    party = PartyAttack((0, 1))
+    phase_before = game.state.phase
+    log_before = list(game.state.log)
+
+    assert party not in game.legal_actions()
+    with pytest.raises(IllegalAction, match="same Element"):
+        game.apply(party)
+
+    assert game.state.phase == phase_before
+    assert game.state.log == log_before
+    assert game.state.attacker is None
+    assert game.state.party == []
+
+
+def test_party_attack_any_element_printed_exception_permits_mixed_elements():
+    game = make_game()
+    first = Permanent(
+        make_card(
+            "A",
+            element="Fire",
+            power=1000,
+            text="A can form a party with Forwards of any Element.",
+        ),
+        entered_turn=0,
+    )
+    second = Permanent(make_card("B", element="Ice", power=2000), entered_turn=0)
+    game.active_player().forwards = [first, second]
+    party = PartyAttack((0, 1))
+
+    assert party in game.legal_actions()
+    game.apply(party)
+
+
+def test_party_attack_script_flag_permits_mixed_elements(monkeypatch):
+    game = make_game()
+    first = Permanent(make_card("A", element="Fire"), entered_turn=0)
+    second = Permanent(make_card("B", element="Ice"), entered_turn=0)
+    game.active_player().forwards = [first, second]
+    monkeypatch.setattr(
+        game,
+        "_script_flag",
+        lambda _member, flag: flag == "party_any_element",
+    )
+
+    assert game._party_element_requirement_met([first, second])
+
+
+def test_party_attack_printed_restricted_any_element_exceptions_match_subset():
+    cards = load_card_database()
+    game = make_game()
+    setzer = Permanent(cards.get("20-030R"), entered_turn=0)  # Category VI
+    category_vi = Permanent(
+        replace(cards.get("1-014C"), elements=("Fire",), categories=("VI",)),
+        entered_turn=0,
+    )
+    game.active_player().forwards = [setzer, category_vi]
+
+    assert setzer.card.elements != category_vi.card.elements
+    assert game._party_element_requirement_met([setzer, category_vi])
+    assert not game._party_element_requirement_met(
+        [
+            setzer,
+            Permanent(
+                replace(category_vi.card, categories=()),
+                entered_turn=0,
+            ),
+        ]
+    )
+
+
+def test_party_attack_printed_job_any_element_exception_requires_matching_job():
+    game = make_game()
+    source = Permanent(
+        make_card(
+            "SOURCE",
+            text=(
+                "The [[i]]Job Warrior of Light[[/]] Forwards you control "
+                "can form a party with [[i]]Job Warrior of Light[[/]] "
+                "Forwards of any Element."
+            ),
+        ),
+        entered_turn=0,
+    )
+    warrior_fire = Permanent(
+        replace(make_card("A", element="Fire"), job="Warrior of Light"),
+        entered_turn=0,
+    )
+    warrior_ice = Permanent(
+        replace(make_card("B", element="Ice"), job="Warrior of Light"),
+        entered_turn=0,
+    )
+    game.active_player().forwards = [source, warrior_fire, warrior_ice]
+
+    assert game._party_element_requirement_met([warrior_fire, warrior_ice])
+    assert not game._party_element_requirement_met(
+        [
+            warrior_fire,
+            Permanent(
+                replace(make_card("C", element="Wind"), job="Knight"),
+                entered_turn=0,
+            ),
+        ]
+    )
+
+
+def test_party_attack_conditional_any_element_wording_is_not_unconditional():
+    game = make_game()
+    first = Permanent(
+        make_card(
+            "A",
+            element="Fire",
+            power=1000,
+            text=(
+                "When A enters the field, the Forwards you control can form "
+                "a party with Forwards of any Element this turn."
+            ),
+        ),
+        entered_turn=0,
+    )
+    second = Permanent(make_card("B", element="Ice", power=2000), entered_turn=0)
+    game.active_player().forwards = [first, second]
+
+    assert PartyAttack((0, 1)) not in game.legal_actions()
+
+
+def test_party_attack_damage_log_lists_all_sources_and_contributions():
+    game = make_game()
+    first = Permanent(make_card("A", power=1000), entered_turn=0)
+    second = Permanent(make_card("B", power=2000), entered_turn=0)
+    blocker = Permanent(make_card("BLK", power=1000))
+    game.active_player().forwards = [first, second]
+    game.opponent().forwards = [blocker]
+
+    game.apply(PartyAttack((0, 1)))
+    game.apply(Block(0))
+
+    log = "\n".join(game.state.log)
+    assert (
+        "BLK BLK (Forward) blocks party attack by A A (Forward), B B (Forward)" in log
+    )
+    assert (
+        "BLK BLK (Forward) takes 3000 damage from party attack by "
+        "A A (Forward) (1000 power), B B (Forward) (2000 power) "
+        "[3000 requested; 3000 applied]" in log
+    )
+
+
+def test_prevented_forward_damage_logs_requested_and_applied():
+    game = make_game()
+    player = game.active_player()
+    opponent = game.opponent()
+    attacker = Permanent(make_card("ATK", power=3000), entered_turn=0)
+    blocker = Permanent(make_card("BLK", power=4000))
+    blocker.next_damage_zero_turn = game.state.turn
+    player.forwards = [attacker]
+    opponent.forwards = [blocker]
+
+    game.apply(Attack(0))
+    game.apply(Block(0))
+
+    assert (
+        "BLK BLK (Forward) takes 0 damage from ATK ATK (Forward) "
+        "[3000 requested; 0 applied]" in "\n".join(game.state.log)
+    )
+
+
+def test_printed_effect_damage_logs_source_ability_target_and_amount():
+    from crystalvision.simulation.engine.abilities import LuaEffectContext
+
+    game = make_game()
+    source = Permanent(
+        make_card(
+            "SRC",
+            text="[[s]]Printed Ability[[/]] 《S》: Deal it 1500 damage.",
+        ),
+        entered_turn=0,
+    )
+    first_target = Permanent(make_card("TGT1", power=5000))
+    second_target = Permanent(make_card("TGT2", power=5000))
+    game.state.turn_player = 0
+    game.state.players[0].forwards = [source]
+    game.state.players[1].forwards = [first_target, second_target]
+    context = LuaEffectContext(game, 0, source)
+
+    context.deal_damage_opponent_forwards(1500)
+
+    log = "\n".join(game.state.log)
+    for target in ("TGT1", "TGT2"):
+        assert (
+            f"SRC SRC - Printed Ability: deals damage to "
+            f"{target} {target} (Forward) [1500 requested; 1500 applied]" in log
+        )
+
+
+def test_block_decision_belongs_to_defender_and_obeys_block_limits():
+    game = make_game()
+    attacker = Permanent(
+        make_card(
+            "LIMITED-ATTACKER",
+            power=5000,
+            text="This Forward cannot be blocked by a Forward of cost 4 or more.",
+        ),
+        entered_turn=0,
+    )
+    expensive = Permanent(
+        make_card("EXPENSIVE-BLOCKER", cost=4, power=6000), entered_turn=0
+    )
+    eligible = Permanent(
+        make_card("ELIGIBLE-BLOCKER", cost=3, power=4000), entered_turn=0
+    )
+    game.active_player().forwards = [attacker]
+    game.opponent().forwards = [expensive, eligible]
+    game.state.attacker = attacker
+    game.state.phase = Phase.ATTACK
+    game.state.step = Step.BLOCKER_DECLARATION
+
+    assert game.decision_player == 1
+    assert game.legal_actions() == [Block(1), Pass()]
+    with pytest.raises(IllegalAction, match="wrong player"):
+        game.apply(Block(1), player_index=0)
+    assert game.state.attacker is attacker
+    assert game.state.blocker is None
+
+    game.apply(Block(1), player_index=1)
+    assert game.state.attacker is None
+    assert game.state.blocker is None
+
+
+def test_invalid_block_declaration_leaves_combat_state_unchanged():
+    game = make_game()
+    attacker = Permanent(make_card("ATTACKER", power=5000), entered_turn=0)
+    blocker = Permanent(make_card("BLOCKER", power=5000), dull=True, entered_turn=0)
+    game.active_player().forwards = [attacker]
+    game.opponent().forwards = [blocker]
+    game.state.attacker = attacker
+    game.state.phase = Phase.ATTACK
+    game.state.step = Step.BLOCKER_DECLARATION
+
+    with pytest.raises(IllegalAction):
+        game.apply(Block(0), player_index=1)
+
+    assert game.state.attacker is attacker
+    assert game.state.blocker is None
+    assert blocker.dull
+
+
+@pytest.mark.parametrize("restriction", ["Cannot Block", "Cannot Be Blocked"])
+def test_temporary_block_restrictions_are_enforced(restriction):
+    game = make_game()
+    attacker = Permanent(make_card("ATTACKER", power=5000), entered_turn=0)
+    blocker = Permanent(make_card("BLOCKER", power=5000), entered_turn=0)
+    game.active_player().forwards = [attacker]
+    game.opponent().forwards = [blocker]
+    game.state.attacker = attacker
+    game.state.phase = Phase.ATTACK
+    game.state.step = Step.BLOCKER_DECLARATION
+    (blocker if restriction == "Cannot Block" else attacker).temporary_keywords[
+        restriction
+    ] = game.state.turn
+
+    assert game.legal_actions() == [Pass()]
+
+
 def test_first_strike_survives_equal_power_block():
     game = make_game()
     player = game.active_player()
@@ -242,6 +548,30 @@ def test_first_strike_survives_equal_power_block():
 
     assert opponent.forwards == []
     assert player.forwards == [attacker]
+
+
+def test_party_first_strike_requires_every_attacker():
+    def party_with_second_strike(second_text: str) -> str:
+        game = make_game()
+        first = Permanent(
+            make_card("A", power=1000, text="First Strike"), entered_turn=0
+        )
+        second = Permanent(make_card("B", power=2000, text=second_text), entered_turn=0)
+        blocker = Permanent(make_card("BLK", power=1000))
+        game.active_player().forwards = [first, second]
+        game.opponent().forwards = [blocker]
+
+        game.apply(PartyAttack((0, 1)))
+        game.apply(Block(0))
+        return "\n".join(game.state.log)
+
+    counter_damage = (
+        "A A (Forward) takes 1000 damage from BLK BLK (Forward) "
+        "[1000 requested; 1000 applied]"
+    )
+    assert counter_damage in party_with_second_strike("")  # normal damage order
+    full_strike_log = party_with_second_strike("First Strike")
+    assert counter_damage not in full_strike_log  # blocker breaks first
 
 
 def test_brave_does_not_dull_but_still_attacks_once():
@@ -290,9 +620,10 @@ def test_backup_limit_breaks_extra():
     player.backups = [
         Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(5)
     ]
-    player.hand = [make_card("BK-NEW", card_type="Backup", cost=0)]
 
-    game.apply(PlayCard(0, Payment()))
+    # Normal printed Backup play at capacity isn't legal; an effect placing an
+    # extra Backup reaches CR 12.4.8 reduction instead.
+    game.deploy_card(player, make_card("BK-NEW", card_type="Backup", cost=0))
 
     assert len(player.backups) == 5
     assert len(player.break_zone) == 1
@@ -309,6 +640,61 @@ def test_name_limit_breaks_duplicates():
 
     assert player.forwards == []
     assert len(player.break_zone) >= 2
+
+
+def test_duplicate_non_generic_name_not_legal():
+    """A non-generic name already on your field can't be deployed again."""
+    game = make_game()
+    player = game.active_player()
+    existing = make_card("AURON", multicard=False)
+    player.forwards = [Permanent(existing)]
+    player.hand = [
+        Card(
+            code="AURON-REPRINT",
+            name="AURON",
+            elements=("Fire",),
+            cost=0,
+            power=1000,
+            card_type="Forward",
+            multicard=False,
+        )
+    ]
+
+    assert not any(isinstance(action, PlayCard) for action in game.legal_actions()), (
+        "duplicate non-generic name should not be a legal play"
+    )
+
+
+def test_duplicate_non_generic_name_not_legal_same_code():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [Permanent(make_card("SAME"))]
+    player.hand = [make_card("SAME", cost=0)]
+
+    assert not any(isinstance(action, PlayCard) for action in game.legal_actions())
+
+
+def test_bahamut_forward_does_not_block_bahamut_summon():
+    """Only same-name CHARACTERS count; a Summon can be played anyway."""
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [Permanent(make_card("12-014R", power=8000))]
+    # same name "Bahamut", different type (Summon); make a real name match
+    player.forwards[0] = Permanent(
+        Card("12-014R", "Bahamut", ("Fire",), 4, 8000, "Forward")
+    )
+    player.hand = [Card("1-018L", "Bahamut", ("Fire",), 0, 0, "Summon")]
+
+    assert any(isinstance(action, PlayCard) for action in game.legal_actions())
+
+
+def test_duplicate_character_name_still_blocked():
+    game = make_game()
+    player = game.active_player()
+    player.forwards = [Permanent(Card("A", "X", ("Fire",), 1, 1000, "Forward"))]
+    player.hand = [Card("B", "X", ("Fire",), 0, 1000, "Forward")]
+
+    assert not any(isinstance(action, PlayCard) for action in game.legal_actions())
 
 
 def test_generic_icon_is_exempt_from_name_limit():
@@ -493,6 +879,20 @@ def test_cli_random_game(capsys):
 
     assert exit_code == 0
     assert "wins" in output or "Draw" in output
+
+
+def test_cli_showdown_starts_one_damage_from_defeat():
+    from crystalvision.simulate import _start_showdown, build_parser
+
+    args = build_parser().parse_args(["2016_FFVII", "2016_FFX", "--showdown"])
+    assert args.showdown is True
+
+    game = Game([make_deck("A"), make_deck("B")], seed=3, auto_start=False)
+    _start_showdown(game)
+
+    assert [player.damage for player in game.state.players] == [6, 6]
+    assert all(player.damage_zone for player in game.state.players)
+    assert game.state.turn == 1
 
 
 def test_random_game_terminates():

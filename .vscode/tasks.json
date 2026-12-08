@@ -303,6 +303,23 @@
             }
         },
         {
+            "label": "Play: 2016_FF7 vs 2016_FF10 (Showdown)",
+            "type": "shell",
+            "command": "poetry",
+            "args": [
+                "run",
+                "python",
+                "-m",
+                "crystalvision.simulate",
+                "2016_FFVII",
+                "2016_FFX",
+                "--showdown",
+                "--human",
+                "--pygame"
+            ],
+            "problemMatcher": []
+        },
+        {
             "label": "Play: 2016_FF7 vs 2016_FF10",
             "type": "shell",
             "command": "poetry",
@@ -313,7 +330,8 @@
                 "crystalvision.simulate",
                 "2016_FFVII",
                 "2016_FFX",
-                "--showdown"
+                "--human",
+                "--pygame"
             ],
             "problemMatcher": []
         }

@@ -21,7 +21,7 @@ import logging
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import lupa
 
@@ -37,13 +37,23 @@ class ScriptError(RuntimeError):
 HANDLER_KEYS = {
     "on_enter": "enter_field",
     "on_attack": "attack",
+    "on_attack_phase_start": "attack_phase_start",
+    "on_block": "block",
+    "on_damage_opponent": "damage_opponent",
+    "on_receive_damage": "receive_damage",
+    "on_summon_cast": "summon_cast",
+    "on_delayed_break": "delayed_break",
     "on_play": "play",
+    "on_ex_burst": "ex_burst",
     # zone-move triggers (CR 11.8.16); on_broken/on_backup_broken are
     # scoped variants of on_leave_field. Registered under their own keys;
     # the resolver prefers on_leave_field when present.
     "on_leave_field": "leave_field",
     "on_broken": "broken",
     "on_backup_broken": "backup_broken",
+    # "When X is chosen by a Summon or an ability of your opponent"; resolved
+    # immediately by abilities.notify_chosen, not collected on the stack.
+    "on_chosen_by_opponent": "chosen_by_opponent",
 }
 
 
@@ -57,7 +67,36 @@ class LuaActivatedAbility:
     dull_source: bool = False
     discard_source: bool = False
     once_per_turn: bool = False
+    special_discard: bool = False
+    sacrifice_backup: bool = False
+    min_controller_damage: int = 0
+    turn_only: bool = False
+    window: str | None = None
+    condition: Any = None
     handler: Any = None
+
+
+class PowerGrant(NamedTuple):
+    """A continuous power modifier recomputed whenever power is read.
+
+    ``scale`` selects who benefits and how the amount multiplies:
+    ``None`` (every matching Forward the source's controller controls),
+    ``"self"`` (only the source), ``"backups"`` / ``"other_forwards"`` /
+    ``"opponent_forwards"`` / ``"damage_received"`` (only the source, once per
+    counted card or per point of damage its controller has received).
+    ``control_name`` / ``control_category`` are "if you control ..."
+    conditions; ``control_other`` excludes cards sharing the source's name
+    (printed "other than <name>").
+    """
+
+    amount: int
+    element: str | None = None
+    job: str | None = None
+    scale: str | None = None
+    control_name: str | None = None
+    control_category: str | None = None
+    control_type: str | None = None
+    control_other: bool = False
 
 
 @dataclass(frozen=True)
@@ -66,11 +105,22 @@ class CardScript:
     keywords: frozenset[str]
     handlers: dict[str, Any] = None  # event name -> Lua function
     activated: LuaActivatedAbility | None = None
+    extra_activated: tuple[LuaActivatedAbility, ...] = ()
     data: Any = None
+    static_grants: tuple[
+        tuple[str, str | None, int | None, str | None, str | None], ...
+    ] = ()
+    power_grants: tuple[PowerGrant, ...] = ()
+    gained_elements: tuple[str, ...] = ()
+    replace_break_zone_with_removal: bool = False
 
     def __post_init__(self) -> None:
         if self.handlers is None:
             object.__setattr__(self, "handlers", {})
+
+
+def _opt_str(value: Any) -> str | None:
+    return str(value) if value else None
 
 
 class LuaCardRegistry:
@@ -121,27 +171,92 @@ class LuaCardRegistry:
             if result[lua_key] is not None
         }
 
-        activated = None
-        activated_data = result["activated"]
-        if activated_data is not None:
-            activated = LuaActivatedAbility(
-                id=f"{code}:lua-activated",
-                card_code=code,
-                cp_cost=tuple(
-                    str(cp) for cp in (activated_data["cp_cost"] or {}).values()
-                ),
-                dull_source=bool(activated_data["dull_source"]),
-                discard_source=bool(activated_data["discard_source"]),
-                once_per_turn=bool(activated_data["once_per_turn"]),
-                handler=activated_data["on_resolve"],
-            )
+        activated_list = []
+        for key in ("activated", "activated2", "activated3"):
+            activated_data = result[key]
+            if activated_data is not None:
+                activated_list.append(
+                    LuaActivatedAbility(
+                        id=f"{code}:lua-activated"
+                        if key == "activated"
+                        else f"{code}:lua-{key}",
+                        card_code=code,
+                        cp_cost=tuple(
+                            str(cp) for cp in (activated_data["cp_cost"] or {}).values()
+                        ),
+                        dull_source=bool(activated_data["dull_source"]),
+                        discard_source=bool(activated_data["discard_source"]),
+                        once_per_turn=bool(activated_data["once_per_turn"]),
+                        special_discard=bool(activated_data["special_discard"]),
+                        sacrifice_backup=bool(activated_data["sacrifice_backup"]),
+                        min_controller_damage=int(
+                            activated_data["min_controller_damage"] or 0
+                        ),
+                        turn_only=bool(activated_data["turn_only"]),
+                        window=(
+                            str(activated_data["window"])
+                            if activated_data["window"]
+                            else None
+                        ),
+                        condition=activated_data["condition"],
+                        handler=activated_data["on_resolve"],
+                    )
+                )
+        activated = activated_list[0] if activated_list else None
+
+        static_grants = []
+        static_data = result["static_grants"]
+        if static_data is not None:
+            for _, grant in static_data.items():
+                static_grants.append(
+                    (
+                        str(grant["keyword"]),
+                        str(grant["card_name"]) if grant["card_name"] else None,
+                        (
+                            int(grant["max_cost"])
+                            if grant["max_cost"] is not None
+                            else None
+                        ),
+                        str(grant["job"]) if grant["job"] else None,
+                        str(grant["category"]) if grant["category"] else None,
+                    )
+                )
+
+        power_grants = []
+        power_data = result["power_grants"]
+        if power_data is not None:
+            for _, grant in power_data.items():
+                power_grants.append(
+                    PowerGrant(
+                        amount=int(grant["amount"] or 0),
+                        element=_opt_str(grant["element"]),
+                        job=_opt_str(grant["job"]),
+                        scale=_opt_str(grant["scale"]),
+                        control_name=_opt_str(grant["control_name"]),
+                        control_category=_opt_str(grant["control_category"]),
+                        control_type=_opt_str(grant["control_type"]),
+                        control_other=bool(grant["control_other"]),
+                    )
+                )
+
+        gained_elements = tuple(
+            str(element) for element in (result["gained_elements"] or {}).values()
+        )
+        replace_break_zone_with_removal = bool(
+            result["replace_break_zone_with_removal"]
+        )
 
         return CardScript(
             code=code,
             keywords=keywords,
             handlers=handlers,
             activated=activated,
+            extra_activated=tuple(activated_list[1:]),
             data=result,
+            static_grants=tuple(static_grants),
+            power_grants=tuple(power_grants),
+            gained_elements=gained_elements,
+            replace_break_zone_with_removal=replace_break_zone_with_removal,
         )
 
     def get(self, code: str) -> CardScript | None:
@@ -165,9 +280,20 @@ class LuaCardRegistry:
 
     def activated_by_id(self, ability_id: str) -> LuaActivatedAbility | None:
         for script in self._scripts.values():
-            if script.activated is not None and script.activated.id == ability_id:
-                return script.activated
+            for ability in (
+                (script.activated,) if script.activated is not None else ()
+            ) + script.extra_activated:
+                if ability.id == ability_id:
+                    return ability
         return None
+
+    def activations(self, code: str) -> tuple[LuaActivatedAbility, ...]:
+        script = self.get(code)
+        if script is None:
+            return ()
+        return (
+            (script.activated,) if script.activated is not None else ()
+        ) + script.extra_activated
 
 
 @lru_cache(maxsize=1)

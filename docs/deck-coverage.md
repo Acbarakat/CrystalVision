@@ -75,9 +75,9 @@ Backup CP only.
 | 1-010C | Black Mage | activated `《Fire》《Dull》`, `discard_source`, 4000 damage to chosen Forward |
 | 1-024C | Magus | `on_enter`, 3000 damage to **all** opponent Forwards (iterate `ctx:forwards("opponent")`) |
 | 1-074R | Sylph (Summon) | `on_play`, `activate` chosen Forward + all own Forwards +1000 EOT; EX Burst ignored |
-| 1-077C | Devout | `on_enter`, **choose a Forward from own break zone** (not currently possible via `ctx`) — see blocked #3 |
+| 1-077C | Devout | implemented: `on_enter` + `ctx:play_from_break_zone("Forward", 2)` |
 | 1-087C | Archer | keyword First Strike only |
-| 1-092C | Dark Knight | `gain_power` +1000 per point of damage received (track own damage received; see blocked #7) |
+| 1-092C | Dark Knight | **Implemented**: `power_grants = { { amount = 1000, scale = "damage_received" } }` (controller's Damage Zone size; tests in `tests/test_simulation_dark_knight_damage_power.py`) |
 | 1-120C | Monk | activated `《Earth》《Dull》`, `discard_source`, +2000 power EOT to chosen Forward |
 | 1-167C | Viking | `on_enter`, `ctx:draw(1)` |
 | 1-168C | Geomancer (Water, in **2016_FFX**; "when put from the field into the Break Zone, draw 1"; generic) | zone-move `on_leave_field` trigger + `ctx:draw(1)` — see blocked #1 |
@@ -119,7 +119,7 @@ is `《S》`; see blocked #4).
    Researcher confirms 5 `sability=true` cards in these decks.
 5. **Static/continuous effects.** `derive(card, state)` recomputation;
    effect ordering; restrictions as queries (docs/abilities.md §Continuous
-   effects). *Cards:* 1-092C Dark Knight, 1-165C Knight (party), 1-187S
+   effects). *Cards:* 1-165C Knight (party), 1-187S
    Cloud, 1-199S Paine (condition), 1-201S Rikku, 1-213S Tidus, 1-214S
    Yuna-adjacent, 1-216S (power scaling).
 6. **Cost reduction.** Per-card cost adjustments evaluated before payment
@@ -127,7 +127,7 @@ is `《S》`; see blocked #4).
    VII Forwards controlled), 1-213S Tidus (reduce by X Forwards controlled).
 7. **Condition checks / target filters.** `if you control [Card Name (X)]`,
    `[Category (Y)]`, `[Job (Z)]`, element filters, cost/power filters,
-   "cannot be chosen". *Cards:* 1-092C, 1-165C, 1-187S, 1-189S…,
+   "cannot be chosen". *Cards:* 1-165C, 1-187S, 1-189S…,
    1-199S Paine, 1-201S Rikku, 1-203S Wedge, 1-204S Jessie, 1-205S,
    1-214S Yuna, 1-216S Wakka. (Partially: `Card.categories`, `Card.job`
    are loaded; `Permanent.category` exposed.)
@@ -147,15 +147,17 @@ is `《S》`; see blocked #4).
     text** ("If a Forward forming a party with Knight is dealt damage, the
     damage becomes 0 instead"; the old "Forwards forming a party with
     Knight don't receive any damage" is superseded). The shield protects
-    other party members, not Knight, and needs party + replacement effects.
+    other party members, not Knight; party attacks and this replacement
+    effect are implemented.
 12. **Damage prevention.** "damage becomes 0 instead" replacement effects
     (CR 11.11.3, 12.4.5). *Cards:* 1-165C Knight.
 13. **EX Burst.** Damage-zone triggers with optional resolution (CR 6.5.2.1,
     11.10). *Cards:* 1-004C Ifrit, 1-074R Sylph, 1-106C Golem, 1-178R
     Leviathan, 1-188S Zangan, 1-190S Bahamut Fury, 1-198S Valefor,
     1-212S Shuyin. (Can be deferred; base effects are often separable.)
-14. **Summon responses / priority window.** Pass/pass, stack LIFO; currently
-    Summons resolve immediately and cannot be responded to (CR 11.3, 11.1).
+14. **Summon responses / priority window.** Pass/pass, stack LIFO (CR 11.3,
+    11.1): implemented; Summons and abilities wait on the stack and can be
+    answered.
     *Cards:* 1-214S/1-215S react to Summons.
 15. **Discard effects / random discard.** `ctx:discard`, opponent discard
     (CR 11.8.13). *Cards:* 1-190S Bahamut Fury (optional discard for +7000).
@@ -165,7 +167,7 @@ is `《S》`; see blocked #4).
 
 ### Category-(c) card list
 
-1-074R Sylph, 1-077C Devout, 1-092C Dark Knight, 1-165C Knight, 1-168C
+1-074R Sylph, 1-077C Devout, 1-165C Knight, 1-168C
 Geomancer(1-168C), 1-178R Leviathan, 1-187S Cloud, 1-188S Zangan, 1-189S
 Tifa, 1-190S Bahamut Fury, 1-197S Brother, 1-198S Valefor, 1-199S Paine,
 1-201S Rikku, 1-203S Wedge, 1-204S Jessie, 1-205S Barret, 1-206S Biggs,
@@ -182,8 +184,8 @@ Tifa, 1-190S Bahamut Fury, 1-197S Brother, 1-198S Valefor, 1-199S Paine,
   separately verified against CR 11.2.
 - EX Burst appears on 8 unique deck cards; base effects can be implemented
   first.
-- "Party" is the only big combat feature in a starter deck (1-165C Knight);
-  everything else is standard.
+- Party combat (1-165C Knight) is supported, including multi-Forward attacks
+  and Knight's replacement effect; everything else is standard.
 
 ## Full Opus I starter inventory
 

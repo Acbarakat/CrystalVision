@@ -14,7 +14,14 @@ Notation in card text: `《火》` = 1 Fire CP, `《1》` = 1 generic CP,
 | Field (static) | Ongoing, never on the stack, applies while the card is in the stated zone (11.9.1). Recompute, never "resolve" (11.9.2). |
 | Auto | Trigger + effect (11.8.2). Triggers when the event happens but does nothing yet (11.8.7); placed on the stack at the next priority, turn player's first, resolved LIFO. **Trigger ordering (CR 11.8.7, verified):** after rule processes are clean, the turn player places all their triggered auto-abilities in any order, then the non-turn player places all theirs in any order; only then is priority assigned. The controller orders only their own triggers; nothing can interrupt placement; because the stack resolves LIFO, opponent-controlled triggers resolve first, and a player's ordering reverses within their block. After placement the turn player may add more (11.1.5, respond 11.1.6); no-legal-target triggers are removed immediately (11.8.4); conditions/targets re-checked at resolution (11.8.13, 11.11.2). Ongoing-effect ordering is separate (11.12.4.8-.13). Rule processes run first; triggers aren't re-checked until placed; conditions + targets re-checked at resolution (cancelled if all illegal); no-target triggers removed immediately (11.8.4); `you may` chosen at resolution (11.8.14); Characters can't be interrupted (11.4.1); no Summons in End Phase (9.5.1.1); Active/Draw have no priority (9.1.1.2/9.2.1.2); First Strike splits damage and defers triggers, with no responses between first-strike and normal damage (15.2.3); First Strike triggers placed after all damage (15.2.3.3); one occurrence = one trigger, N simultaneous = N triggers (11.8.6); **EX Burst is NOT a stack trigger** — all damage first, then EX Bursts in placement order, can't respond, separate ordering (11.10, 6.5.2.1); zone-move reads source info just before leaving; source leaving doesn't cancel a placed trigger (11.8.16, 11.5.4); replacement effects first (11.12.5). |
 | Action | `cost: effect` (11.6.2). Costs are paid simultaneously and locked, then it goes on the stack. |
-| Special | Action ability that also discards a same-name card (11.7.1). Out of scope for v1. |
+| Special | Action ability that also discards a same-name card (11.7.1). A first scripted Special ability is modeled by Jihl Nabaat (1-193S). |
+
+Damage-revealed EX Bursts are resolved immediately outside the stack: finish
+the damage batch, then resolve optional EX Bursts in reveal order. Summons use
+their complete `on_play` effect; Characters use only their `on_ex_burst`
+script. The `Game.ex_burst_selector` hook lets a caller decline an optional
+Burst. The custom `--showdown` mode disables the Burst revealed on the lethal
+damage point; normal games keep the official default.
 
 Two managers are enough: a static recompute pass and a trigger queue feeding
 one stack.
@@ -78,9 +85,9 @@ resolve top. Both pass with an empty stack: end the step/phase.
   resolution; field abilities affect cards that arrive later (11.12.4).
 - Apply order: control -> text -> type/job -> other -> power; dependencies
   before dependents, otherwise timestamps (11.12.4.6-.13).
-- Engine shape: `derive(card, state)` as a pure function over the active
-  effect list, consulted before legality, targeting, power and damage. Never
-  store current power as mutable state.
+- Engine shape: continuous power bonuses are derived by `Game.power_of` over
+  field sources and queried before block legality, combat damage, damage
+  prevention and break checks. Never store continuous power as mutable state.
 - Restrictions are queries, not flags ("cannot attack/block/be chosen").
 - Loop-changing keywords: Brave, Haste, First Strike, Freeze.
 
@@ -127,3 +134,26 @@ resolve top. Both pass with an empty stack: end the step/phase.
 14. Failed costs rewind the whole activation; nothing triggers.
 15. Priority windows should be modelled as pass/pass even when nobody can
     act, so Summons slot in later without rewriting the phase machine.
+
+## Opus I engine additions
+
+Lua effects can filter Forward choices by controller, cost, damage, dullness
+or activity, and Backup choices by controller and cost. The context can
+recover a Character from the Break Zone, search by name/type/category, remove
+the deck's top card, play an eligible Summon for no cost, and freeze other
+Forwards. Up to three activations per card are supported, including a minimum
+controller damage condition, Backup sacrifice costs and same-name Special
+discards across printings. New block and opponent-damage events cover the
+corresponding trigger windows. Combat and effect damage pass through common
+prevention hooks for Gordon's next damage shield and Minwu's below-power
+prevention. Card-specific rule hooks implement Cosmos/Chaos' Light/Dark and
+CP exceptions, Ultimecia's entry dulling, and the cost reductions on Alma,
+Cloud, Lightning and Tidus.
+
+The engine now supports party attacks, a simplified replacement hook for
+Knight's party damage prevention, and activation windows for abilities used
+while attacking or blocking. It still lacks general replacement effects beyond
+the optional Character-to-removal replacement hook, a full player-choice UI for
+searches and multi-target effects, and full response-priority stack windows.
+Scripts depending on those mechanics must be treated as incomplete until those
+shared rules are implemented.

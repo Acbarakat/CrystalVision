@@ -57,8 +57,8 @@ def test_both_wrappers_accept_the_same_decks(engine_env, legacy_env):
 def test_observation_and_action_mask_shapes(engine_env, legacy_env):
     engine_obs = engine_env.observe(engine_env.agent_selection)
     assert engine_obs["observation"].shape == (12,)
-    assert engine_obs["action_mask"].shape == (128,)
-    assert engine_env.action_space(engine_env.agent_selection).n == 128
+    assert engine_obs["action_mask"].shape == (1024,)
+    assert engine_env.action_space(engine_env.agent_selection).n == 1024
     assert engine_obs["action_mask"].sum() > 0
 
     legacy_obs = legacy_env.observe(legacy_env.agent_selection)

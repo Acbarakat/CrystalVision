@@ -1,8 +1,11 @@
 """Tests for the interactive pygame UI of the FFTCG engine."""
 
+from dataclasses import replace
+
 import pytest
 
 from crystalvision.simulation.decks import load_deck
+from crystalvision.simulation.engine.abilities import ActivateAbility, PermanentRef
 from crystalvision.simulation.engine.actions import (
     Attack,
     Block,
@@ -12,7 +15,7 @@ from crystalvision.simulation.engine.actions import (
     PlayCard,
 )
 from crystalvision.simulation.engine.agents import RandomAgent
-from crystalvision.simulation.engine.cards import Card, deck_cards
+from crystalvision.simulation.engine.cards import Card, deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules, IllegalAction
 from crystalvision.simulation.engine.state import Permanent
 
@@ -127,6 +130,102 @@ def test_event_navigation_and_choice(ui):
         pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE), actions
     )
     assert (quit_game, choice) == (True, None)
+
+
+def test_payment_picker_collects_sources_then_spent_cp(ui):
+    pygame = ui.renderer.pygame
+    player = ui.game.active_player()
+    player.hand = [make_card("PAY", cost=1, element="Fire")]
+    player.backups = [
+        Permanent(make_card("FIRE-BK", card_type="Backup", element="Fire"))
+    ]
+
+    pygame.event.clear()
+    for key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_SPACE, pygame.K_RETURN):
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+
+    payment = ui._payment_picker(PlayCard(0))
+
+    assert payment is not None
+    assert payment.backups == (0,)
+    assert payment.backup_elements == ("Fire",)
+    assert payment.spent_cp == ("Fire",)
+    assert ui.game.can_pay_action(PlayCard(0), payment)
+
+
+def test_payment_picker_can_generate_extra_then_spend_exact_cost(ui):
+    pygame = ui.renderer.pygame
+    player = ui.game.active_player()
+    player.hand = [
+        make_card("PAY", cost=1, element="Fire"),
+        make_card("EXTRA", element="Ice"),
+    ]
+    player.backups = [
+        Permanent(make_card("FIRE-BK", card_type="Backup", element="Fire"))
+    ]
+
+    pygame.event.clear()
+    keys = (
+        pygame.K_SPACE,  # select the Backup
+        pygame.K_DOWN,
+        pygame.K_SPACE,  # discard the Ice card too
+        pygame.K_RETURN,
+        pygame.K_SPACE,  # spend only the Fire CP
+        pygame.K_RETURN,
+    )
+    for key in keys:
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+
+    payment = ui._payment_picker(PlayCard(0))
+
+    assert payment is not None
+    assert payment.backups == (0,)
+    assert payment.discards == (1,)
+    assert payment.spent_cp == ("Fire",)
+    assert len(ui.game._cp_from_payment(player, payment)) == 3
+    assert ui.game.can_pay_action(PlayCard(0), payment)
+
+
+def test_payment_picker_pays_four_fire_cp_from_fire_and_earth_discards(ui):
+    pygame = ui.renderer.pygame
+    player = ui.game.active_player()
+    player.damage_zone.extend(make_card(f"DAMAGE-{index}") for index in range(6))
+    ui.game.rules = GameRules(ex_burst_on_lethal_damage=False)
+    player.hand = [
+        make_card("FIRE-4", cost=4, element="Fire"),
+        make_card("FIRE-DISCARD", element="Fire"),
+        make_card("EARTH-DISCARD", element="Earth"),
+    ]
+    player.backups = []
+
+    pygame.event.clear()
+    keys = (
+        pygame.K_SPACE,  # choose the Fire discard
+        pygame.K_DOWN,
+        pygame.K_SPACE,  # choose the Earth discard
+        pygame.K_RETURN,
+        pygame.K_SPACE,  # spend Fire CP
+        pygame.K_DOWN,
+        pygame.K_SPACE,  # spend second Fire CP
+        pygame.K_DOWN,
+        pygame.K_SPACE,  # spend Earth CP
+        pygame.K_DOWN,
+        pygame.K_SPACE,  # spend second Earth CP
+        pygame.K_RETURN,
+    )
+    for key in keys:
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+
+    payment = ui._payment_picker(PlayCard(0))
+
+    assert payment is not None
+    assert payment.discards == (1, 2)
+    assert payment.discard_elements == ("Fire", "Earth")
+    assert payment.spent_cp == ("Fire", "Fire", "Earth", "Earth")
+    assert ui.game.can_pay_action(PlayCard(0), payment)
+    ui.game.apply(PlayCard(0, payment))
+    assert "FIRE-4" in [forward.card.code for forward in player.forwards]
+    assert player.damage == 6
 
 
 def test_mouse_click_selects_row(ui):
@@ -265,5 +364,388 @@ def test_start_with_mulligan_requires_not_started(monkeypatch):
     try:
         with pytest.raises(RuntimeError):
             ui.start_with_mulligan()
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_permanent_target_panel_renders_and_keyboard_selects(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        player = game.active_player()
+        source = Permanent(make_card("SRC", card_type="Backup"), entered_turn=0)
+        source.card = replace(source.card, name="Source Card")
+        player.backups = [source]
+        player.forwards = [
+            Permanent(make_card(f"F{index}"), entered_turn=0) for index in range(3)
+        ]
+        references = tuple(PermanentRef(0, "forwards", index) for index in range(3))
+        source_label = f"{source.card.code} Source Card chooses a target"
+
+        rendered = []
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "blit_text",
+            lambda text, *_args, **_kwargs: rendered.append(str(text)),
+        )
+        ui._draw_permanent_choice_panel(references, 0, source)
+        joined_rendered = "\n".join(rendered)
+        assert source_label in joined_rendered
+        assert "F1 Card F1" in joined_rendered
+
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(
+            ui, "_draw_permanent_choice_panel", lambda *_args, **_kwargs: []
+        )
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+        assert ui._choose_permanent(references, source) == references[1]
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_permanent_target_selector_human_routing_and_automated_fallback(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        source = Permanent(make_card("SRC"), entered_turn=0)
+        references = (PermanentRef(0, "forwards", 0), PermanentRef(1, "forwards", 0))
+        monkeypatch.setattr(
+            ui, "_choose_permanent", lambda _refs, _source: references[1]
+        )
+        assert (
+            game.ability_resolver.target_selector(game, 0, source, references)
+            == references[1]
+        )
+        assert (
+            game.ability_resolver.target_selector(game, 1, source, references)
+            == references[0]
+        )
+    finally:
+        ui.renderer.pygame.quit()
+
+    automated_game = make_game()
+    automated = PygameUI(
+        automated_game, choice_agent=RandomAgent(seed=1), ai_delay_ms=0, end_delay_ms=0
+    )
+    try:
+        source = Permanent(make_card("SRC"), entered_turn=0)
+        references = (PermanentRef(0, "forwards", 0), PermanentRef(1, "forwards", 0))
+
+        def fail_overlay(_refs, _source):
+            raise AssertionError(
+                "automated controllers must not open human target overlay"
+            )
+
+        monkeypatch.setattr(automated, "_choose_permanent", fail_overlay)
+        assert (
+            automated_game.ability_resolver.target_selector(
+                automated_game, 0, source, references
+            )
+            == references[0]
+        )
+    finally:
+        automated.renderer.pygame.quit()
+
+
+def test_sacrifice_backup_payment_picker_returns_backup_cost(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    player = game.active_player()
+    player.hand = []
+    player.forwards = []
+    source = Permanent(load_card_database().get("1-149H"), entered_turn=0)
+    player.backups = [source]
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        action = ActivateAbility(
+            "1-149H:lua-activated", PermanentRef(0, "backups", 0), None, None
+        )
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+        monkeypatch.setattr(
+            ui.renderer.inner, "blit_text", lambda *_args, **_kwargs: None
+        )
+
+        payment = ui._payment_picker(action)
+        assert payment is not None
+        assert payment.sacrifice_backup == 0
+        assert game.can_pay_action(action, payment, player_index=0) is True
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_interactive_action_description_uses_full_fftcg_markup(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    ui = PygameUI(make_game(), choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        printed = "《火》《1》《ダル》" * 30 + "[[br]]printed tail"
+        rendered_markup = []
+        plain_text = []
+        monkeypatch.setattr(ui.renderer.inner, "render_game", lambda *_args: None)
+        monkeypatch.setattr(ui, "_draw_log", lambda: None)
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "blit_text",
+            lambda text, *_args, **_kwargs: plain_text.append(str(text)),
+        )
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "render_fftcg_markup",
+            lambda text, x, y, max_width, size, color: rendered_markup.append(
+                (text, x, y, max_width, size, color)
+            ),
+        )
+        monkeypatch.setattr(
+            ui, "_selected_detail", lambda _actions: ("header", printed)
+        )
+
+        ui._draw_action_panel([Pass()])
+
+        assert len(rendered_markup) == 2
+        assert rendered_markup[0][0] == "header"
+        rendered_text, _x, _y, max_width, _size, _color = rendered_markup[1]
+        assert rendered_text == printed
+        assert len(rendered_text) > 110
+        assert rendered_text.endswith("printed tail")
+        assert max_width > 0
+        assert all("《火》《1》" not in text for text in plain_text[1:])
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_interactive_action_description_marks_ex_burst_and_limit_break(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    card = replace(
+        make_card("EXLB"),
+        name="EX Limit Break",
+        ex_burst=True,
+        limit_break=True,
+        text="Printed ability",
+    )
+    game = make_game()
+    game.active_player().hand = [card]
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        rendered_markup = []
+        monkeypatch.setattr(ui.renderer.inner, "render_game", lambda *_args: None)
+        monkeypatch.setattr(ui, "_draw_log", lambda: None)
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "render_fftcg_markup",
+            lambda text, x, y, max_width, size, color: (
+                rendered_markup.append(text) or 22
+            ),
+        )
+
+        ui._draw_action_panel([PlayCard(0)])
+
+        header = rendered_markup[0]
+        assert "《EX-BURST》EX Burst" in header
+        assert "《LB》Limit Break" in header
+        assert rendered_markup[1] == "Printed ability"
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_card_choice_panel_keyboard_fail_and_render(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        choices = (
+            replace(make_card("MATCH1", card_type="Backup"), name="Matching One"),
+            replace(make_card("MATCH2", card_type="Backup"), name="Matching Two"),
+        )
+        source = Permanent(
+            replace(make_card("SRC", card_type="Backup"), name="Source"),
+            entered_turn=0,
+        )
+        rendered = []
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "blit_text",
+            lambda text, *_args, **_kwargs: rendered.append(str(text)),
+        )
+        ui._draw_card_choice_panel(choices, 0, source, "Card Name (Matching)", True)
+        joined = "\n".join(rendered)
+        assert "SRC Source - search" in joined
+        assert "Matching One" in joined
+        assert "Matching Two" in joined
+        assert "MATCH1" in joined
+        assert "Card Name (Matching)" in joined
+        assert "Choose not to find" in joined
+
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(ui, "_draw_card_choice_panel", lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+        assert (
+            ui._choose_card(choices, source, "Card Name (Matching)", allow_fail=True)
+            is None
+        )
+
+        events.extend(
+            [
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+            ]
+        )
+        # After fail-to-find returned, a fresh call can choose a proper match.
+        assert (
+            ui._choose_card(choices, source, "Card Name (Matching)", allow_fail=True)
+            == choices[0]
+        )
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_backup_overflow_human_routing_and_opponent_fallback(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        choices = tuple(
+            Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(2)
+        )
+        seen = []
+
+        def choose_human(offered):
+            seen.append(offered)
+            return offered[1]
+
+        monkeypatch.setattr(ui, "_choose_backup_overflow", choose_human)
+        assert game.backup_overflow_selector(game, 0, choices) is choices[1]
+        assert seen == [choices]
+        assert game.backup_overflow_selector(game, 1, choices) is choices[0]
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_backup_overflow_does_not_override_choice_agent(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=RandomAgent(seed=1), ai_delay_ms=0, end_delay_ms=0)
+    try:
+        choices = tuple(
+            Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(2)
+        )
+
+        def fail_human_overlay(_choices):
+            raise AssertionError("automated controllers must not open human overlay")
+
+        monkeypatch.setattr(ui, "_choose_backup_overflow", fail_human_overlay)
+        assert game.backup_overflow_selector(game, 0, choices) is choices[0]
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_backup_overflow_keyboard_selects_correct_backup(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        choices = tuple(
+            Permanent(make_card(f"BK{index}", card_type="Backup")) for index in range(3)
+        )
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(
+            ui, "_draw_backup_overflow_panel", lambda *_args, **_kwargs: []
+        )
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+
+        assert ui._choose_backup_overflow(choices) is choices[1]
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_permanent_chooser_done_row_ends_up_to_choice(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        references = (PermanentRef(0, "backups", 0), PermanentRef(0, "backups", 1))
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_a, **_k: None)
+        monkeypatch.setattr(ui, "_draw_permanent_choice_panel", lambda *_a: [])
+        monkeypatch.setattr(pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(pygame.event, "wait", lambda: events.pop(0))
+        assert ui._choose_permanent(references, None, allow_none=True) is None
+        events[:] = [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)]
+        assert ui._choose_permanent(references, None, allow_none=True) == references[0]
+        # Without allow_none there is no Done row; Escape picks the first target.
+        events[:] = [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)]
+        assert ui._choose_permanent(references, None) == references[0]
+
+        rendered = []
+        monkeypatch.undo()
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "blit_text",
+            lambda text, *_a, **_k: rendered.append(str(text)),
+        )
+        game.active_player().backups = [
+            Permanent(make_card("B0", card_type="Backup")),
+            Permanent(make_card("B1", card_type="Backup")),
+        ]
+        source = Permanent(make_card("SRC"), entered_turn=0)
+        ui._draw_permanent_choice_panel(
+            references, 0, source, None, "Done - choose no more"
+        )
+        assert "Done - choose no more" in rendered
     finally:
         ui.renderer.pygame.quit()

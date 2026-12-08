@@ -5,8 +5,9 @@
 A **basic playable 1v1 engine** now lives in `crystalvision/simulation/engine/`.
 It implements the core loop from Comprehensive Rules v3.3: setup and mulligan,
 turn phases, CP payment, playing characters, combat with blockers, damage,
-field limits and the loss conditions. Card-specific abilities, EX Burst,
-Limit Break, party attacks and the Summon stack are still out of scope.
+field limits and the loss conditions. A starter slice of Lua card abilities
+and damage-revealed EX Bursts is implemented, with a CR 11.1 priority/stack
+loop; Limit Break remains out of scope.
 
 The older `simulation/game/` and `simulation/env/` code is the mostly
 commented-out rlcard UNO example. Treat it as legacy scaffolding; the new
@@ -20,7 +21,7 @@ independent of it.
 | `crystalvision/simulation/engine/cards.py` | Card definitions loaded from `data/cards.json` or the committed `fftcg_data.csv` | Working and tested |
 | `crystalvision/simulation/engine/state.py` | Game state: players, zones, permanents, phases/steps | Working |
 | `crystalvision/simulation/engine/actions.py` | Action and payment dataclasses | Working |
-| `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; abilities/stack pending |
+| `crystalvision/simulation/engine/rules.py` | Core 1v1 rules engine | Basic game playable; priority + stack loop |
 | `crystalvision/simulation/engine/abilities.py` | Ability events, definitions, resolver and card registry | First slice working |
 | `crystalvision/simulation/engine/scripting.py` | Lua card-script registry (hot reload, keyword queries) | Working |
 | `crystalvision/simulation/cards/*.lua` | Card definitions as Lua scripts (keywords first) | Brave/Haste/First Strike examples |
@@ -51,34 +52,166 @@ independent of it.
   mulliganed cards go to the deck bottom in their opening-hand order.
 - Turn phases: Active, Draw (2 cards; 1 on the first turn), Main 1, Attack,
   Main 2, End phase (discard to five, clear field damage).
-- CP payment: dull Backups (1 CP of their element) or discard cards
-  (2 CP of a declared element); exact cost; one CP of every printed element;
-  one CP satisfies one requirement; multi-element sources produce one CP;
-  Light/Dark cannot be discarded for CP (CR 11.2).
+- CP payment is declared by the player: choose/dull Backup sources (1 CP each)
+  and/or discard hand cards (2 CP of one declared element each), then choose
+  exactly `max(cost, element count)` CP to spend for positive-cost cards;
+  zero-cost cards need no CP. Generated but unspent CP expires; a multi-element
+  source produces CP of only one declared element;
+  Light/Dark cards cannot be discarded for CP (CR 11.2). The pygame UI has a
+  two-stage source and CP picker; headless agents return an explicit `Payment`.
 - Playing Forward/Backup/Monster/Summon cards, Backups entering dull,
-  field limits (five Backups, one per name, one Light/Dark).
+  field limits (five Backups, one per name, one Light/Dark). Normal printed
+  Backup play when five are already controlled isn't legal until space is
+  made; it can't itself break a controlled Backup. At actual Backup overflow
+  (effects, simultaneous placement, or control changes that place six or
+  more), the controller chooses which extras enter Break Zone (CR
+  7.7.4/12.4.8 + official FAQ); `Game.backup_overflow_selector` supplies that
+  choice, with a deterministic first-legal fallback. With four Backups,
+  placing two can trigger reduction of extras to five. In Pygame human play
+  (`choice_agent=None`), a choice panel lets the controller pick which
+  breakable Backup is extra; reduction repeats for multiple extras. Automated
+  or caller-provided controllers keep their existing selection hook.
+  Reduction stops safely if no Backup can currently break, but does not
+  silently claim invalid overflow is resolved.
 - Combat: attack declaration, blockers, simultaneous damage, First Strike,
   Brave, Haste, break at damage >= power.
+- Party Attack requires two or more Forwards sharing at least one Element;
+  printed any-Element exceptions may apply. Printed matching-Job /
+  matching-Category exceptions require every member to match. Conditional +
+  temporary wording isn't inferred as unconditional; `party_any_element=true`
+  is supported for explicitly scripted any-Element permission. Party First
+  Strike applies only when every attacking member has First Strike.
 - Loss conditions: 7 damage, drawing from an empty deck, taking damage with
   an empty deck; simultaneous defeat is a draw.
 - First ability slice: enter-the-field and attack triggers collected
   turn-player-first (APNAP) and resolved LIFO, activated abilities with CP +
   dull costs, temporary keywords until end of turn, and a code-indexed
-  ability registry (`engine/abilities.py`). A true priority/pass window, the
-  declarative effect AST and target-choice prompts are still pending.
+  ability registry (`engine/abilities.py`). The priority/pass loop is
+  described below; the declarative effect AST is still pending.
+- Activated + Special abilities pay costs for `action.source.player`; Special
+  requires discarding a same-name card in addition to other costs (CR 11.7).
+  Dull-icon conditions follow CR 11.6.2.2 / 11.7.2.2; `1-120C`, for example,
+  requires Earth + dull + putting Monk in Break Zone + choosing a Forward.
+- Legal target choices exclude source (CR 11.6.5 / 11.7.5 / 11.8.9 / 11.9 and
+  printed restrictions are still filtered by card scripts). In human Pygame
+  play (`choice_agent=None`), target + Backup-overflow + payment + EX Burst
+  pickers let the controller choose; automated/caller controllers keep
+  existing hooks.
+  Special `special_discard_name` / `special_discard_code`, dull, discard,
+  sacrifice, CP payment, and controller routing are preserved.
+- Turn logs attribute effects with source card + printed ability, action +
+  target, chosen targets, paid costs, power changes, damage, keywords,
+  dull/activate/freeze, and break events where implemented.
+- Blocked attacks log `BLOCKER blocks ATTACKER`; party attacks list all
+  attacking + contributing Forwards. Every Forward-damage event names target
+  + source + `N applied` + `M requested`. Combat form is `TARGET takes N
+  damage from SOURCE [M requested; N applied]`; combat sources are
+  attacking/blocking Forwards. Printed-effect form is `SOURCE - PRINTED
+  ABILITY: deals damage to TARGET [M requested; N applied]`. Prevented
+  damage has `0 applied` + original `M requested`; breaks are logged
+  separately.
 - Rule processes after every action: break permanents at damage >= power or
   power <= 0, then check loss conditions.
 - Interactive pygame play (`--pygame --human`): the board plus an action panel
   driven by arrow keys/Enter or mouse clicks, with a random opponent.
+  `render_fftcg_markup` renders printed FFTCG `《...》`, `[[i]]`, `[[s]]`,
+  `[[ex]]`, `[[b]]`, `[[br]]`, `[[/]]` markup with inline icons + wrapping;
+  interactive action descriptions use it rather than raw markup +
+  110-character truncation. Inline printed
+  `《火》`, `《氷》`, `《風》`, `《土》`, `《雷》`, `《水》`, `《光》`, `《闇》`
+  + `《ダル》` + `《S》` + `《C》`, numbered/X CP markers, generic-card,
+  and Limit Break markers render icons when available + safe generated/text
+  fallbacks. Full printed card text is preserved for rendering; unknown
+  printed tokens render safe text.
 - Optional pygame board view (`--pygame`) showing both players' zones,
-  permanents, power/damage and dull state; card images are not drawn yet.
+  permanents, power/damage and dull state. Revealed hand + field cards render
+  actual artwork when local images are available, placeholder artwork
+  otherwise. `render_card_cost_icons` overlays printed numeric cost + printed
+  element icons. Source FFTCG markup PNGs live in
+  `crystalvision/simulation/assets/markup/` (`Fire`, `Ice`, `Wind`, `Earth`,
+  `Lightning`, `Water`, `Light`, `Dark`; also `Dull`, `Special`, `Crystal`);
+  source + reuse notice:
+  `crystalvision/simulation/assets/markup/SOURCE.md`. Missing icons fall back
+  to element letters.
   The renderer supports PettingZoo's `render_mode` convention (`human` or
   `rgb_array`), and `simulation/envs/pettingzoo.py` exposes the engine as an
   AEC environment with an observation summary and action mask.
 
-Not yet modelled: card-specific abilities, the priority/stack loop, Summon
-effects, party attacks, EX Burst, Limit Break, Warp/Priming, and card-effect
-driven power/damage changes. Summons are playable but resolve as no-ops.
+Priority and the stack (CR v3.3 9.3, 10.1, 11.1; verified against the
+official v3.0 PDF, with Game Research confirming the v3.3 wording is
+unchanged for these rules): `GameState.stack` holds Summons, action/Special
+abilities and triggered auto-abilities, bottom first. `Game.decision_player`
+names the seat holding priority (`GameState.response_player`).
+
+- Casting a Summon or activating an ability pays and locks its cost, puts it on
+  the stack and gives its controller priority again (11.3.8, 11.6.11,
+  11.7.11). Triggers are placed turn player first, so the stack resolves the
+  non-turn player's first (11.8.7). Two consecutive passes resolve the top
+  object, then the turn player gains priority (11.1.5, 11.1.7). With an empty
+  stack they end the phase/step (9.3.1.2, 11.1.7).
+- Main Phases: either player may cast Summons or use abilities while holding
+  priority. Only the turn player, with an empty stack, casts Characters, which
+  cannot be responded to (9.3.1.5, 11.4.1); their entry triggers can be.
+  `Attack` / `PartyAttack` / `EndTurn` are shortcuts for the turn player passing
+  until the Attack Declaration Step or the end of the turn. The opponent is
+  still offered every window it can use, and a shortcut is cancelled whenever
+  any Summon or ability is used. A shortcut attack is declared only if it is
+  still legal.
+- Attack Phase: preparation step (`step is None`, 10.1.1.2), attack response
+  (`ATTACK_RESPONSE`, 10.1.2.6), block declaration (`BLOCKER_DECLARATION`, a
+  decision without priority), block response (`BLOCK_RESPONSE`, 10.1.3.6, also
+  when no blocker is declared), damage step (`DAMAGE_RESOLUTION`, 10.1.4.4).
+  Then `ATTACK_DECLARATION` declares another attack or ends the phase
+  (10.1.4.6, 10.1.2.7). If the attacker leaves the field, the attack ends. A
+  blocked attack stays blocked if its blocker leaves the field, with no battle
+  or player damage (10.1.3.2, 10.1.4.1-.2, FAQ [6-088L]).
+- The damage step offers ordinary, "while attacking" and "while blocking"
+  abilities (owner decision). A blocker that survived battle damage is still
+  blocking, so its controller may use 1-194S Snow's Vendetta, and a surviving
+  attacker (alone or in a party) may use 1-112R Delita's Northswain's Strike
+  on the surviving blocker. Abilities whose attacker or blocker has left the
+  field are not offered.
+- First Strike damage has no window before normal damage (15.2.3.3). The End
+  Phase allows no Summons or abilities (9.5.1.1), and Active/Draw have no
+  priority (9.1.1.2, 9.2.1.2), so these are not modelled as windows.
+- A holder whose only legal action is Pass passes automatically. Abilities
+  marked `turn_only` are never offered to the non-turn player.
+
+The pygame action panel groups legal actions by type, in this order: **Play
+from hand**, **Activate ability**, **Use special**, **Attack** (including party
+attacks), **Block**, **EX Burst**, **Pass** (Pass/End turn) and **Other**.
+Empty groups are hidden. The title names the step and the deciding player's
+role (attacker/defender) and who holds priority, and a stack line lists the
+pending objects top first; the board header shows the priority holder and the
+stack size. Ability rows show the printed Special name or cost,
+plus the effect and any fixed target. EX Bursts are revealed mid-damage, not
+as priority actions, so they use their own dialog with the same **EX Burst**
+and **Pass** sections. Headless agents still receive `legal_actions()` in
+engine order.
+
+Not yet modelled: targets for Lua-scripted Summons/abilities are chosen on
+resolution rather than locked when played (CR 11.3.3, 11.6.5); a player orders
+their own simultaneous triggers only through `order_own_triggers`, not
+interactively; Limit Break, Warp/Priming, and many card-specific effects.
+Several starter-deck effects and damage-revealed EX Bursts are implemented as
+Lua scripts. EX Bursts resolve after the complete damage batch, in reveal order,
+without a response window. **Using EX Burst is optional** (CR ver.3.3 §§6.5.2.1,
+11.10.1–.3): each revealed EX Burst can be triggered or declined. The controller
+can choose **Trigger EX Burst** / **Choose not to trigger** in human Pygame
+(`choice_agent=None`), keyboard or mouse; printed card + EX Burst markup is
+shown. `Game.ex_burst_selector(game, player, card) -> bool` preserves custom
+choice; automated `choice_agent` + non-human seats retain it; default `True`
+triggers. `GameRules.ex_burst_on_lethal_damage` defaults to the official
+behavior; the custom `--showdown` mode disables the EX Burst on its final,
+lethal damage point.
+
+The Opus I card slice adds filtered targeting, additional activated abilities,
+block and opponent-damage trigger events, common damage-prevention hooks, party
+attacks, continuous power/static grants, and the Cosmos/Chaos, Ultimecia and
+card-cost-reduction rules. General replacement effects beyond the party-damage
+and optional removal hooks, and a complete player-choice interface remain
+outside the engine's current scope; scripts with clauses requiring those systems
+are explicitly incomplete.
 
 ### Test coverage
 

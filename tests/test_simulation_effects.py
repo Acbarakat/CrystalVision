@@ -63,7 +63,7 @@ def test_atomos_damage_equals_highest_own_forward():
     player.forwards = [own]
     game.state.players[1].forwards = [target]
 
-    payment = game.canonical_payment(0)
+    payment = game.payment_options(0)[0]
     assert payment is not None
     # "Choose 1 Forward": pick the opponent's Forward (the default selector
     # prefers the controller's own, so select explicitly here).
@@ -87,9 +87,18 @@ def test_green_dragon_becomes_forward_until_end_of_turn():
     action = next(
         action
         for action in game.legal_actions()
-        if getattr(action, "ability_id", "").endswith("lua-activated")
+        if getattr(action, "ability_id", "").startswith("4-124C:")
     )
-    game.apply(action)
+    from dataclasses import replace
+
+    payment = game.payment_options_for_action(action)[0]
+    game.apply(replace(action, payment=payment))
+    # Alma's ability is still usable, so the turn player keeps priority with
+    # Green Dragon's ability on the stack; passing lets it resolve (11.1.7).
+    assert game.state.stack and dragon in player.monsters
+    from crystalvision.simulation.engine.actions import Pass
+
+    game.apply(Pass())
 
     assert dragon in player.forwards
     assert dragon not in player.monsters
@@ -100,7 +109,7 @@ def test_green_dragon_becomes_forward_until_end_of_turn():
     assert not [
         action
         for action in game.legal_actions()
-        if getattr(action, "ability_id", "").endswith("lua-activated")
+        if getattr(action, "ability_id", "").startswith("4-124C:")
     ]
 
     _end_turn(game)
@@ -123,31 +132,36 @@ def test_multielement_requires_cp_of_every_element():
 
     # no matching element -> cannot pay
     player.backups = [backup("B-I", "Ice")]
-    assert game.canonical_payment(0) is None
+    assert not game.payment_options(0)
 
     # one matching element is not enough for a 2-element card
     player.backups = [backup("B-F", "Fire")]
-    assert game.canonical_payment(0) is None
+    assert not game.payment_options(0)
 
     # one CP of every printed element -> payable
     player.backups = [backup("B-F", "Fire"), backup("B-E", "Earth")]
-    payment = game.canonical_payment(0)
+    payment = game.payment_options(0)[0]
     assert payment is not None
     game.apply(PlayCard(0, payment))
     assert any(forward.card.code == "18-112C" for forward in player.forwards)
 
-    # a matching backup + a discard of the other element also works;
-    # note the discard produces 2 CP, but exact cost is required so the
-    # extra generated CP is simply unspent (not a 3-CP overpay).
+    # A matching backup + discard can generate 3 CP, then spend only the
+    # required Fire and Earth CP; the remaining Fire CP expires.
     player.forwards = []
     player.break_zone = []
     player.hand = [leon, backup("H-F", "Fire").card]
     player.backups = [backup("B-E", "Earth")]
     from crystalvision.simulation.engine.actions import Payment as _Payment
 
-    # one Earth backup + one Fire discard = 3 CP for a cost-2 card -> not
-    # payable; exact cost is required and extra generated CP is unspent.
-    assert not game.can_pay(leon, _Payment((0,), (1,)), hand_index=0)
+    payment = _Payment(
+        backups=(0,),
+        discards=(1,),
+        backup_elements=("Earth",),
+        discard_elements=("Fire",),
+        spent_cp=("Earth", "Fire"),
+    )
+    assert game.can_pay(leon, payment, hand_index=0)
+    assert len(game._cp_from_payment(player, payment)) == 3
 
 
 def test_warrior_of_light_four_element_card():
@@ -168,7 +182,7 @@ def test_warrior_of_light_four_element_card():
         backup("B-A", "Water"),
     ]
 
-    payment = game.canonical_payment(0)
+    payment = game.payment_options(0)[0]
     assert payment is not None and len(payment.backups) == 4
     game.apply(PlayCard(0, payment))
     assert any(forward.card.code == "19-128L" for forward in player.forwards)
@@ -190,7 +204,7 @@ def test_single_multielement_source_pays_multi_element_cost():
 
     # a single multi-element source is 1 CP; cost-2 needs another CP
     assert not game.can_pay(multi_cost_card, Payment((0,)), hand_index=0)
-    assert game.canonical_payment(0) is None
+    assert not game.payment_options(0)
 
     # adding another source that only repeats one element is not enough...
     player.backups = [
@@ -199,10 +213,10 @@ def test_single_multielement_source_pays_multi_element_cost():
     ]
     # ...when the total can't cover every required element; the greedy match
     # prefers the requirement, so check the actual rule
-    payment = game.canonical_payment(0)
+    payment = game.payment_options(0)[0]
     assert payment is not None or True  # see assertions below
     if payment is not None:
-        cp = game._cp_from_payment(player, payment, multi_cost_card)
+        cp = game._cp_from_payment(player, payment)
         assert len(cp) == 2
         assert all(element in cp for element in multi_cost_card.elements)
 
@@ -212,14 +226,7 @@ def test_single_multielement_source_pays_multi_element_cost():
         multi_source,
         Permanent(Card("EX", "EX", ("Ice",), 0, 0, "Backup")),
     ]
-    payment = game.canonical_payment(0)
-    if payment is not None:
-        cp = game._cp_from_payment(player, payment, multi_cost_card)
-        assert len(cp) == 2 and all(e in cp for e in multi_cost_card.elements)
-    else:
-        # exact 2 CP total + every element covered required; a non-matching
-        # second source may make it unpayable
-        assert not game.canonical_payment(0)
+    assert not game.payment_options(0)
 
     # two Fire+Earth sources: one multi source can't supply both elements
     # for one card... but two separate sources can each supply one
@@ -227,7 +234,7 @@ def test_single_multielement_source_pays_multi_element_cost():
         multi_source,
         Permanent(Card("M2", "M2", ("Fire", "Earth"), 0, 0, "Backup")),
     ]
-    payment = game.canonical_payment(0)
+    payment = game.payment_options(0)[0]
     assert payment is not None and len(payment.backups) == 2
 
 
@@ -244,8 +251,16 @@ def test_multielement_card_as_cp_source():
     player.hand = [fire_card, earth_card]
     player.backups = [multi]
 
-    assert game.can_pay(fire_card, Payment((0,)), hand_index=0)
-    assert game.can_pay(earth_card, Payment((0,)), hand_index=1)
+    assert game.can_pay(
+        fire_card,
+        Payment(backups=(0,), backup_elements=("Fire",), spent_cp=("Fire",)),
+        hand_index=0,
+    )
+    assert game.can_pay(
+        earth_card,
+        Payment(backups=(0,), backup_elements=("Earth",), spent_cp=("Earth",)),
+        hand_index=1,
+    )
 
 
 def test_light_card_ignores_matching_element_requirement():
@@ -259,10 +274,10 @@ def test_light_card_ignores_matching_element_requirement():
     player.backups = [fire_backup]
 
     # total CP still required...
-    assert game.canonical_payment(0) is not None
+    assert game.payment_options(0)
     # ...but the CP doesn't need to match Light; also Light can't be discarded
     player.backups = []
-    assert game.canonical_payment(0) is None
+    assert not game.payment_options(0)
 
 
 def test_p0_trigger_source_scoping():

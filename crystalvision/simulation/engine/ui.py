@@ -8,17 +8,186 @@ delay.
 
 from __future__ import annotations
 
+import os
+import re
+from dataclasses import replace
 from typing import Sequence
 
-from .abilities import ActivateAbility
-from .actions import Action, Attack, Block, EndTurn, Pass, PlayCard
+from .abilities import (
+    ActivateAbility,
+    PermanentRef,
+    describe_activation,
+    sequential_target_selection,
+)
+from .actions import (
+    Action,
+    Attack,
+    Block,
+    EndTurn,
+    PartyAttack,
+    Pass,
+    Payment,
+    PlayCard,
+)
 from .agents import RandomAgent
 from .render import PygameRenderer
 from .rules import Game
+from .state import Phase, Step
 
 ROW_HEIGHT = 28
+GROUP_HEADER_HEIGHT = 22
 PANEL_WIDTH = 900
 PANEL_MARGIN = 40
+
+GROUP_PLAY = "Play from hand"
+GROUP_ACTIVATE = "Activate ability"
+GROUP_SPECIAL = "Use special"
+GROUP_ATTACK = "Attack"
+GROUP_BLOCK = "Block"
+GROUP_EX_BURST = "EX Burst"
+GROUP_PASS = "Pass"
+GROUP_OTHER = "Other"
+ACTION_GROUPS = (
+    GROUP_PLAY,
+    GROUP_ACTIVATE,
+    GROUP_SPECIAL,
+    GROUP_ATTACK,
+    GROUP_BLOCK,
+    GROUP_EX_BURST,
+    GROUP_PASS,
+    GROUP_OTHER,
+)
+"""Display order of interactive action groups; empty groups are hidden."""
+
+EX_BURST_OPTIONS = (
+    (GROUP_EX_BURST, "Trigger EX Burst"),
+    (GROUP_PASS, "Choose not to trigger"),
+)
+"""EX Burst is offered mid-damage (not as a priority action), in its own dialog."""
+
+
+def _activation_info(game: Game, action: ActivateAbility):
+    try:
+        card = game.resolve_permanent(action.source).card
+    except (ValueError, AttributeError, IndexError):
+        card = None
+    return card, describe_activation(action.ability_id, card)
+
+
+def action_group(game: Game, action: Action) -> str:
+    """Interactive panel section for ``action`` (see :data:`ACTION_GROUPS`)."""
+    match action:
+        case PlayCard():
+            return GROUP_PLAY
+        case ActivateAbility():
+            _card, info = _activation_info(game, action)
+            return GROUP_SPECIAL if info.special else GROUP_ACTIVATE
+        case Attack() | PartyAttack():
+            return GROUP_ATTACK
+        case Block():
+            return GROUP_BLOCK
+        case Pass() | EndTurn():
+            return GROUP_PASS
+    return GROUP_OTHER
+
+
+def group_actions(
+    game: Game, actions: Sequence[Action]
+) -> list[tuple[str, list[tuple[int, Action]]]]:
+    """Non-empty groups in display order, each with ``(index, action)`` pairs.
+
+    Indices refer to ``actions``; legal order is kept within each group and no
+    action is dropped or duplicated.
+    """
+    buckets: dict[str, list[tuple[int, Action]]] = {name: [] for name in ACTION_GROUPS}
+    for index, action in enumerate(actions):
+        buckets[action_group(game, action)].append((index, action))
+    return [(name, buckets[name]) for name in ACTION_GROUPS if buckets[name]]
+
+
+def ordered_actions(game: Game, actions: Sequence[Action]) -> list[Action]:
+    """``actions`` reordered by group, as the panel shows them."""
+    return [
+        action for _name, rows in group_actions(game, actions) for _i, action in rows
+    ]
+
+
+def _attacker_text(game: Game) -> str:
+    state = game.state
+    members = state.party or ([state.attacker] if state.attacker is not None else [])
+    if not members:
+        return "an attack"
+    return ", ".join(f"{member.card.code} {member.card.name}" for member in members)
+
+
+def window_title(game: Game) -> str:
+    """Panel title naming the phase/step, priority and the decider's role."""
+    state = game.state
+    decider = game.decision_player
+    attacking = decider == state.turn_player
+    if state.step is Step.ATTACK_RESPONSE:
+        if attacking:
+            return f"Attack response - you attack with {_attacker_text(game)}"
+        return f"Attack response - opponent attacks with {_attacker_text(game)}"
+    if state.step is Step.BLOCKER_DECLARATION:
+        return f"Declare blocker - opponent attacks with {_attacker_text(game)}"
+    if state.step is Step.BLOCK_RESPONSE:
+        blocker = state.blocker
+        if blocker is None:
+            return "Block response - no block declared" + (
+                "" if attacking else " (you did not block)"
+            )
+        blocked = f"{blocker.card.code} {blocker.card.name}"
+        if attacking:
+            return f"Block response - your attack is blocked by {blocked}"
+        return f"Block response - you block with {blocked}"
+    if state.step is Step.DAMAGE_RESOLUTION:
+        side = "your attack" if attacking else "opponent's attack"
+        return f"Damage step - after {side} by {_attacker_text(game)}"
+    if state.step is Step.ATTACK_DECLARATION:
+        return "Attack declaration - declare another attack or end the Attack Phase"
+    names = {
+        Phase.ATTACK: "Attack Phase (preparation)",
+        Phase.MAIN_1: "Main Phase 1",
+        Phase.MAIN_2: "Main Phase 2",
+    }
+    if state.phase in names:
+        owner = "your turn" if attacking else "opponent's turn, you have priority"
+        return f"{names[state.phase]} - {owner}"
+    return "Your decision"
+
+
+def stack_text(game: Game) -> str:
+    """One line describing the stack, top first ("" when empty)."""
+    stack = game.state.stack
+    if not stack:
+        return ""
+    names = [game.state.players[item.controller].name for item in stack]
+    entries = [f"{item.label} [{name}]" for item, name in zip(stack, names)]
+    return f"Stack ({len(stack)}), top first: " + " / ".join(reversed(entries))
+
+
+def pass_hint(game: Game) -> str:
+    """What Pass does in the current step."""
+    state = game.state
+    if state.step is Step.BLOCKER_DECLARATION:
+        return "do not block"
+    if state.step is Step.ATTACK_DECLARATION:
+        return "declare no attack and end the Attack Phase"
+    if state.stack:
+        return "pass priority; the top of the stack resolves if both pass"
+    if game.decision_player != state.turn_player or state.step is not None:
+        return "no response; the other player may still respond"
+    if state.phase is Phase.ATTACK:
+        return "no attack; end the Attack Phase"
+    return "end turn"
+
+
+def group_header(game: Game, name: str, rows: Sequence) -> str:
+    """Section header text, e.g. ``Use special (2)``."""
+    if name == GROUP_PASS:
+        return f"{name} - {pass_hint(game)}"
+    return f"{name} ({len(rows)})"
 
 
 def action_label(game: Game, action: Action) -> str:
@@ -26,17 +195,23 @@ def action_label(game: Game, action: Action) -> str:
     player = game.active_player()
     match action:
         case PlayCard():
-            card = player.hand[action.hand_index]
+            card = game.state.players[game.decision_player].hand[action.hand_index]
             paid = []
-            if action.payment.backups:
+            if action.payment is not None and action.payment.backups:
                 paid.append(f"dull {len(action.payment.backups)} backup(s)")
-            if action.payment.discards:
+            if action.payment is not None and action.payment.discards:
                 paid.append(f"discard {len(action.payment.discards)}")
             suffix = f" ({', '.join(paid)})" if paid else ""
-            return f"Play {card.code} {card.name}{suffix}"
+            kind = f" [{card.card_type}]" if card.card_type else ""
+            return f"Play {card.code} {card.name}{kind}{suffix}"
         case Attack():
             card = player.forwards[action.forward_index].card
             return f"Attack with {card.code} {card.name}"
+        case PartyAttack():
+            codes = ", ".join(
+                player.forwards[index].card.code for index in action.forward_indices
+            )
+            return f"Party attack with {codes}"
         case Block():
             card = game.opponent().forwards[action.forward_index].card
             return f"Block with {card.code} {card.name}"
@@ -45,15 +220,31 @@ def action_label(game: Game, action: Action) -> str:
         case EndTurn():
             return "End turn"
         case ActivateAbility():
-            try:
-                source = game.resolve_permanent(action.source)
-                label = f"Activate {source.card.code} {source.card.name}"
-                if action.target is not None:
-                    target = game.resolve_permanent(action.target)
-                    label += f" -> {target.card.code}"
-                return label
-            except (ValueError, AttributeError, IndexError):
+            card, info = _activation_info(game, action)
+            if card is None:
                 return f"Activate {action.ability_id}"
+            source = f"{card.code} {card.name}"
+            if info.special:
+                label = f"Special {info.name or 'ability'} ({source})"
+            else:
+                label = f"Activate {source}"
+            if info.cost:
+                label += f" {info.cost}"
+            if action.target is not None:
+                try:
+                    target = game.resolve_permanent(action.target)
+                except (ValueError, AttributeError, IndexError):
+                    pass
+                else:
+                    side = (
+                        "yours"
+                        if action.target.player == action.source.player
+                        else "opponent's"
+                    )
+                    label += f" -> {target.card.code} {target.card.name} ({side})"
+            if info.effect:
+                label += f": {info.effect}"
+            return label
     return repr(action)
 
 
@@ -85,13 +276,79 @@ class PygameUI:
             game, render_mode="human", screen_height=screen_height
         )
         self.selected = 0
+        self.scroll = 0
+        self.max_scroll = 0
+        self._follow_selection = True
         self.row_rects: list = []
+        self.group_headers: list[str] = []
+
+        # CR 7.7.4/12.4.8: on Backup overflow, the controller chooses which
+        # extra Backup(s) enter the Break Zone. Preserve any caller selector;
+        # replace only this UI's human-seat routing, not opponent selection.
+        original_backup_overflow_selector = game.backup_overflow_selector
+
+        def select_backup_overflow(game, player_index, choices):
+            if player_index == self.human_player and self.choice_agent is None:
+                return self._choose_backup_overflow(choices)
+            return original_backup_overflow_selector(game, player_index, choices)
+
+        game.backup_overflow_selector = select_backup_overflow
+
+        original_target_selector = game.ability_resolver.target_selector
+
+        def select_target(game, controller, source, refs):
+            if controller == self.human_player and self.choice_agent is None:
+                if game.ability_resolver.target_declinable:
+                    return self._choose_permanent(refs, source, allow_none=True)
+                return self._choose_permanent(refs, source)
+            return original_target_selector(game, controller, source, refs)
+
+        game.ability_resolver.target_selector = select_target
+
+        original_multi_target_selector = game.ability_resolver.multi_target_selector
+
+        def select_targets(game, controller, source, refs, min_count, max_count):
+            if controller == self.human_player and self.choice_agent is None:
+                return self._choose_permanents(refs, source, min_count, max_count)
+            chooser = original_multi_target_selector or sequential_target_selection
+            return chooser(game, controller, source, refs, min_count, max_count)
+
+        game.ability_resolver.multi_target_selector = select_targets
+
+        original_search_choice_selector = game.search_choice_selector
+
+        def select_search_card(
+            game, controller, source, choices, requirement, required
+        ):
+            if controller == self.human_player and self.choice_agent is None:
+                return self._choose_card(
+                    choices,
+                    source,
+                    requirement,
+                    allow_fail=not required,
+                )
+            if original_search_choice_selector is not None:
+                return original_search_choice_selector(
+                    game, controller, source, choices, requirement, required
+                )
+            return choices[0] if choices else None
+
+        game.search_choice_selector = select_search_card
+
+        original_ex_burst_selector = game.ex_burst_selector
+
+        def select_ex_burst(game, player_index, card):
+            if player_index == self.human_player and self.choice_agent is None:
+                return self._choose_ex_burst(card, player_index)
+            return original_ex_burst_selector(game, player_index, card)
+
+        game.ex_burst_selector = select_ex_burst
 
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
     def _draw(self, actions: Sequence[Action] | None = None) -> None:
-        self.renderer.inner.render_game(self.game.state)
+        self.renderer.inner.render_game(self.game.state, self.game.power_of)
         self._draw_log()
         if actions is not None:
             self._draw_action_panel(actions)
@@ -106,8 +363,24 @@ class PygameUI:
         screen = self.renderer.inner.screen
         width, height = screen.get_size()
 
+        groups = group_actions(self.game, actions)
+        list_height = len(actions) * ROW_HEIGHT + len(groups) * GROUP_HEADER_HEIGHT
         panel_width = min(PANEL_WIDTH, width - 2 * PANEL_MARGIN)
-        panel_height = min(height - 2 * PANEL_MARGIN, len(actions) * ROW_HEIGHT + 130)
+        detail_markup = self._detail_markup(actions)
+        detail_needed = (
+            self._measure_markup(detail_markup[0], panel_width - 32, 18)
+            + self._measure_markup(detail_markup[1], panel_width - 32, 16)
+            + 18
+            if detail_markup
+            else 0
+        )
+        panel_height = min(
+            height - 2 * PANEL_MARGIN,
+            list_height + 60 + detail_needed + (20 if self.game.state.stack else 0),
+        )
+        # The card detail is pinned to the bottom of the panel (at most half of
+        # it); the action list scrolls inside whatever space is left.
+        detail_height = min(detail_needed, panel_height // 2)
         x = (width - panel_width) // 2
         y = (height - panel_height) // 2
 
@@ -115,36 +388,167 @@ class PygameUI:
         panel.fill((0, 0, 0, 215))
         screen.blit(panel, (x, y))
 
-        title = "Your turn - arrows + Enter, or click an action"
+        title = self._fit_text(
+            f"{window_title(self.game)} - arrows + Enter, or click an action",
+            panel_width - 32,
+            22,
+        )
         self.renderer.inner.blit_text(title, x + 16, y + 10, size=22)
-
-        self.row_rects = []
-        for index, action in enumerate(actions):
-            row = pygame.Rect(
-                x + 10, y + 44 + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+        stack_line = stack_text(self.game)
+        if stack_line:
+            self.renderer.inner.blit_text(
+                self._fit_text(stack_line, panel_width - 32, 16),
+                x + 16,
+                y + 38,
+                size=16,
+                color=(150, 210, 255),
             )
-            self.row_rects.append(row)
+
+        # One rect per action, indexed like ``actions``; rows are laid out by
+        # group so keyboard order matches when ``actions`` is group-ordered.
+        # Rows scrolled out of the viewport have no rect (never clickable).
+        self.row_rects = [None] * len(actions)
+        self.group_headers = []
+        list_top = y + (64 if stack_line else 44)
+        list_bottom = y + panel_height - detail_height - 6
+        viewport = pygame.Rect(x, list_top, panel_width, max(0, list_bottom - list_top))
+        entries: list[tuple[str, object, int, int]] = []  # kind, data, top, height
+        offset = 0
+        for name, rows in groups:
+            header = group_header(self.game, name, rows)
+            self.group_headers.append(header)
+            entries.append(("header", header, offset, GROUP_HEADER_HEIGHT))
+            offset += GROUP_HEADER_HEIGHT
+            for index, action in rows:
+                entries.append(("row", (index, action), offset, ROW_HEIGHT))
+                offset += ROW_HEIGHT
+        max_scroll = max(0, offset - viewport.h)
+        if self._follow_selection:
+            for kind, data, top, h in entries:
+                if kind == "row" and data[0] == self.selected:
+                    if top - GROUP_HEADER_HEIGHT < self.scroll:
+                        self.scroll = max(0, top - GROUP_HEADER_HEIGHT)
+                    if top + h > self.scroll + viewport.h:
+                        self.scroll = top + h - viewport.h
+        self.scroll = max(0, min(self.scroll, max_scroll))
+        self.max_scroll = max_scroll
+
+        previous_clip = screen.get_clip()
+        screen.set_clip(viewport)
+        for kind, data, top, h in entries:
+            row_y = list_top + top - self.scroll
+            if row_y + h <= viewport.y or row_y >= viewport.bottom:
+                continue
+            if kind == "header":
+                self.renderer.inner.blit_text(
+                    data, x + 14, row_y + 3, size=16, color=(230, 190, 80)
+                )
+                continue
+            index, action = data
+            row = pygame.Rect(x + 18, row_y, panel_width - 28, ROW_HEIGHT)
+            if row.top >= viewport.top and row.bottom <= viewport.bottom:
+                self.row_rects[index] = row
             if index == self.selected:
                 pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
-            label = action_label(self.game, action)
+            label = self._fit_text(action_label(self.game, action), row.w - 16, 18)
             self.renderer.inner.blit_text(label, row.x + 8, row.y + 5, size=18)
+        screen.set_clip(previous_clip)
+        arrow_x = x + panel_width - 24
+        if self.scroll > 0:
+            self.renderer.inner.blit_text(
+                "^", arrow_x, list_top, size=16, color=(230, 190, 80)
+            )
+        if self.scroll < max_scroll:
+            self.renderer.inner.blit_text(
+                "v", arrow_x, list_bottom - 16, size=16, color=(230, 190, 80)
+            )
 
+        if detail_markup:
+            header_markup, text = detail_markup
+            detail_y = y + panel_height - detail_height - 2
+            pygame.draw.line(
+                screen,
+                (120, 100, 50),
+                (x + 12, detail_y - 2),
+                (x + panel_width - 12, detail_y - 2),
+            )
+            screen.set_clip(
+                pygame.Rect(x, detail_y, panel_width, detail_height + 2).clip(
+                    previous_clip
+                )
+            )
+            header_height = (
+                self.renderer.inner.render_fftcg_markup(
+                    header_markup,
+                    x + 16,
+                    detail_y,
+                    max_width=panel_width - 32,
+                    size=18,
+                    color=(230, 190, 80),
+                )
+                or 22
+            )
+            self.renderer.inner.render_fftcg_markup(
+                text,
+                x + 16,
+                detail_y + max(22, header_height + 4),
+                max_width=panel_width - 32,
+                size=16,
+                color=(210, 210, 215),
+            )
+            screen.set_clip(previous_clip)
+
+    def _detail_markup(self, actions: Sequence[Action]) -> tuple[str, str] | None:
+        """``(header, body)`` markup for the selected action's source card."""
         detail = self._selected_detail(actions)
-        if detail:
-            header, text = detail
-            detail_y = y + 44 + len(actions) * ROW_HEIGHT + 10
-            self.renderer.inner.blit_text(
-                header, x + 16, detail_y, size=18, color=(230, 190, 80)
+        if not detail:
+            return None
+        header, text = detail
+        card = self._card_for_action(actions[self.selected])
+        badges: list[str] = []
+        # The printed text already carries its own EX Burst marker.
+        if getattr(card, "ex_burst", False) and not re.search(
+            r"ex burst|\[\[ex\]\]|《EX-BURST》", text, re.I
+        ):
+            badges.append("《EX-BURST》EX Burst")
+        if getattr(card, "limit_break", False) and "《LB》" not in text:
+            badges.append("《LB》Limit Break")
+        return header + ("[[br]]" + " ".join(badges) if badges else ""), text
+
+    def _measure_markup(self, text: str, max_width: int, size: int) -> int:
+        """Height ``render_fftcg_markup`` would use, drawn off-screen."""
+        inner = self.renderer.inner
+        real = inner.screen
+        inner.screen = self.renderer.pygame.Surface((max_width + 64, 4000))
+        try:
+            # Class-level call: measuring is not a draw call on the instance.
+            return type(inner).render_fftcg_markup(
+                inner, text, 0, 0, max_width=max_width, size=size
             )
-            self.renderer.inner.blit_text(
-                text[:110], x + 16, detail_y + 22, size=16, color=(210, 210, 215)
+        finally:
+            inner.screen = real
+
+    def _fit_text(self, text: str, max_width: int, size: int) -> str:
+        """Trim ``text`` with an ellipsis so it fits ``max_width`` pixels."""
+        try:
+            font = self.renderer.inner.get_font(
+                os.path.join("font", "Minecraft.ttf"), size
             )
+        except Exception:  # pragma: no cover - font backend unavailable
+            return text
+        if font.size(text)[0] <= max_width:
+            return text
+        while text and font.size(text + "...")[0] > max_width:
+            text = text[:-1]
+        return text.rstrip() + "..."
 
     def _card_for_action(self, action: Action):
         player = self.game.active_player()
         match action:
             case PlayCard():
-                return player.hand[action.hand_index]
+                return self.game.state.players[self.game.decision_player].hand[
+                    action.hand_index
+                ]
             case Attack():
                 return player.forwards[action.forward_index].card
             case Block():
@@ -167,6 +571,11 @@ class PygameUI:
             f"{card.code} {card.name} - {card.card_type} {element} "
             f"cost {card.cost} power {card.power}"
         )
+        action = actions[self.selected]
+        if isinstance(action, ActivateAbility):
+            _card, info = _activation_info(self.game, action)
+            kind = f"Special {info.name or ''}".strip() if info.special else "Ability"
+            header = f"{kind}: {info.cost} - {header}"
         return header, card.text or "(no effect text)"
 
     def _draw_log(self) -> None:
@@ -211,26 +620,768 @@ class PygameUI:
                 return True, None
             if event.key in (pygame.K_DOWN, pygame.K_s):
                 self.selected = (self.selected + 1) % len(actions)
+                self._follow_selection = True
             elif event.key in (pygame.K_UP, pygame.K_w):
                 self.selected = (self.selected - 1) % len(actions)
+                self._follow_selection = True
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 return False, actions[self.selected]
+        if event.type == pygame.MOUSEWHEEL:
+            self._follow_selection = False
+            self.scroll = max(
+                0, min(self.max_scroll, self.scroll - event.y * ROW_HEIGHT * 3)
+            )
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for index, rect in enumerate(self.row_rects):
-                if rect.collidepoint(event.pos):
+                if rect is not None and rect.collidepoint(event.pos):
                     self.selected = index
                     return False, actions[index]
         if event.type == pygame.MOUSEMOTION:
             for index, rect in enumerate(self.row_rects):
-                if rect.collidepoint(event.pos):
+                if rect is not None and rect.collidepoint(event.pos):
                     self.selected = index
+                    self._follow_selection = False
         return False, None
+
+    def _draw_card_choice_panel(
+        self,
+        choices: Sequence,
+        selected: int,
+        source,
+        requirement: str,
+        allow_fail: bool,
+    ) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+        panel_width = min(860, width - 80)
+        row_count = len(choices) + (1 if allow_fail else 0)
+        panel_height = min(height - 80, row_count * ROW_HEIGHT + 145)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+
+        source_card = source.card if hasattr(source, "card") else source
+        source_code = getattr(source_card, "code", "?")
+        source_name = getattr(source_card, "name", source_code)
+        printed = getattr(source_card, "text", "") or ""
+        printed = printed.replace("[[br]]", " / ").strip()
+
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 220))
+        screen.blit(panel, (x, y))
+        self.renderer.inner.blit_text(
+            f"{source_code} {source_name} - search", x + 16, y + 10, size=22
+        )
+        self.renderer.inner.blit_text(
+            f"Choose matching card for {requirement}; only proper cards are listed.",
+            x + 16,
+            y + 38,
+            size=15,
+            color=(220, 220, 215),
+        )
+        if printed:
+            self.renderer.inner.blit_text(
+                printed[:110],
+                x + 16,
+                y + 60,
+                size=15,
+                color=(210, 190, 145),
+            )
+
+        rows: list = []
+        row_start = y + 84
+        for index, card in enumerate(choices):
+            row = pygame.Rect(
+                x + 10, row_start + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            elements = "/".join(card.elements or ()) or "no element"
+            label = (
+                f"{card.code} {card.name} - {card.card_type} - cost {card.cost} "
+                f"- {elements}"
+            )
+            if card.job:
+                label += f" - job {card.job}"
+            if card.categories:
+                label += " - category " + ",".join(card.categories)
+            self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
+
+        if allow_fail:
+            index = len(choices)
+            row = pygame.Rect(
+                x + 10, row_start + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+            )
+            rows.append(row)
+            if selected == index:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            self.renderer.inner.blit_text(
+                "Choose not to find", row.x + 8, row.y + 5, size=17
+            )
+        return rows
+
+    def _choose_card(
+        self, choices: Sequence, source, requirement: str, allow_fail: bool = True
+    ) -> object | None:
+        """Let controller pick a matching deck card or choose not to find."""
+        choices = tuple(choices)
+        pygame = self.renderer.pygame
+        selected = 0
+        fail_index = len(choices) if allow_fail else -1
+        option_count = len(choices) + (1 if allow_fail else 0)
+        if option_count == 0:
+            return None
+        while True:
+            self._draw()
+            rows = self._draw_card_choice_panel(
+                choices, selected, source, requirement, allow_fail
+            )
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return None
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % option_count
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % option_count
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    if selected == fail_index:
+                        return None
+                    return choices[selected]
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        if index == fail_index:
+                            return None
+                        return choices[index]
+
+    def _draw_permanent_choice_panel(
+        self,
+        references: Sequence[PermanentRef],
+        selected: int,
+        source,
+        marked: Sequence[PermanentRef] | None = None,
+        done_label: str | None = None,
+    ) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+        panel_width = min(860, width - 80)
+        row_count = len(references) + (1 if done_label else 0)
+        panel_height = min(height - 80, row_count * ROW_HEIGHT + 150)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+
+        source_card = source.card if hasattr(source, "card") else source
+        source_code = getattr(source_card, "code", "?")
+        source_name = getattr(source_card, "name", source_code)
+        printed = getattr(source_card, "text", "") or ""
+        printed = printed.replace("[[br]]", " / ").strip()
+
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 220))
+        screen.blit(panel, (x, y))
+        self.renderer.inner.blit_text(
+            f"{source_code} {source_name} chooses a target",
+            x + 16,
+            y + 10,
+            size=22,
+        )
+        self.renderer.inner.blit_text(
+            "Only legal targets are listed.",
+            x + 16,
+            y + 38,
+            size=15,
+            color=(220, 220, 215),
+        )
+        if printed:
+            self.renderer.inner.blit_text(
+                printed[:110],
+                x + 16,
+                y + 60,
+                size=15,
+                color=(210, 190, 145),
+            )
+
+        rows: list = []
+        row_start = y + 84
+        for index, reference in enumerate(references):
+            permanent = self.game.resolve_permanent(reference)
+            card = permanent.card
+            row = pygame.Rect(
+                x + 10,
+                row_start + index * ROW_HEIGHT,
+                panel_width - 20,
+                ROW_HEIGHT,
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            state = "dull" if permanent.dull else "active"
+            label = (
+                f"P{reference.player + 1} {reference.zone} - {card.code} {card.name} "
+                f"- {card.card_type} - {state}"
+            )
+            if permanent.card.is_forward:
+                label += f" - power {self.game.power_of(permanent)}"
+            if marked is not None:
+                label = ("[x] " if reference in marked else "[ ] ") + label
+            self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
+        if done_label:
+            index = len(references)
+            row = pygame.Rect(
+                x + 10,
+                row_start + index * ROW_HEIGHT,
+                panel_width - 20,
+                ROW_HEIGHT,
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            self.renderer.inner.blit_text(done_label, row.x + 8, row.y + 5, size=17)
+        return rows
+
+    def _choose_permanents(
+        self,
+        references: Sequence[PermanentRef],
+        source,
+        min_count: int,
+        max_count: int,
+    ) -> tuple[PermanentRef, ...]:
+        """Ask the human for ``min_count``..``max_count`` distinct targets.
+
+        Enter/click toggles a target; the final "Done" row (or D) confirms
+        once the count is legal. Escape/quit confirms the current marks
+        topped up with the first unmarked legal targets to reach the minimum.
+        """
+        references = tuple(references)
+        if not references or max_count <= 0:
+            return ()
+        pygame = self.renderer.pygame
+        marked: list[PermanentRef] = []
+        selected = 0
+        done_index = len(references)
+
+        def fallback() -> tuple[PermanentRef, ...]:
+            extra = [ref for ref in references if ref not in marked]
+            return tuple(marked + extra[: max(0, min_count - len(marked))])
+
+        def toggle(index: int) -> tuple[PermanentRef, ...] | None:
+            if index == done_index:
+                return tuple(marked) if len(marked) >= min_count else None
+            reference = references[index]
+            if reference in marked:
+                marked.remove(reference)
+            elif len(marked) < max_count:
+                marked.append(reference)
+            return None
+
+        while True:
+            done_label = f"Done ({len(marked)} chosen; {min_count}-{max_count})"
+            self._draw()
+            rows = self._draw_permanent_choice_panel(
+                references, selected, source, marked, done_label
+            )
+            pygame.display.flip()
+            event = pygame.event.wait()
+            result = None
+            if event.type == pygame.QUIT:
+                return fallback()
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return fallback()
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % (done_index + 1)
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % (done_index + 1)
+                elif event.key == pygame.K_d:
+                    result = toggle(done_index)
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    result = toggle(selected)
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        result = toggle(index)
+            if result is not None:
+                return result
+
+    def _choose_permanent(
+        self,
+        references: Sequence[PermanentRef],
+        source,
+        allow_none: bool = False,
+    ) -> PermanentRef | None:
+        """Ask the controlling human which legal target an effect uses.
+
+        `allow_none` adds a trailing "Done" row for "up to N" choices.
+        """
+        if not references:
+            return None
+        pygame = self.renderer.pygame
+        references = tuple(references)
+        count = len(references) + int(allow_none)
+        done_label = "Done - choose no more" if allow_none else None
+        selected = 0
+
+        def pick(index: int) -> PermanentRef | None:
+            return references[index] if index < len(references) else None
+
+        while True:
+            self._draw()
+            rows = self._draw_permanent_choice_panel(
+                references, selected, source, None, done_label
+            )
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return None if allow_none else references[0]
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return None if allow_none else references[0]
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % count
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % count
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    return pick(selected)
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        return pick(index)
+
+    def _draw_backup_overflow_panel(self, choices: Sequence, selected: int) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+        panel_width = min(760, width - 80)
+        panel_height = min(height - 80, len(choices) * ROW_HEIGHT + 120)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 220))
+        screen.blit(panel, (x, y))
+        self.renderer.inner.blit_text(
+            "Choose which extra Backup(s) break", x + 16, y + 10, size=22
+        )
+        self.renderer.inner.blit_text(
+            "Choose one Backup; reduction repeats for each extra.",
+            x + 16,
+            y + 38,
+            size=15,
+            color=(220, 220, 215),
+        )
+
+        rows: list[pygame.Rect] = []
+        for index, permanent in enumerate(choices):
+            row = pygame.Rect(
+                x + 10,
+                y + 62 + index * ROW_HEIGHT,
+                panel_width - 20,
+                ROW_HEIGHT,
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            card = permanent.card
+            label = f"{card.code} {card.name} - {card.card_type} - cost {card.cost}"
+            if permanent.dull:
+                label += " - dull"
+            self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
+        return rows
+
+    def _choose_backup_overflow(self, choices: Sequence) -> object:
+        """Ask the human controller which breakable Backup is the extra."""
+        pygame = self.renderer.pygame
+        selected = 0
+        while True:
+            self._draw()
+            rows = self._draw_backup_overflow_panel(choices, selected)
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return choices[0]
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return choices[0]
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % len(choices)
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % len(choices)
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    return choices[selected]
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        return choices[index]
+
+    def _payment_picker(self, action: PlayCard | ActivateAbility) -> Payment | None:
+        """Let the human declare CP sources and then select the CP to spend."""
+        game = self.game
+        spec = game.payment_spec_for_action(action)
+        if (
+            spec.required_total == 0
+            and spec.special_discard_name is None
+            and spec.special_discard_code is None
+            and not spec.sacrifice_backup
+        ):
+            return Payment()
+
+        if isinstance(action, ActivateAbility):
+            player_index = action.source.player
+        else:
+            player_index = game.decision_player
+        player = game.state.players[player_index]
+        source_rows = []
+        for index, backup in enumerate(player.backups):
+            if backup.dull or index == spec.excluded_backup:
+                continue
+            source_rows.append(
+                {
+                    "kind": "backup",
+                    "index": index,
+                    "elements": backup.card.elements,
+                    "label": f"Backup {index + 1} {backup.card.code}",
+                }
+            )
+        for index, card in enumerate(player.hand):
+            if index == spec.excluded_hand or set(card.elements) & {"Light", "Dark"}:
+                continue
+            source_rows.append(
+                {
+                    "kind": "discard",
+                    "index": index,
+                    "elements": card.elements,
+                    "label": f"Discard hand {index + 1} {card.code}",
+                }
+            )
+        if spec.special_discard_name is not None:
+            for index, card in enumerate(player.hand):
+                if (
+                    index != spec.excluded_hand
+                    and card.name == spec.special_discard_name
+                ):
+                    source_rows.append(
+                        {
+                            "kind": "special",
+                            "index": index,
+                            "elements": (),
+                            "label": f"Special cost: discard {card.code} {card.name}",
+                        }
+                    )
+        elif spec.special_discard_code is not None:
+            for index, card in enumerate(player.hand):
+                if (
+                    index != spec.excluded_hand
+                    and card.code == spec.special_discard_code
+                ):
+                    source_rows.append(
+                        {
+                            "kind": "special",
+                            "index": index,
+                            "elements": (),
+                            "label": f"Special cost: discard {card.code} {card.name}",
+                        }
+                    )
+
+        if spec.sacrifice_backup:
+            for index, backup in enumerate(player.backups):
+                source_rows.append(
+                    {
+                        "kind": "sacrifice",
+                        "index": index,
+                        "elements": (),
+                        "label": (
+                            f"Sacrifice backup {index + 1} "
+                            f"{backup.card.code} {backup.card.name}"
+                        ),
+                    }
+                )
+
+        selected_sources: set[tuple[str, int]] = set()
+        declarations = {
+            (row["kind"], row["index"]): (row["elements"] or ("Colorless",))[0]
+            for row in source_rows
+            if row["kind"] in {"backup", "discard"}
+        }
+        special_discard = None
+        sacrifice_backup = None
+        selected_tokens: set[int] = set()
+        stage = "sources"
+        selected = 0
+        error = ""
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        panel_width = min(900, screen.get_width() - 64)
+        panel_x = (screen.get_width() - panel_width) // 2
+        panel_y = 48
+        row_height = 26
+        visible_rows = max(1, min(24, (screen.get_height() - 250) // row_height))
+
+        def make_tokens():
+            tokens = []
+            for kind, index in sorted(selected_sources):
+                if kind == "special":
+                    continue
+                element = declarations[(kind, index)]
+                amount = 1 if kind == "backup" else game.rules.cp_per_discard
+                tokens.extend(
+                    {
+                        "element": element,
+                        "source": source_rows[
+                            next(
+                                row_index
+                                for row_index, row in enumerate(source_rows)
+                                if row["kind"] == kind and row["index"] == index
+                            )
+                        ]["label"],
+                        "number": token_index + 1,
+                    }
+                    for token_index in range(amount)
+                )
+            return tokens
+
+        def draw_picker(rows, heading, hint, page_error):
+            panel_height = min(
+                screen.get_height() - 96,
+                130 + visible_rows * row_height,
+            )
+            panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+            panel.fill((13, 25, 34, 245))
+            pygame.draw.rect(
+                panel, (214, 177, 92), panel.get_rect(), 2, border_radius=10
+            )
+            screen.blit(panel, (panel_x, panel_y))
+            self.renderer.inner.blit_text(
+                heading, panel_x + 18, panel_y + 14, size=24, color=(242, 220, 165)
+            )
+            start = max(0, min(selected - visible_rows + 1, len(rows) - visible_rows))
+            self.payment_row_rects = []
+            for visible_index, row_index in enumerate(
+                range(start, min(start + visible_rows, len(rows)))
+            ):
+                row = rows[row_index]
+                rect = pygame.Rect(
+                    panel_x + 12,
+                    panel_y + 48 + visible_index * row_height,
+                    panel_width - 24,
+                    row_height,
+                )
+                self.payment_row_rects.append((row_index, rect))
+                if selected == row_index:
+                    pygame.draw.rect(screen, (70, 110, 150), rect, border_radius=4)
+                self.renderer.inner.blit_text(
+                    row["label"], rect.x + 8, rect.y + 4, size=17
+                )
+            hint_y = panel_y + panel_height - 52
+            if page_error:
+                self.renderer.inner.blit_text(
+                    page_error,
+                    panel_x + 18,
+                    hint_y - 20,
+                    size=16,
+                    color=(255, 140, 130),
+                )
+            self.renderer.inner.blit_text(
+                hint, panel_x + 18, hint_y, size=15, color=(210, 210, 215)
+            )
+            pygame.display.flip()
+
+        while True:
+            if stage == "sources":
+                rows = []
+                for row in source_rows:
+                    key = (row["kind"], row["index"])
+                    if row["kind"] == "special":
+                        checked = special_discard == row["index"]
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
+                    elif row["kind"] == "sacrifice":
+                        checked = sacrifice_backup == row["index"]
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
+                    else:
+                        checked = key in selected_sources
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
+                        if checked:
+                            amount = (
+                                1
+                                if row["kind"] == "backup"
+                                else game.rules.cp_per_discard
+                            )
+                            label += f" -> {amount} {declarations[key]} CP"
+                        else:
+                            label += " (Left/Right declares element)"
+                    rows.append({**row, "label": label})
+                heading = f"Payment sources - need {spec.required_total} CP"
+                hint = "Up/Down select, Space toggle, Left/Right declare, Enter choose CP, Esc cancel"
+            else:
+                tokens = make_tokens()
+                rows = [
+                    {
+                        "label": (
+                            f"[{'x' if index in selected_tokens else ' '}] Spend "
+                            f"{token['element']} CP from {token['source']}"
+                        )
+                    }
+                    for index, token in enumerate(tokens)
+                ]
+                required_elements = (
+                    f"; must include {', '.join(spec.required_elements)}"
+                    if spec.required_elements
+                    else ""
+                )
+                heading = (
+                    f"Spend exactly {spec.required_total} CP"
+                    f"{required_elements} ({len(selected_tokens)} selected)"
+                )
+                hint = "Up/Down select, Space toggle CP, Enter confirm, Backspace edit sources, Esc cancel"
+            draw_picker(rows, heading, hint, error)
+            error = ""
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                clicked = next(
+                    (
+                        row_index
+                        for row_index, rect in self.payment_row_rects
+                        if rect.collidepoint(event.pos)
+                    ),
+                    None,
+                )
+                if clicked is not None:
+                    selected = clicked
+                    event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE)
+            if event.type != pygame.KEYDOWN:
+                continue
+            if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                return None
+            rows_count = len(source_rows) if stage == "sources" else len(make_tokens())
+            if event.key in (pygame.K_DOWN, pygame.K_s):
+                selected = (selected + 1) % max(1, rows_count)
+            elif event.key in (pygame.K_UP, pygame.K_w):
+                selected = (selected - 1) % max(1, rows_count)
+            elif stage == "sources" and event.key in (pygame.K_LEFT, pygame.K_RIGHT):
+                if rows_count:
+                    row = source_rows[selected]
+                    if row["kind"] != "special" and row["elements"]:
+                        key = (row["kind"], row["index"])
+                        elements = row["elements"]
+                        offset = elements.index(declarations[key])
+                        delta = -1 if event.key == pygame.K_LEFT else 1
+                        declarations[key] = elements[(offset + delta) % len(elements)]
+            elif event.key == pygame.K_SPACE and rows_count:
+                if stage == "sources":
+                    row = source_rows[selected]
+                    key = (row["kind"], row["index"])
+                    if row["kind"] == "special":
+                        special_discard = (
+                            None if special_discard == row["index"] else row["index"]
+                        )
+                        if special_discard is not None:
+                            selected_sources.discard(("discard", special_discard))
+                    elif row["kind"] == "sacrifice":
+                        sacrifice_backup = (
+                            None if sacrifice_backup == row["index"] else row["index"]
+                        )
+                        if sacrifice_backup is not None:
+                            selected_sources.discard(("backup", sacrifice_backup))
+                    elif key in selected_sources:
+                        selected_sources.remove(key)
+                    else:
+                        if row["kind"] == "discard" and special_discard == row["index"]:
+                            special_discard = None
+                        selected_sources.add(key)
+                else:
+                    if selected in selected_tokens:
+                        selected_tokens.remove(selected)
+                    else:
+                        selected_tokens.add(selected)
+            elif event.key in (pygame.K_BACKSPACE, pygame.K_LEFT) and stage == "spent":
+                stage = "sources"
+                selected = 0
+            elif event.key in (pygame.K_RETURN, pygame.K_SPACE) and stage == "sources":
+                stage = "spent"
+                selected_tokens.clear()
+                selected = 0
+            elif event.key == pygame.K_RETURN and stage == "spent":
+                tokens = make_tokens()
+                payment = Payment(
+                    backups=tuple(
+                        sorted(
+                            index
+                            for kind, index in selected_sources
+                            if kind == "backup"
+                        )
+                    ),
+                    discards=tuple(
+                        sorted(
+                            index
+                            for kind, index in selected_sources
+                            if kind == "discard"
+                        )
+                    ),
+                    backup_elements=tuple(
+                        declarations[("backup", index)]
+                        for index in sorted(
+                            index
+                            for kind, index in selected_sources
+                            if kind == "backup"
+                        )
+                    ),
+                    discard_elements=tuple(
+                        declarations[("discard", index)]
+                        for index in sorted(
+                            index
+                            for kind, index in selected_sources
+                            if kind == "discard"
+                        )
+                    ),
+                    spent_cp=tuple(
+                        tokens[index]["element"] for index in sorted(selected_tokens)
+                    ),
+                    special_discard=special_discard,
+                    sacrifice_backup=sacrifice_backup,
+                )
+                if game.can_pay_action(action, payment, player_index=player_index):
+                    return payment
+                error = "Payment invalid: select exact required CP and cover required elements."
 
     def _choose(self, actions: Sequence[Action]) -> Action | None:
         if self.choice_agent is not None:
-            return self.choice_agent.choose(self.game, actions)
+            action = self.choice_agent.choose(self.game, actions)
+            if (
+                isinstance(action, (PlayCard, ActivateAbility))
+                and action.payment is None
+            ):
+                callback = getattr(self.choice_agent, "choose_payment", None)
+                if callback is None:
+                    raise TypeError("Choice agents must implement choose_payment")
+                return callback(self.game, action)
+            return action
 
         pygame = self.renderer.pygame
+        # Show and navigate legal actions grouped by type; nothing is dropped.
+        actions = ordered_actions(self.game, actions)
         self.selected %= len(actions)
         while True:
             self._draw(actions)
@@ -239,6 +1390,11 @@ class PygameUI:
             if quit_game:
                 return None
             if choice is not None:
+                if isinstance(choice, (PlayCard, ActivateAbility)):
+                    payment = self._payment_picker(choice)
+                    if payment is None:
+                        continue
+                    return replace(choice, payment=payment)
                 return choice
 
     def _wait(self, milliseconds: int) -> bool:
@@ -287,7 +1443,7 @@ class PygameUI:
         width, height = screen.get_size()
 
         # redraw board then overlay panel
-        self.renderer.inner.render_game(self.game.state)
+        self.renderer.inner.render_game(self.game.state, self.game.power_of)
         panel_w = min(860, width - 80)
         panel_h = 200 + max(1, len(player.hand)) * 22
         x = (width - panel_w) // 2
@@ -296,7 +1452,9 @@ class PygameUI:
         panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
         panel.fill((0, 0, 0, 0))
         pygame.draw.rect(panel, (13, 25, 34, 238), panel.get_rect(), border_radius=12)
-        pygame.draw.rect(panel, (214, 177, 92, 255), panel.get_rect(), 2, border_radius=12)
+        pygame.draw.rect(
+            panel, (214, 177, 92, 255), panel.get_rect(), 2, border_radius=12
+        )
         screen.blit(panel, (x, y))
 
         self.renderer.inner.blit_text(
@@ -321,6 +1479,117 @@ class PygameUI:
                 color=(200, 200, 200),
             )
         pygame.display.flip()
+
+    def _draw_ex_burst_dialogue(
+        self, card, player_index: int, selected: int = 0
+    ) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+
+        panel_w = min(860, width - 80)
+        panel_h = min(height - 80, 480)
+        x = (width - panel_w) // 2
+        y = (height - panel_h) // 2
+
+        panel = pygame.Surface((panel_w, panel_h), pygame.SRCALPHA)
+        panel.fill((13, 25, 34, 238))
+        pygame.draw.rect(
+            panel, (214, 177, 92, 255), panel.get_rect(), 2, border_radius=12
+        )
+        screen.blit(panel, (x, y))
+
+        player_name = self.game.state.players[player_index].name
+        self.renderer.inner.render_fftcg_markup(
+            "《EX-BURST》EX Burst",
+            x + 20,
+            y + 14,
+            max_width=panel_w - 40,
+            size=24,
+            color=(230, 190, 80),
+        )
+        self.renderer.inner.blit_text(
+            f"{player_name} - choose whether to trigger EX Burst",
+            x + 20,
+            y + 44,
+            size=17,
+            color=(230, 190, 80),
+        )
+
+        elements = "/".join(card.elements or ()) or card.element or "no element"
+        self.renderer.inner.blit_text(
+            f"{card.code} {card.name} - {card.card_type} {elements} "
+            f"cost {card.cost} power {card.power}",
+            x + 20,
+            y + 68,
+            size=17,
+        )
+        printed = (card.text or "").strip() or "Printed EX Burst effect"
+        printed_y = y + 94
+        self.renderer.inner.render_fftcg_markup(
+            printed,
+            x + 20,
+            printed_y,
+            max_width=panel_w - 40,
+            size=15,
+            color=(210, 210, 215),
+        )
+
+        row_h = 28
+        option_y = y + panel_h - 34 - len(EX_BURST_OPTIONS) * (row_h + 20)
+        rows = []
+        for index, (group, label) in enumerate(EX_BURST_OPTIONS):
+            # Same grouped layout as the action panel: "EX Burst" / "Pass".
+            self.renderer.inner.blit_text(
+                group, x + 20, option_y + 2, size=15, color=(230, 190, 80)
+            )
+            option_y += 20
+            row = pygame.Rect(x + 26, option_y, panel_w - 46, row_h - 3)
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            self.renderer.inner.blit_text(label, row.x + 8, row.y + 4, size=17)
+            option_y += row_h
+
+        self.renderer.inner.blit_text(
+            "Arrows + ENTER / click: Trigger or Choose not to trigger; Escape: don't trigger",
+            x + 20,
+            y + panel_h - 22,
+            size=14,
+            color=(200, 200, 200),
+        )
+        return rows
+
+    def _choose_ex_burst(self, card, player_index: int) -> bool:
+        """Return whether the controller triggers this revealed card's EX Burst."""
+        pygame = self.renderer.pygame
+        selected = 0
+        option_count = 2
+
+        while True:
+            self._draw()
+            rows = self._draw_ex_burst_dialogue(card, player_index, selected)
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return False
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return False
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % option_count
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % option_count
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    return selected == 0
+            if event.type == pygame.MOUSEMOTION:
+                for index, row in enumerate(rows):
+                    if row.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, row in enumerate(rows):
+                    if row.collidepoint(event.pos):
+                        return index == 0
 
     def _choose_mulligan(self, player_index: int | None = None) -> bool:
         """Return whether the specified seat replaces its opening hand."""
@@ -368,7 +1637,8 @@ class PygameUI:
                 if not self.renderer.handle_events():
                     return None
 
-                if game.state.turn_player == self.human_player:
+                decision_player = game.decision_player
+                if decision_player == self.human_player:
                     choice = self._choose(actions)
                 else:
                     self._draw()
@@ -379,7 +1649,7 @@ class PygameUI:
                 if choice is None:
                     return None
 
-                game.apply(choice)
+                game.apply(choice, player_index=decision_player)
                 steps += 1
 
             self._draw()

@@ -58,9 +58,9 @@ optional = true
 [tool.poetry.group.simulation.dependencies]
 gymnasium = ">=1.2.3"
 pettingzoo = ">=1.25.0"
-pygame = ">=2.6.1"
+pygame-ce = ">=2.5.0"
 rlcard = ">=1.0.7"
-lupa = "^2.8"
+lupa = ">=2.8"
 
 [tool.poetry.group.dev]
 optional = true
@@ -174,7 +174,7 @@ watchdog = "crystalvision.corpus_watchdog:main"
 
 
 [build-system]
-requires = ["poetry-core>=2.3.2"]
+requires = ["poetry-core>=2.5.0"]
 build-backend = "poetry.core.masonry.api"
 
 
