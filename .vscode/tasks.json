@@ -331,7 +331,8 @@
                 "2016_FFVII",
                 "2016_FFX",
                 "--human",
-                "--pygame"
+                "--pygame",
+                "--reveal-all"
             ],
             "problemMatcher": []
         }
