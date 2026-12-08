@@ -147,7 +147,9 @@ first legal choice. That deterministic default is for headless simulation and
 does not model player choice strategy.
 
 **Printed target filters.** `ctx:choose_target(spec)` returns one target or
-`nil`; `ctx:choose_targets(spec)` returns a Lua array. `spec` keys are all
+`nil`; `ctx:choose_targets(spec)` returns a Lua array (`ctx:all_matching(spec)` takes the same spec for printed
+"all the ..." effects: no choice, so no cannot-be-chosen filtering, 1-080H
+Bartz). `spec` keys are all
 optional: `kind` (`Forward`/`Backup`/`Monster`/`Character`, default
 Character), `scope` (`mine`/`opponent`/`all`), `element` (string or list,
 any-of, derived through `Game.elements_of`), `min_cost`/`max_cost`
@@ -233,8 +235,9 @@ offered to the non-turn player. Printed `《S》` abilities must set
 Window abilities can still declare `dull_source`, `special_discard`,
 `sacrifice_backup` and `condition`. The Lua context also exposes
 `is_party_attack`, `source_is_attacker`, `source_is_blocker`, `has_blocker`,
-`attacking_forward`, `blocking_forward`, `has_attacking_element`,
-`choose_element` and targets expose `set_named_element`. The
+`attacking_forward`, `party_members` (every on-field member of the
+attacking party, 1-075C/1-076C Chocobo), `blocking_forward`,
+`has_attacking_element`, `choose_element` and targets expose `set_named_element`. The
 `on_attack_phase_start` handler fires once for the turn player when the Attack
 Phase begins (1-173C Mime). A script can set `party_damage_zero = true` to
 prevent damage to the *other* Forwards in a party with it (1-165C/1-166C

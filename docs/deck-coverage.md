@@ -91,8 +91,8 @@ Backup CP only.
 
 **Simplest (b) subset ready to write now** (no blocked feature needed):
 1-004C Ifrit, 1-010C Black Mage, 1-024C Magus, 1-087C Archer,
-1-120C Monk, 1-167C Viking, 1-191S Red XIII, 1-200S Baralai (partial:
-first chosen target only, or extend API with `choose_up_to`), 1-205S Barret
+1-120C Monk, 1-167C Viking, 1-191S Red XIII, 1-200S Baralai (now uses
+`choose_targets{up_to=true}`), 1-205S Barret
 *if* special abilities are added, otherwise use activated `《Dull》`… (printed
 is `《S》`; see blocked #4).
 
