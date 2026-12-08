@@ -100,6 +100,9 @@ class Game:
         element_selector: (
             Callable[[Game, int, Permanent | Card, Sequence[str]], str | None] | None
         ) = None,
+        backup_overflow_selector: (
+            Callable[[Game, int, tuple[Permanent, ...]], Permanent | None] | None
+        ) = None,
     ) -> None:
         if len(decks) != 2:
             raise ValueError("Exactly two decks are required")
@@ -114,6 +117,9 @@ class Game:
             lambda _game, _player, _source: True
         )
         self.element_selector = element_selector
+        self.backup_overflow_selector = backup_overflow_selector or (
+            lambda _game, _player, choices: choices[0] if choices else None
+        )
         self.rng = random.Random(seed)
         self.state = GameState(
             players=[
@@ -1599,7 +1605,31 @@ class Game:
             return
 
         while len(player.backups) > self.rules.max_backups:
-            self._break(player, player.backups[-1])
+            player_index = next(
+                index
+                for index, candidate in enumerate(self.state.players)
+                if candidate is player
+            )
+            breakable = [
+                permanent
+                for permanent in player.backups
+                if permanent.cannot_break_turn != self.state.turn
+            ]
+            if not breakable:
+                # No legal Backup can reduce the excess. Never spin forever;
+                # callers/printed effects must respect their cannot-break
+                # restrictions. The normal max-Backup case always has choices.
+                break
+
+            chosen = self.backup_overflow_selector(self, player_index, tuple(breakable))
+            if chosen is None:
+                chosen = breakable[0]
+            if not any(chosen is candidate for candidate in breakable):
+                raise IllegalAction(
+                    "Backup overflow selection must choose an offered Backup "
+                    "that is not protected from breaking"
+                )
+            self._break(player, chosen)
 
         all_permanents = [
             *player.forwards,

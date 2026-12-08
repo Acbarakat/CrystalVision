@@ -60,7 +60,11 @@ independent of it.
   Light/Dark cards cannot be discarded for CP (CR 11.2). The pygame UI has a
   two-stage source and CP picker; headless agents return an explicit `Payment`.
 - Playing Forward/Backup/Monster/Summon cards, Backups entering dull,
-  field limits (five Backups, one per name, one Light/Dark).
+  field limits (five Backups, one per name, one Light/Dark). At Backup
+  overflow the controller chooses which extras enter the Break Zone (CR
+  7.7.4/12.4.8); `Game.backup_overflow_selector` supplies that choice, with a
+  deterministic first-legal fallback. Reduction stops safely if no Backup can
+  currently break, but does not silently claim invalid overflow is resolved.
 - Combat: attack declaration, blockers, simultaneous damage, First Strike,
   Brave, Haste, break at damage >= power.
 - Loss conditions: 7 damage, drawing from an empty deck, taking damage with
