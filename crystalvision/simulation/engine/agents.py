@@ -68,7 +68,12 @@ class HumanAgent:
 
 
 def format_payment(game, action, payment) -> str:
-    player = game.active_player()
+    payer = (
+        action.source.player
+        if isinstance(action, ActivateAbility)
+        else game.decision_player
+    )
+    player = game.state.players[payer]
     produced = []
     produced.extend(
         f"Backup {index + 1} -> {element}"

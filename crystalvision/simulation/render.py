@@ -772,8 +772,13 @@ class FFTCGRender:
             return self.screen_height - distance - height
         return distance
 
-    def render_game(self, state) -> None:
-        """Render a ``GameState`` from the basic engine."""
+    def render_game(self, state, power_of=None) -> None:
+        """Render a ``GameState`` from the basic engine.
+
+        ``power_of`` (normally ``Game.power_of``) supplies each Forward's
+        current power including continuous field bonuses; without it the
+        stored printed power + temporary bonus is shown.
+        """
         bg_color = (7, 99, 36)
         white = (255, 255, 255)
         self.screen.fill(bg_color)
@@ -785,11 +790,17 @@ class FFTCGRender:
         )
 
         for i, player in enumerate(state.players):
-            self.render_engine_player(i, player, state)
+            self.render_engine_player(i, player, state, power_of)
 
         header = f"Turn {state.turn} - {state.phase.value}"
         if state.step is not None:
             header += f" - {state.step.value}"
+        priority = getattr(state, "response_player", None)
+        if priority is not None and state.winner is None:
+            header += f" - priority: {state.players[priority].name}"
+        stack = getattr(state, "stack", None)
+        if stack:
+            header += f" - stack {len(stack)}"
         if state.winner is not None:
             header += f" - {state.players[state.winner].name} wins"
         elif state.draw:
@@ -798,7 +809,7 @@ class FFTCGRender:
         pygame.draw.rect(self.screen, (10, 35, 28), header_box)
         self.blit_text(header, 16, header_box.y + 8, size=22, color=(245, 220, 150))
 
-    def render_engine_player(self, i: int, player, state) -> None:
+    def render_engine_player(self, i: int, player, state, power_of=None) -> None:
         marker = "  <- turn" if state.turn_player == i else ""
         self.blit_text(
             f"Player {i + 1} - {player.name}{marker}",
@@ -832,9 +843,12 @@ class FFTCGRender:
                 width = self.blit_card(permanent.card.code, card_x, y, height)
                 self.render_card_cost_icons(permanent.card, card_x + 2, y + 2, height)
                 if permanent.card.is_forward:
-                    self.blit_text(
-                        f"POWER {permanent.power:,}", x + 4, y + height - 20, 14
+                    # Number only: a "POWER" prefix overflowed the card width
+                    # and pushed the value under the next card.
+                    power = (
+                        power_of(permanent) if power_of is not None else permanent.power
                     )
+                    self.blit_text(f"{power:,}", x + 4, y + height - 20, 14)
                     if permanent.damage:
                         self.blit_text(
                             f"DMG {permanent.damage:,}",

@@ -4,6 +4,7 @@ return {
     activated = {
         cp_cost = { "any" },
         dull_source = true,
+        turn_only = true, -- "You can only use this ability during your turn."
         on_resolve = function(ctx)
             local source = ctx:source()
             if not source then return end

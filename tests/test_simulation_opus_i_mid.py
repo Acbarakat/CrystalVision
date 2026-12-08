@@ -559,17 +559,17 @@ def test_yuna_summon_trigger_is_optional_once_per_turn_and_controller_only():
     summon = cards.get("1-023R")
     before = len(game.state.players[0].hand)
 
-    game._resolve_summon(game.state.players[0], summon)
+    game.cast_summon(game.state.players[0], summon, 0)
     assert yuna.dull
     assert len(game.state.players[0].hand) == before + 1
 
     yuna.dull = False
-    game._resolve_summon(game.state.players[0], summon)
+    game.cast_summon(game.state.players[0], summon, 0)
     assert len(game.state.players[0].hand) == before + 1
 
     yuna.dull = False
     game.state.turn_player = 1
-    game._resolve_summon(game.state.players[1], summon)
+    game.cast_summon(game.state.players[1], summon, 1)
     assert not yuna.dull
 
 
@@ -580,7 +580,7 @@ def test_lenne_activates_when_opponent_casts_a_summon():
     lenne = Permanent(cards.get("1-215S"), entered_turn=0, dull=True)
     game.state.players[0].backups = [lenne]
 
-    game._resolve_summon(game.state.players[1], cards.get("1-023R"))
+    game.cast_summon(game.state.players[1], cards.get("1-023R"), 1)
 
     assert not lenne.dull
 
@@ -906,7 +906,9 @@ def test_delita_northswains_strike_is_block_response_only_and_breaks_blocker():
     assert blocker not in game.state.players[1].forwards
     assert blocker.card in game.state.players[1].break_zone
     game.apply(Pass())
-    assert game.state.players[1].damage == 1
+    # CR v3.3 10.1.3.2 + 10.1.4.1/.2, FAQ [6-088L]: Delita stays blocked after
+    # its blocker is broken, so it deals no damage to the player.
+    assert game.state.players[1].damage == 0
 
 
 def test_delita_northswains_strike_needs_a_same_name_discard():
@@ -922,7 +924,9 @@ def test_delita_northswains_strike_needs_a_same_name_discard():
     game.apply(Attack(0))
     game.apply(Block(0))
 
-    assert game.state.step is None
+    # Nobody can respond, so combat resolves and the turn player is back in
+    # the Attack Declaration Step (CR 10.1.4.6).
+    assert game.state.step is Step.ATTACK_DECLARATION
     assert game.state.players[0].hand == []
 
 
@@ -1050,9 +1054,11 @@ def test_maqui_grants_first_strike_only_while_a_lightning_forward_attacks():
     payment = game.payment_options_for_action(ability, game.decision_player)[0]
     game.apply(replace(ability, payment=payment))
 
+    # Maqui's ability went on the stack; neither player can respond, so both
+    # forfeit priority, it resolves (CR 11.1.7) and the step ends.
     assert maqui.dull
     assert has_keyword(attacker, "First Strike", game.state.turn, game)
-    game.apply(Pass())
+    assert game.state.stack == []
     assert game.state.step is Step.BLOCKER_DECLARATION
 
     dry = _game()
@@ -1065,8 +1071,14 @@ def test_maqui_grants_first_strike_only_while_a_lightning_forward_attacks():
 
     dry.apply(Attack(0))
 
-    assert dry.state.step is Step.BLOCKER_DECLARATION
+    # Red Mage's ordinary 《雷》《ダル》 Haste ability is usable whenever its
+    # controller has priority, so the attack response window still opens;
+    # Maqui is not offered because no Lightning Forward is attacking.
+    assert dry.state.step is Step.ATTACK_RESPONSE
+    assert _find_activation(dry, "1-121C") is not None
     assert _find_activation(dry, "1-209S") is None
+    dry.apply(Pass())
+    assert dry.state.step is Step.BLOCKER_DECLARATION
 
 
 def test_snow_vendetta_is_only_offered_while_snow_is_blocking():

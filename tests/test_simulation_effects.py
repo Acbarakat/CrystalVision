@@ -93,6 +93,12 @@ def test_green_dragon_becomes_forward_until_end_of_turn():
 
     payment = game.payment_options_for_action(action)[0]
     game.apply(replace(action, payment=payment))
+    # Alma's ability is still usable, so the turn player keeps priority with
+    # Green Dragon's ability on the stack; passing lets it resolve (11.1.7).
+    assert game.state.stack and dragon in player.monsters
+    from crystalvision.simulation.engine.actions import Pass
+
+    game.apply(Pass())
 
     assert dragon in player.forwards
     assert dragon not in player.monsters

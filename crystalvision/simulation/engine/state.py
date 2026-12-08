@@ -23,7 +23,6 @@ class Step(str, Enum):
     BLOCKER_DECLARATION = "blocker_declaration"
     BLOCK_RESPONSE = "block_response"
     DAMAGE_RESOLUTION = "damage_resolution"
-    COMBAT_END = "combat_end"
 
 
 @dataclass
@@ -136,11 +135,36 @@ class GameState:
     attacker: Permanent | None = None
     blocker: Permanent | None = None
     party: list[Permanent] = field(default_factory=list)
-    block_response_player: int | None = None
-    block_response_passed: set[int] = field(default_factory=set)
+    # Seat holding priority in the attack/block response windows, and the
+    # seats that passed since the last action taken in that window.
+    response_player: int | None = None
+    response_passed: set[int] = field(default_factory=set)
+    # Summons/abilities waiting to resolve, bottom first (CR 11.1, LIFO).
+    stack: list = field(default_factory=list)
+    # Turn player's pass-through shortcut: ("attack", action), ("end_turn",)
+    # or ("no_attack",); cleared whenever any Summon/ability is used.
+    intent: tuple | None = None
     winner: int | None = None
     draw: bool = False
     log: list[str] = field(default_factory=list)
+
+    @property
+    def block_response_player(self) -> int | None:
+        """Backward-compatible alias for :attr:`response_player`."""
+        return self.response_player
+
+    @block_response_player.setter
+    def block_response_player(self, value: int | None) -> None:
+        self.response_player = value
+
+    @property
+    def block_response_passed(self) -> set[int]:
+        """Backward-compatible alias for :attr:`response_passed`."""
+        return self.response_passed
+
+    @block_response_passed.setter
+    def block_response_passed(self, value: set[int]) -> None:
+        self.response_passed = value
 
     @property
     def opponent(self) -> int:

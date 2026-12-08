@@ -705,3 +705,47 @@ def test_backup_overflow_keyboard_selects_correct_backup(monkeypatch):
         assert ui._choose_backup_overflow(choices) is choices[1]
     finally:
         ui.renderer.pygame.quit()
+
+
+def test_permanent_chooser_done_row_ends_up_to_choice(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        references = (PermanentRef(0, "backups", 0), PermanentRef(0, "backups", 1))
+        events = [
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN),
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_a, **_k: None)
+        monkeypatch.setattr(ui, "_draw_permanent_choice_panel", lambda *_a: [])
+        monkeypatch.setattr(pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(pygame.event, "wait", lambda: events.pop(0))
+        assert ui._choose_permanent(references, None, allow_none=True) is None
+        events[:] = [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)]
+        assert ui._choose_permanent(references, None, allow_none=True) == references[0]
+        # Without allow_none there is no Done row; Escape picks the first target.
+        events[:] = [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)]
+        assert ui._choose_permanent(references, None) == references[0]
+
+        rendered = []
+        monkeypatch.undo()
+        monkeypatch.setattr(
+            ui.renderer.inner,
+            "blit_text",
+            lambda text, *_a, **_k: rendered.append(str(text)),
+        )
+        game.active_player().backups = [
+            Permanent(make_card("B0", card_type="Backup")),
+            Permanent(make_card("B1", card_type="Backup")),
+        ]
+        source = Permanent(make_card("SRC"), entered_turn=0)
+        ui._draw_permanent_choice_panel(
+            references, 0, source, None, "Done - choose no more"
+        )
+        assert "Done - choose no more" in rendered
+    finally:
+        ui.renderer.pygame.quit()

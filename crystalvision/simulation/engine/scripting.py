@@ -21,7 +21,7 @@ import logging
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import lupa
 
@@ -51,6 +51,9 @@ HANDLER_KEYS = {
     "on_leave_field": "leave_field",
     "on_broken": "broken",
     "on_backup_broken": "backup_broken",
+    # "When X is chosen by a Summon or an ability of your opponent"; resolved
+    # immediately by abilities.notify_chosen, not collected on the stack.
+    "on_chosen_by_opponent": "chosen_by_opponent",
 }
 
 
@@ -67,9 +70,32 @@ class LuaActivatedAbility:
     special_discard: bool = False
     sacrifice_backup: bool = False
     min_controller_damage: int = 0
+    turn_only: bool = False
     window: str | None = None
     condition: Any = None
     handler: Any = None
+
+
+class PowerGrant(NamedTuple):
+    """A continuous power modifier recomputed whenever power is read.
+
+    ``scale`` selects who benefits and how the amount multiplies:
+    ``None`` (every matching Forward the source's controller controls),
+    ``"self"`` (only the source), ``"backups"`` / ``"other_forwards"`` /
+    ``"opponent_forwards"`` (only the source, once per counted card).
+    ``control_name`` / ``control_category`` are "if you control ..."
+    conditions; ``control_other`` excludes cards sharing the source's name
+    (printed "other than <name>").
+    """
+
+    amount: int
+    element: str | None = None
+    job: str | None = None
+    scale: str | None = None
+    control_name: str | None = None
+    control_category: str | None = None
+    control_type: str | None = None
+    control_other: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,15 +109,17 @@ class CardScript:
     static_grants: tuple[
         tuple[str, str | None, int | None, str | None, str | None], ...
     ] = ()
-    power_grants: tuple[
-        tuple[int, str | None, str | None, str | None, str | None], ...
-    ] = ()
+    power_grants: tuple[PowerGrant, ...] = ()
     gained_elements: tuple[str, ...] = ()
     replace_break_zone_with_removal: bool = False
 
     def __post_init__(self) -> None:
         if self.handlers is None:
             object.__setattr__(self, "handlers", {})
+
+
+def _opt_str(value: Any) -> str | None:
+    return str(value) if value else None
 
 
 class LuaCardRegistry:
@@ -163,6 +191,7 @@ class LuaCardRegistry:
                         min_controller_damage=int(
                             activated_data["min_controller_damage"] or 0
                         ),
+                        turn_only=bool(activated_data["turn_only"]),
                         window=(
                             str(activated_data["window"])
                             if activated_data["window"]
@@ -197,12 +226,15 @@ class LuaCardRegistry:
         if power_data is not None:
             for _, grant in power_data.items():
                 power_grants.append(
-                    (
-                        int(grant["amount"] or 0),
-                        str(grant["element"]) if grant["element"] else None,
-                        str(grant["job"]) if grant["job"] else None,
-                        str(grant["scale"]) if grant["scale"] else None,
-                        (str(grant["control_name"]) if grant["control_name"] else None),
+                    PowerGrant(
+                        amount=int(grant["amount"] or 0),
+                        element=_opt_str(grant["element"]),
+                        job=_opt_str(grant["job"]),
+                        scale=_opt_str(grant["scale"]),
+                        control_name=_opt_str(grant["control_name"]),
+                        control_category=_opt_str(grant["control_category"]),
+                        control_type=_opt_str(grant["control_type"]),
+                        control_other=bool(grant["control_other"]),
                     )
                 )
 

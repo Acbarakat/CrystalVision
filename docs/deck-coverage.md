@@ -75,7 +75,7 @@ Backup CP only.
 | 1-010C | Black Mage | activated `《Fire》《Dull》`, `discard_source`, 4000 damage to chosen Forward |
 | 1-024C | Magus | `on_enter`, 3000 damage to **all** opponent Forwards (iterate `ctx:forwards("opponent")`) |
 | 1-074R | Sylph (Summon) | `on_play`, `activate` chosen Forward + all own Forwards +1000 EOT; EX Burst ignored |
-| 1-077C | Devout | `on_enter`, **choose a Forward from own break zone** (not currently possible via `ctx`) — see blocked #3 |
+| 1-077C | Devout | implemented: `on_enter` + `ctx:play_from_break_zone("Forward", 2)` |
 | 1-087C | Archer | keyword First Strike only |
 | 1-092C | Dark Knight | `gain_power` +1000 per point of damage received (track own damage received; see blocked #7) |
 | 1-120C | Monk | activated `《Earth》《Dull》`, `discard_source`, +2000 power EOT to chosen Forward |
@@ -155,8 +155,9 @@ is `《S》`; see blocked #4).
     11.10). *Cards:* 1-004C Ifrit, 1-074R Sylph, 1-106C Golem, 1-178R
     Leviathan, 1-188S Zangan, 1-190S Bahamut Fury, 1-198S Valefor,
     1-212S Shuyin. (Can be deferred; base effects are often separable.)
-14. **Summon responses / priority window.** Pass/pass, stack LIFO; currently
-    Summons resolve immediately and cannot be responded to (CR 11.3, 11.1).
+14. **Summon responses / priority window.** Pass/pass, stack LIFO (CR 11.3,
+    11.1): implemented; Summons and abilities wait on the stack and can be
+    answered.
     *Cards:* 1-214S/1-215S react to Summons.
 15. **Discard effects / random discard.** `ctx:discard`, opponent discard
     (CR 11.8.13). *Cards:* 1-190S Bahamut Fury (optional discard for +7000).

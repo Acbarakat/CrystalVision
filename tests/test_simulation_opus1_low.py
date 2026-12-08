@@ -17,7 +17,7 @@ from crystalvision.simulation.engine.abilities import (
     resolve_activation,
     run_lua_effect,
 )
-from crystalvision.simulation.engine.actions import Attack, Block
+from crystalvision.simulation.engine.actions import Attack, Block, PartyAttack
 from crystalvision.simulation.engine.cards import Card, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules
 from crystalvision.simulation.engine.scripting import get_registry
@@ -644,3 +644,105 @@ def test_activated_ability_cost_uses_generic_cp():
         if set(payment.backup_elements) == {"Fire", "Ice"}
     )
     assert generic is not None
+
+
+# ---------------------------------------------------------------------------
+# 1-049C Time Mage: "Choose 1 Forward. It cannot attack this turn."
+# ---------------------------------------------------------------------------
+
+
+def _time_mage_game():
+    game = make_game()
+    mage = add_backup(game, 0, "1-049C")
+    game.state.players[0].backups.extend(
+        [make_backup("Ice", "T-ICE-1"), make_backup("Ice", "T-ICE-2")]
+    )
+    return game, mage
+
+
+def test_time_mage_cost_and_printed_clause():
+    registry = get_registry()
+    script = registry.get("1-049C")
+    assert script is not None
+    ability = script.activated
+    assert list(ability.cp_cost) == ["Ice"]
+    assert ability.dull_source
+
+
+def test_time_mage_blocks_own_and_opponent_forward_attacks_only_this_turn():
+    game, mage = _time_mage_game()
+    mine = add_forward(game, 0, "1-014C")
+    other = add_forward(game, 0, "1-014C")
+    select_permanent(game, mine)
+    activate_lua(game, mage)
+
+    assert mage.dull
+    assert mine.temporary_keywords["Cannot Attack"] == game.state.turn
+    assert "Cannot Attack" not in other.temporary_keywords
+    assert not game._can_attack(mine)
+    assert game._can_attack(other)
+    game.state.phase = Phase.ATTACK
+    attacks = game._attack_actions()
+    assert Attack(0) not in attacks and Attack(1) in attacks
+
+    # Opponent Forward is restricted for this turn, but is not attacking now.
+    game._end_turn()
+    assert "Cannot Attack" not in mine.temporary_keywords
+
+
+def test_time_mage_overrides_haste_brave_and_attack_limit_and_parties():
+    game, mage = _time_mage_game()
+    forward = add_forward(game, 0, "1-021H")
+    other = add_forward(game, 0, "1-014C")
+    forward.attack_limit = 3
+    forward.temporary_keywords["Haste"] = game.state.turn
+    forward.temporary_keywords["Brave"] = game.state.turn
+    forward.entered_turn = game.state.turn
+    select_permanent(game, forward)
+    activate_lua(game, mage)
+
+    assert not game._can_attack(forward)
+    assert not any(
+        0 in action.forward_indices for action in game._party_attack_actions()
+    )
+    with pytest.raises(Exception):
+        game.step(PartyAttack((0, 1)))
+    assert game._can_attack(other)
+
+
+def test_time_mage_after_attack_prevents_future_attacks_only():
+    game, mage = _time_mage_game()
+    forward = add_forward(game, 0, "1-021H")
+    forward.attack_limit = 2
+    forward.attacked_turn = game.state.turn
+    forward.attacks_this_turn = 1
+    select_permanent(game, forward)
+    activate_lua(game, mage)
+    assert forward.attacks_this_turn == 1
+    assert not game._can_attack(forward)
+
+
+def test_time_mage_no_target_is_noop_and_restriction_not_persistent():
+    game, mage = _time_mage_game()
+    activate_lua(game, mage)  # no Forwards anywhere
+    assert mage.dull
+
+    game2, mage2 = _time_mage_game()
+    target = add_forward(game2, 0, "1-014C")
+    select_permanent(game2, target)
+    activate_lua(game2, mage2)
+    game2._end_turn()
+    game2._end_turn()
+    target.dull = False
+    target.entered_turn = 0
+    assert game2._can_attack(target)
+    assert "Cannot Attack" not in target.temporary_keywords
+
+
+def test_time_mage_target_can_still_block():
+    game, mage = _time_mage_game()
+    attacker = add_forward(game, 0, "1-021H")
+    blocker = add_forward(game, 1, "1-014C")
+    select_permanent(game, blocker)
+    activate_lua(game, mage)
+    assert game._is_block_legal(attacker, blocker)

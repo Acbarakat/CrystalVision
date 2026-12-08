@@ -1,5 +1,6 @@
 -- Delita: entry breaks one of your Characters; Northswain's Strike breaks
--- the Forward blocking Delita and can only be used in the block response.
+-- the Forward blocking Delita; it needs that blocker still on the field
+-- (Block Response / Damage Resolution priority, CR 10.1.3.6 / 10.1.4.4).
 return { on_enter = function(ctx)
     local target = ctx:choose_character("mine")
     if target then target:destroy() end

@@ -8,10 +8,16 @@ delay.
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from typing import Sequence
 
-from .abilities import ActivateAbility, PermanentRef
+from .abilities import (
+    ActivateAbility,
+    PermanentRef,
+    describe_activation,
+    sequential_target_selection,
+)
 from .actions import (
     Action,
     Attack,
@@ -25,10 +31,162 @@ from .actions import (
 from .agents import RandomAgent
 from .render import PygameRenderer
 from .rules import Game
+from .state import Phase, Step
 
 ROW_HEIGHT = 28
+GROUP_HEADER_HEIGHT = 22
 PANEL_WIDTH = 900
 PANEL_MARGIN = 40
+
+GROUP_PLAY = "Play from hand"
+GROUP_ACTIVATE = "Activate ability"
+GROUP_SPECIAL = "Use special"
+GROUP_ATTACK = "Attack"
+GROUP_BLOCK = "Block"
+GROUP_EX_BURST = "EX Burst"
+GROUP_PASS = "Pass"
+GROUP_OTHER = "Other"
+ACTION_GROUPS = (
+    GROUP_PLAY,
+    GROUP_ACTIVATE,
+    GROUP_SPECIAL,
+    GROUP_ATTACK,
+    GROUP_BLOCK,
+    GROUP_EX_BURST,
+    GROUP_PASS,
+    GROUP_OTHER,
+)
+"""Display order of interactive action groups; empty groups are hidden."""
+
+EX_BURST_OPTIONS = (
+    (GROUP_EX_BURST, "Trigger EX Burst"),
+    (GROUP_PASS, "Choose not to trigger"),
+)
+"""EX Burst is offered mid-damage (not as a priority action), in its own dialog."""
+
+
+def _activation_info(game: Game, action: ActivateAbility):
+    try:
+        card = game.resolve_permanent(action.source).card
+    except (ValueError, AttributeError, IndexError):
+        card = None
+    return card, describe_activation(action.ability_id, card)
+
+
+def action_group(game: Game, action: Action) -> str:
+    """Interactive panel section for ``action`` (see :data:`ACTION_GROUPS`)."""
+    match action:
+        case PlayCard():
+            return GROUP_PLAY
+        case ActivateAbility():
+            _card, info = _activation_info(game, action)
+            return GROUP_SPECIAL if info.special else GROUP_ACTIVATE
+        case Attack() | PartyAttack():
+            return GROUP_ATTACK
+        case Block():
+            return GROUP_BLOCK
+        case Pass() | EndTurn():
+            return GROUP_PASS
+    return GROUP_OTHER
+
+
+def group_actions(
+    game: Game, actions: Sequence[Action]
+) -> list[tuple[str, list[tuple[int, Action]]]]:
+    """Non-empty groups in display order, each with ``(index, action)`` pairs.
+
+    Indices refer to ``actions``; legal order is kept within each group and no
+    action is dropped or duplicated.
+    """
+    buckets: dict[str, list[tuple[int, Action]]] = {name: [] for name in ACTION_GROUPS}
+    for index, action in enumerate(actions):
+        buckets[action_group(game, action)].append((index, action))
+    return [(name, buckets[name]) for name in ACTION_GROUPS if buckets[name]]
+
+
+def ordered_actions(game: Game, actions: Sequence[Action]) -> list[Action]:
+    """``actions`` reordered by group, as the panel shows them."""
+    return [
+        action for _name, rows in group_actions(game, actions) for _i, action in rows
+    ]
+
+
+def _attacker_text(game: Game) -> str:
+    state = game.state
+    members = state.party or ([state.attacker] if state.attacker is not None else [])
+    if not members:
+        return "an attack"
+    return ", ".join(f"{member.card.code} {member.card.name}" for member in members)
+
+
+def window_title(game: Game) -> str:
+    """Panel title naming the phase/step, priority and the decider's role."""
+    state = game.state
+    decider = game.decision_player
+    attacking = decider == state.turn_player
+    if state.step is Step.ATTACK_RESPONSE:
+        if attacking:
+            return f"Attack response - you attack with {_attacker_text(game)}"
+        return f"Attack response - opponent attacks with {_attacker_text(game)}"
+    if state.step is Step.BLOCKER_DECLARATION:
+        return f"Declare blocker - opponent attacks with {_attacker_text(game)}"
+    if state.step is Step.BLOCK_RESPONSE:
+        blocker = state.blocker
+        if blocker is None:
+            return "Block response - no block declared" + (
+                "" if attacking else " (you did not block)"
+            )
+        blocked = f"{blocker.card.code} {blocker.card.name}"
+        if attacking:
+            return f"Block response - your attack is blocked by {blocked}"
+        return f"Block response - you block with {blocked}"
+    if state.step is Step.DAMAGE_RESOLUTION:
+        side = "your attack" if attacking else "opponent's attack"
+        return f"Damage step - after {side} by {_attacker_text(game)}"
+    if state.step is Step.ATTACK_DECLARATION:
+        return "Attack declaration - declare another attack or end the Attack Phase"
+    names = {
+        Phase.ATTACK: "Attack Phase (preparation)",
+        Phase.MAIN_1: "Main Phase 1",
+        Phase.MAIN_2: "Main Phase 2",
+    }
+    if state.phase in names:
+        owner = "your turn" if attacking else "opponent's turn, you have priority"
+        return f"{names[state.phase]} - {owner}"
+    return "Your decision"
+
+
+def stack_text(game: Game) -> str:
+    """One line describing the stack, top first ("" when empty)."""
+    stack = game.state.stack
+    if not stack:
+        return ""
+    names = [game.state.players[item.controller].name for item in stack]
+    entries = [f"{item.label} [{name}]" for item, name in zip(stack, names)]
+    return f"Stack ({len(stack)}), top first: " + " / ".join(reversed(entries))
+
+
+def pass_hint(game: Game) -> str:
+    """What Pass does in the current step."""
+    state = game.state
+    if state.step is Step.BLOCKER_DECLARATION:
+        return "do not block"
+    if state.step is Step.ATTACK_DECLARATION:
+        return "declare no attack and end the Attack Phase"
+    if state.stack:
+        return "pass priority; the top of the stack resolves if both pass"
+    if game.decision_player != state.turn_player or state.step is not None:
+        return "no response; the other player may still respond"
+    if state.phase is Phase.ATTACK:
+        return "no attack; end the Attack Phase"
+    return "end turn"
+
+
+def group_header(game: Game, name: str, rows: Sequence) -> str:
+    """Section header text, e.g. ``Use special (2)``."""
+    if name == GROUP_PASS:
+        return f"{name} - {pass_hint(game)}"
+    return f"{name} ({len(rows)})"
 
 
 def action_label(game: Game, action: Action) -> str:
@@ -36,14 +194,15 @@ def action_label(game: Game, action: Action) -> str:
     player = game.active_player()
     match action:
         case PlayCard():
-            card = player.hand[action.hand_index]
+            card = game.state.players[game.decision_player].hand[action.hand_index]
             paid = []
             if action.payment is not None and action.payment.backups:
                 paid.append(f"dull {len(action.payment.backups)} backup(s)")
             if action.payment is not None and action.payment.discards:
                 paid.append(f"discard {len(action.payment.discards)}")
             suffix = f" ({', '.join(paid)})" if paid else ""
-            return f"Play {card.code} {card.name}{suffix}"
+            kind = f" [{card.card_type}]" if card.card_type else ""
+            return f"Play {card.code} {card.name}{kind}{suffix}"
         case Attack():
             card = player.forwards[action.forward_index].card
             return f"Attack with {card.code} {card.name}"
@@ -60,15 +219,31 @@ def action_label(game: Game, action: Action) -> str:
         case EndTurn():
             return "End turn"
         case ActivateAbility():
-            try:
-                source = game.resolve_permanent(action.source)
-                label = f"Activate {source.card.code} {source.card.name}"
-                if action.target is not None:
-                    target = game.resolve_permanent(action.target)
-                    label += f" -> {target.card.code}"
-                return label
-            except (ValueError, AttributeError, IndexError):
+            card, info = _activation_info(game, action)
+            if card is None:
                 return f"Activate {action.ability_id}"
+            source = f"{card.code} {card.name}"
+            if info.special:
+                label = f"Special {info.name or 'ability'} ({source})"
+            else:
+                label = f"Activate {source}"
+            if info.cost:
+                label += f" {info.cost}"
+            if action.target is not None:
+                try:
+                    target = game.resolve_permanent(action.target)
+                except (ValueError, AttributeError, IndexError):
+                    pass
+                else:
+                    side = (
+                        "yours"
+                        if action.target.player == action.source.player
+                        else "opponent's"
+                    )
+                    label += f" -> {target.card.code} {target.card.name} ({side})"
+            if info.effect:
+                label += f": {info.effect}"
+            return label
     return repr(action)
 
 
@@ -101,6 +276,7 @@ class PygameUI:
         )
         self.selected = 0
         self.row_rects: list = []
+        self.group_headers: list[str] = []
 
         # CR 7.7.4/12.4.8: on Backup overflow, the controller chooses which
         # extra Backup(s) enter the Break Zone. Preserve any caller selector;
@@ -118,10 +294,22 @@ class PygameUI:
 
         def select_target(game, controller, source, refs):
             if controller == self.human_player and self.choice_agent is None:
+                if game.ability_resolver.target_declinable:
+                    return self._choose_permanent(refs, source, allow_none=True)
                 return self._choose_permanent(refs, source)
             return original_target_selector(game, controller, source, refs)
 
         game.ability_resolver.target_selector = select_target
+
+        original_multi_target_selector = game.ability_resolver.multi_target_selector
+
+        def select_targets(game, controller, source, refs, min_count, max_count):
+            if controller == self.human_player and self.choice_agent is None:
+                return self._choose_permanents(refs, source, min_count, max_count)
+            chooser = original_multi_target_selector or sequential_target_selection
+            return chooser(game, controller, source, refs, min_count, max_count)
+
+        game.ability_resolver.multi_target_selector = select_targets
 
         original_search_choice_selector = game.search_choice_selector
 
@@ -156,7 +344,7 @@ class PygameUI:
     # Drawing
     # ------------------------------------------------------------------
     def _draw(self, actions: Sequence[Action] | None = None) -> None:
-        self.renderer.inner.render_game(self.game.state)
+        self.renderer.inner.render_game(self.game.state, self.game.power_of)
         self._draw_log()
         if actions is not None:
             self._draw_action_panel(actions)
@@ -171,8 +359,13 @@ class PygameUI:
         screen = self.renderer.inner.screen
         width, height = screen.get_size()
 
+        groups = group_actions(self.game, actions)
+        list_height = len(actions) * ROW_HEIGHT + len(groups) * GROUP_HEADER_HEIGHT
         panel_width = min(PANEL_WIDTH, width - 2 * PANEL_MARGIN)
-        panel_height = min(height - 2 * PANEL_MARGIN, len(actions) * ROW_HEIGHT + 230)
+        panel_height = min(
+            height - 2 * PANEL_MARGIN,
+            list_height + 250 + (20 if self.game.state.stack else 0),
+        )
         x = (width - panel_width) // 2
         y = (height - panel_height) // 2
 
@@ -180,24 +373,47 @@ class PygameUI:
         panel.fill((0, 0, 0, 215))
         screen.blit(panel, (x, y))
 
-        title = "Your turn - arrows + Enter, or click an action"
+        title = self._fit_text(
+            f"{window_title(self.game)} - arrows + Enter, or click an action",
+            panel_width - 32,
+            22,
+        )
         self.renderer.inner.blit_text(title, x + 16, y + 10, size=22)
-
-        self.row_rects = []
-        for index, action in enumerate(actions):
-            row = pygame.Rect(
-                x + 10, y + 44 + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+        stack_line = stack_text(self.game)
+        if stack_line:
+            self.renderer.inner.blit_text(
+                self._fit_text(stack_line, panel_width - 32, 16),
+                x + 16,
+                y + 38,
+                size=16,
+                color=(150, 210, 255),
             )
-            self.row_rects.append(row)
-            if index == self.selected:
-                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
-            label = action_label(self.game, action)
-            self.renderer.inner.blit_text(label, row.x + 8, row.y + 5, size=18)
+
+        # One rect per action, indexed like ``actions``; rows are laid out by
+        # group so keyboard order matches when ``actions`` is group-ordered.
+        self.row_rects = [None] * len(actions)
+        self.group_headers = []
+        cursor_y = y + (64 if stack_line else 44)
+        for name, rows in groups:
+            header = group_header(self.game, name, rows)
+            self.group_headers.append(header)
+            self.renderer.inner.blit_text(
+                header, x + 14, cursor_y + 3, size=16, color=(230, 190, 80)
+            )
+            cursor_y += GROUP_HEADER_HEIGHT
+            for index, action in rows:
+                row = pygame.Rect(x + 18, cursor_y, panel_width - 28, ROW_HEIGHT)
+                self.row_rects[index] = row
+                if index == self.selected:
+                    pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+                label = self._fit_text(action_label(self.game, action), row.w - 16, 18)
+                self.renderer.inner.blit_text(label, row.x + 8, row.y + 5, size=18)
+                cursor_y += ROW_HEIGHT
 
         detail = self._selected_detail(actions)
         if detail:
             header, text = detail
-            detail_y = y + 44 + len(actions) * ROW_HEIGHT + 10
+            detail_y = cursor_y + 10
             card = self._card_for_action(actions[self.selected])
             badges: list[str] = []
             if getattr(card, "ex_burst", False):
@@ -225,11 +441,27 @@ class PygameUI:
                 color=(210, 210, 215),
             )
 
+    def _fit_text(self, text: str, max_width: int, size: int) -> str:
+        """Trim ``text`` with an ellipsis so it fits ``max_width`` pixels."""
+        try:
+            font = self.renderer.inner.get_font(
+                os.path.join("font", "Minecraft.ttf"), size
+            )
+        except Exception:  # pragma: no cover - font backend unavailable
+            return text
+        if font.size(text)[0] <= max_width:
+            return text
+        while text and font.size(text + "...")[0] > max_width:
+            text = text[:-1]
+        return text.rstrip() + "..."
+
     def _card_for_action(self, action: Action):
         player = self.game.active_player()
         match action:
             case PlayCard():
-                return player.hand[action.hand_index]
+                return self.game.state.players[self.game.decision_player].hand[
+                    action.hand_index
+                ]
             case Attack():
                 return player.forwards[action.forward_index].card
             case Block():
@@ -252,6 +484,11 @@ class PygameUI:
             f"{card.code} {card.name} - {card.card_type} {element} "
             f"cost {card.cost} power {card.power}"
         )
+        action = actions[self.selected]
+        if isinstance(action, ActivateAbility):
+            _card, info = _activation_info(self.game, action)
+            kind = f"Special {info.name or ''}".strip() if info.special else "Ability"
+            header = f"{kind}: {info.cost} - {header}"
         return header, card.text or "(no effect text)"
 
     def _draw_log(self) -> None:
@@ -302,12 +539,12 @@ class PygameUI:
                 return False, actions[self.selected]
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for index, rect in enumerate(self.row_rects):
-                if rect.collidepoint(event.pos):
+                if rect is not None and rect.collidepoint(event.pos):
                     self.selected = index
                     return False, actions[index]
         if event.type == pygame.MOUSEMOTION:
             for index, rect in enumerate(self.row_rects):
-                if rect.collidepoint(event.pos):
+                if rect is not None and rect.collidepoint(event.pos):
                     self.selected = index
         return False, None
 
@@ -432,13 +669,19 @@ class PygameUI:
                         return choices[index]
 
     def _draw_permanent_choice_panel(
-        self, references: Sequence[PermanentRef], selected: int, source
+        self,
+        references: Sequence[PermanentRef],
+        selected: int,
+        source,
+        marked: Sequence[PermanentRef] | None = None,
+        done_label: str | None = None,
     ) -> list:
         pygame = self.renderer.pygame
         screen = self.renderer.inner.screen
         width, height = screen.get_size()
         panel_width = min(860, width - 80)
-        panel_height = min(height - 80, len(references) * ROW_HEIGHT + 150)
+        row_count = len(references) + (1 if done_label else 0)
+        panel_height = min(height - 80, row_count * ROW_HEIGHT + 150)
         x = (width - panel_width) // 2
         y = (height - panel_height) // 2
 
@@ -458,7 +701,7 @@ class PygameUI:
             size=22,
         )
         self.renderer.inner.blit_text(
-            "Only legal targets are listed; choosing itself is excluded.",
+            "Only legal targets are listed.",
             x + 16,
             y + 38,
             size=15,
@@ -494,34 +737,80 @@ class PygameUI:
             )
             if permanent.card.is_forward:
                 label += f" - power {self.game.power_of(permanent)}"
+            if marked is not None:
+                label = ("[x] " if reference in marked else "[ ] ") + label
             self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
+        if done_label:
+            index = len(references)
+            row = pygame.Rect(
+                x + 10,
+                row_start + index * ROW_HEIGHT,
+                panel_width - 20,
+                ROW_HEIGHT,
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            self.renderer.inner.blit_text(done_label, row.x + 8, row.y + 5, size=17)
         return rows
 
-    def _choose_permanent(
-        self, references: Sequence[PermanentRef], source
-    ) -> PermanentRef | None:
-        """Ask the controlling human which legal target an effect uses."""
-        if not references:
-            return None
-        pygame = self.renderer.pygame
+    def _choose_permanents(
+        self,
+        references: Sequence[PermanentRef],
+        source,
+        min_count: int,
+        max_count: int,
+    ) -> tuple[PermanentRef, ...]:
+        """Ask the human for ``min_count``..``max_count`` distinct targets.
+
+        Enter/click toggles a target; the final "Done" row (or D) confirms
+        once the count is legal. Escape/quit confirms the current marks
+        topped up with the first unmarked legal targets to reach the minimum.
+        """
         references = tuple(references)
+        if not references or max_count <= 0:
+            return ()
+        pygame = self.renderer.pygame
+        marked: list[PermanentRef] = []
         selected = 0
+        done_index = len(references)
+
+        def fallback() -> tuple[PermanentRef, ...]:
+            extra = [ref for ref in references if ref not in marked]
+            return tuple(marked + extra[: max(0, min_count - len(marked))])
+
+        def toggle(index: int) -> tuple[PermanentRef, ...] | None:
+            if index == done_index:
+                return tuple(marked) if len(marked) >= min_count else None
+            reference = references[index]
+            if reference in marked:
+                marked.remove(reference)
+            elif len(marked) < max_count:
+                marked.append(reference)
+            return None
+
         while True:
+            done_label = f"Done ({len(marked)} chosen; {min_count}-{max_count})"
             self._draw()
-            rows = self._draw_permanent_choice_panel(references, selected, source)
+            rows = self._draw_permanent_choice_panel(
+                references, selected, source, marked, done_label
+            )
             pygame.display.flip()
             event = pygame.event.wait()
+            result = None
             if event.type == pygame.QUIT:
-                return references[0]
+                return fallback()
             if event.type == pygame.KEYDOWN:
                 if event.key in (pygame.K_ESCAPE, pygame.K_q):
-                    return references[0]
+                    return fallback()
                 if event.key in (pygame.K_DOWN, pygame.K_s):
-                    selected = (selected + 1) % len(references)
+                    selected = (selected + 1) % (done_index + 1)
                 elif event.key in (pygame.K_UP, pygame.K_w):
-                    selected = (selected - 1) % len(references)
+                    selected = (selected - 1) % (done_index + 1)
+                elif event.key == pygame.K_d:
+                    result = toggle(done_index)
                 elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
-                    return references[selected]
+                    result = toggle(selected)
             if event.type == pygame.MOUSEMOTION:
                 for index, rect in enumerate(rows):
                     if rect.collidepoint(event.pos):
@@ -529,7 +818,57 @@ class PygameUI:
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 for index, rect in enumerate(rows):
                     if rect.collidepoint(event.pos):
-                        return references[index]
+                        result = toggle(index)
+            if result is not None:
+                return result
+
+    def _choose_permanent(
+        self,
+        references: Sequence[PermanentRef],
+        source,
+        allow_none: bool = False,
+    ) -> PermanentRef | None:
+        """Ask the controlling human which legal target an effect uses.
+
+        `allow_none` adds a trailing "Done" row for "up to N" choices.
+        """
+        if not references:
+            return None
+        pygame = self.renderer.pygame
+        references = tuple(references)
+        count = len(references) + int(allow_none)
+        done_label = "Done - choose no more" if allow_none else None
+        selected = 0
+
+        def pick(index: int) -> PermanentRef | None:
+            return references[index] if index < len(references) else None
+
+        while True:
+            self._draw()
+            rows = self._draw_permanent_choice_panel(
+                references, selected, source, None, done_label
+            )
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return None if allow_none else references[0]
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return None if allow_none else references[0]
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % count
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % count
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    return pick(selected)
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        return pick(index)
 
     def _draw_backup_overflow_panel(self, choices: Sequence, selected: int) -> list:
         pygame = self.renderer.pygame
@@ -616,7 +955,7 @@ class PygameUI:
         if isinstance(action, ActivateAbility):
             player_index = action.source.player
         else:
-            player_index = game.state.turn_player
+            player_index = game.decision_player
         player = game.state.players[player_index]
         source_rows = []
         for index, backup in enumerate(player.backups):
@@ -946,6 +1285,8 @@ class PygameUI:
             return action
 
         pygame = self.renderer.pygame
+        # Show and navigate legal actions grouped by type; nothing is dropped.
+        actions = ordered_actions(self.game, actions)
         self.selected %= len(actions)
         while True:
             self._draw(actions)
@@ -1007,7 +1348,7 @@ class PygameUI:
         width, height = screen.get_size()
 
         # redraw board then overlay panel
-        self.renderer.inner.render_game(self.game.state)
+        self.renderer.inner.render_game(self.game.state, self.game.power_of)
         panel_w = min(860, width - 80)
         panel_h = 200 + max(1, len(player.hand)) * 22
         x = (width - panel_w) // 2
@@ -1052,7 +1393,7 @@ class PygameUI:
         width, height = screen.get_size()
 
         panel_w = min(860, width - 80)
-        panel_h = min(height - 80, 430)
+        panel_h = min(height - 80, 480)
         x = (width - panel_w) // 2
         y = (height - panel_h) // 2
 
@@ -1099,16 +1440,21 @@ class PygameUI:
             color=(210, 210, 215),
         )
 
-        option_labels = ("Trigger EX Burst", "Choose not to trigger")
-        option_y = y + panel_h - 78
         row_h = 28
+        option_y = y + panel_h - 34 - len(EX_BURST_OPTIONS) * (row_h + 20)
         rows = []
-        for index, label in enumerate(option_labels):
-            row = pygame.Rect(x + 20, option_y + index * row_h, panel_w - 40, row_h - 3)
+        for index, (group, label) in enumerate(EX_BURST_OPTIONS):
+            # Same grouped layout as the action panel: "EX Burst" / "Pass".
+            self.renderer.inner.blit_text(
+                group, x + 20, option_y + 2, size=15, color=(230, 190, 80)
+            )
+            option_y += 20
+            row = pygame.Rect(x + 26, option_y, panel_w - 46, row_h - 3)
             rows.append(row)
             if index == selected:
                 pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
             self.renderer.inner.blit_text(label, row.x + 8, row.y + 4, size=17)
+            option_y += row_h
 
         self.renderer.inner.blit_text(
             "Arrows + ENTER / click: Trigger or Choose not to trigger; Escape: don't trigger",

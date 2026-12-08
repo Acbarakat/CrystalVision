@@ -99,13 +99,13 @@ class FFTCGAECEnv(AECEnv):
                 float(mine.damage),
                 float(len(mine.forwards)),
                 float(len(mine.backups)),
-                float(sum(forward.power for forward in mine.forwards)),
+                float(sum(self.game.power_of(forward) for forward in mine.forwards)),
                 float(len(theirs.hand)),
                 float(len(theirs.deck)),
                 float(theirs.damage),
                 float(len(theirs.forwards)),
                 float(len(theirs.backups)),
-                float(sum(forward.power for forward in theirs.forwards)),
+                float(sum(self.game.power_of(forward) for forward in theirs.forwards)),
             ],
             dtype=np.float32,
         )
@@ -149,7 +149,7 @@ class FFTCGAECEnv(AECEnv):
                 payer = (
                     action.source.player
                     if isinstance(action, ActivateAbility)
-                    else self.game.state.turn_player
+                    else self.game.decision_player
                 )
                 actions.extend(
                     replace(action, payment=payment)
