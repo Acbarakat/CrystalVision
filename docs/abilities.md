@@ -183,4 +183,42 @@ shared rules are implemented.
 - 《X》 cost: `x_cost = true`; `ctx:x_value()` is the extra CP paid.
 - Up to four activated abilities per Character (`activated`..`activated4`).
 - Printed keywords are read from keyword paragraphs only, not from sentences
-  such as "gains First Strike until the end of the turn".
+  such as "gains First Strike until the end of the turn" (the one rule for
+  every card; see `docs/card-scripting.md` "Printed keywords").
+
+## Opus I triggers/misc additions (issue #34)
+
+- **Blocked trigger.** `CardBlocked` carries every attacking Forward
+  (`attackers`); `on_block` fires for the blocker and `on_blocked` for each
+  blocked attacker, including every member of a blocked party (1-041L Squall).
+- **Summon cancel.** `ctx:cancel_summon()` removes one chosen Summon from the
+  stack without resolving it and puts it into its caster's Break Zone;
+  `ctx:summons_on_stack()` gates "Choose 1 Summon" abilities so they are only
+  offered while a Summon is on the stack (1-053C Summoner).
+- **Opponent plays from hand.** `ctx:play_from_hand(..., scope = "opponent")`
+  lets the opponent choose (and decline, when optional) a card from their own
+  hand; it enters under their control (1-060H Leon).
+- **Divided damage.** `ctx:divide_damage(targets, total, unit)` asks
+  `Game.damage_division_selector` for one amount per chosen target; each must
+  be a positive multiple of `unit` and the amounts must sum to `total`. Damage
+  is dealt simultaneously; the headless default spreads units round-robin
+  (1-085R Yuffie).
+- **Search -> remove, return self.** `ctx:search_remove_card_name(name)` and
+  `ctx:return_source_to_field(dull)` (only while the source card is still in
+  its Break Zone; it enters as a new object) (1-093H Vanille).
+- **Threshold keyword.** `conditional_keywords` rows accept `min_damage`
+  (1-098R Gabranth). Keywords its text only *grants* (Special, threshold,
+  "gains") are never read as printed: see "Printed keywords" in
+  `docs/card-scripting.md` (Squall, Lightning, Gabranth).
+- **Job and Element queries.** `Game.has_job` honours `all_jobs = true`
+  while the card is on the field with its abilities (1-081R Bartz).
+  `opponent_elements = { exclude = {...} }` adds the current Elements of the
+  opponent's Characters in `Game.elements_of`; Backups produce CP of their
+  current Elements (1-103C Kimahri).
+- **Granted abilities.** `LuaTarget:grant_trigger(event, fn)` grants an
+  auto-ability until end of turn (1-141L Lightning).
+  `LuaTarget:gain_special_abilities_of(target, free_once)` copies the target
+  card's Special Abilities until end of turn as `granted:<ability id>`
+  actions; with `free_once` every cost is waived and the group can be used
+  once (1-102H Kimahri). Both show as applied effects and are removed by the
+  end-of-turn cleanup or when abilities are lost.

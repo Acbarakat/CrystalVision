@@ -720,3 +720,8 @@ def test_printed_keywords_ignore_keywords_inside_ability_sentences():
     stacked = replace(CARDS.get("1-014C"), text="Haste First Strike[[br]] Other text")
     assert stacked.has_keyword("Haste") and stacked.has_keyword("First Strike")
     assert not stacked.has_keyword("Brave")
+    # Rows wrapped in inline HTML still expose their printed keywords.
+    html = CARDS.get("3-114C")
+    assert html.has_keyword("Haste") and html.has_keyword("First Strike")
+    assert CARDS.get("20-038H").has_keyword("Back Attack")
+    assert not CARDS.get("20-038H").has_keyword("Haste")

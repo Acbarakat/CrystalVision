@@ -209,9 +209,8 @@ controller cast a Summon with that Card Name this turn (all printings, case
 insensitive); `ctx:cast_this_turn()` matches any Summon (1-013H Sazh, 1-043H
 Snow, 1-082R Hope). `summon_cost_reduction` also accepts `card_name` (alongside
 `element`); its `floor = 1` encodes "it cannot become 0" (1-020R Fang reduces
-[Card Name (Bahamut)] by 2). Printed keywords are detected from the keyword
-paragraph(s) of the card text only, so "gains First Strike" inside an ability
-sentence does not give the card the keyword permanently.
+[Card Name (Bahamut)] by 2). Printed keywords follow the one rule in
+"Printed keywords" below.
 
 An activated ability may set `window` to restrict when it can be used.
 Omitting `window` makes an ordinary action/Special ability: the turn player
@@ -335,10 +334,65 @@ chosen; rule breaks (damage, field limits) are not Summons or abilities.
 scope while its source is on the field with abilities (1-046H Terra). It is
 applied before the caster's `summon_cost_reduction` and its floor.
 
-A scripted card's `keywords` list is authoritative for its printed keywords:
-`has_keyword` no longer falls back to card text for scripted cards, so text
-such as "gains First Strike until the end of the turn" is not read as a
-printed keyword.
+Terra's temporary First Strike is a grant (`grant_keyword`), not a printed
+keyword; see "Printed keywords" below.
+
+## Printed keywords (issue #34)
+
+`abilities.has_keyword(permanent, keyword, turn, game)` is the only keyword
+query the rules use. A keyword applies when any of these holds, in order:
+
+1. a temporary grant is active (`LuaTarget:grant_keyword`, until its expiry);
+2. the card's script lists it in `keywords = { ... }`;
+3. a `conditional_keywords` row of the card's own script is met
+   (`control_name`, `min_damage`, ...);
+4. a `static_keyword_grants` row of another unsuppressed permanent grants it;
+5. it is a **printed** keyword: `Card.has_keyword` finds it in a keyword
+   paragraph of the card text.
+
+A keyword paragraph is a paragraph (split on `[[br]]`, newlines or `<br />`,
+with inline HTML such as `<p>` stripped) that consists only of keyword names
+(Haste, Brave, First Strike, Back Attack), optionally followed by reminder
+text in parentheses. A keyword named inside an ability sentence ("Squall gains
+First Strike until the end of the turn", "if you have received 6 points of
+damage or more, Gabranth gains Brave") is never printed; the script grants it
+through steps 1-4 only while its condition holds. Abilities being lost
+(`abilities_suppressed_turn`) removes every keyword.
+
+This applies to scripted and unscripted cards alike, so no per-card opt-in is
+needed. A script's `keywords` list must only name printed keywords; it is a
+declaration, not an override. Audit (integration of issue #34, whole
+`fftcg_data.csv`, 4340 codes): every keyword a script declares is also a
+printed keyword paragraph, no printed keyword is lost relative to a plain
+text search (the only paragraphs that search found and the parser initially
+missed were `<p>`-wrapped rows such as 3-114C and 20-038H, now handled), and
+no matched keyword paragraph carries trailing sentence text, so no granted or
+conditional keyword is read as printed.
+
+## Opus I triggers/misc API (issue #34)
+
+- `on_blocked = function(ctx)`: "When X is blocked" (each blocked attacking
+  Forward, party members included). `on_block` remains "when X blocks".
+- `ctx:summons_on_stack()` / `ctx:cancel_summon()`: "Choose 1 Summon. Cancel
+  its effect." The controller picks via `search_choice_selector` when more
+  than one Summon is on the stack (default: the topmost).
+- `ctx:play_from_hand(kind, element, max_cost, dull, name, optional, scope)`:
+  `scope = "opponent"` makes the opponent the chooser and player.
+- `ctx:divide_damage(targets, total, unit)` with
+  `Game.damage_division_selector(game, controller, source, permanents, total,
+  unit) -> amounts`.
+- `ctx:search_remove_card_name(name)`, `ctx:return_source_to_field(dull)`.
+- Script data: `conditional_keywords = { { keyword = "Brave", min_damage = 6 } }`,
+  `all_jobs = true`,
+  `opponent_elements = { exclude = { "Light", "Dark" } }`.
+- `target:grant_trigger("attack", fn)` grants "gains 'When X attacks, ...'"
+  until end of turn; `fn` runs as that printed handler with the holder as
+  source.
+- `target:gain_special_abilities_of(other, free_once)`: copied Specials are
+  offered as `granted:<original ability id>` actions; conditions, windows,
+  `turn_only` and `min_controller_damage` still apply, and `free_once`
+  waives all costs (CP, Special discard, dull, sacrifice, put-into-Break-Zone)
+  for a single use.
 
 ## Applied-effect provenance (issue #69)
 

@@ -39,6 +39,8 @@ HANDLER_KEYS = {
     "on_attack": "attack",
     "on_attack_phase_start": "attack_phase_start",
     "on_block": "block",
+    # "When X is blocked": CardBlocked for each blocked attacking Forward.
+    "on_blocked": "blocked",
     "on_damage_opponent": "damage_opponent",
     "on_receive_damage": "receive_damage",
     "on_summon_cast": "summon_cast",

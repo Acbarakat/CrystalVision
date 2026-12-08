@@ -20,6 +20,10 @@ KEYWORD_LINE = re.compile(
     rf"\s*{_KEYWORD_NAMES}(?:[,\s]+{_KEYWORD_NAMES})*(?![\w])", re.I
 )
 KEYWORD_NAME = re.compile(_KEYWORD_NAMES, re.I)
+# Paragraph breaks and inline HTML in card text: some rows wrap their text in
+# ``<p>...</p>`` and break lines with ``<br />`` instead of ``[[br]]``.
+_PARAGRAPH_BREAK = re.compile(r"\[\[br\]\]|\n|<br\s*/?>", re.I)
+_HTML_TAG = re.compile(r"<[^>]+>")
 
 ELEMENT_MAP = {
     "火": "Fire",
@@ -125,11 +129,12 @@ class Card:
         Printed keywords occupy their own leading paragraph(s) ("Haste",
         "Brave (Attacking does not ...)", "Haste First Strike"). A keyword
         mentioned inside an ability sentence ("Fang gains First Strike until
-        the end of the turn") is not a printed keyword.
+        the end of the turn") is not a printed keyword. Inline HTML
+        (``<p>Haste<br />``) is ignored.
         """
         wanted = keyword.lower()
-        for paragraph in re.split(r"\[\[br\]\]|\n", self.text):
-            names = KEYWORD_LINE.match(paragraph)
+        for paragraph in _PARAGRAPH_BREAK.split(self.text):
+            names = KEYWORD_LINE.match(_HTML_TAG.sub("", paragraph))
             if names and wanted in {
                 name.lower() for name in KEYWORD_NAME.findall(names.group(0))
             }:

@@ -17,6 +17,7 @@ from .abilities import (
     ActivateAbility,
     PermanentRef,
     describe_activation,
+    find_granted_ability,
     sequential_target_selection,
 )
 from .actions import (
@@ -68,10 +69,18 @@ EX_BURST_OPTIONS = (
 
 def _activation_info(game: Game, action: ActivateAbility):
     try:
-        card = game.resolve_permanent(action.source).card
+        source = game.resolve_permanent(action.source)
     except (ValueError, AttributeError, IndexError):
-        card = None
-    return card, describe_activation(action.ability_id, card)
+        return None, describe_activation(action.ability_id, None)
+    granted = find_granted_ability(game, source, action.ability_id)
+    if granted is not None:
+        # A gained ability prints on the card it was copied from; a free
+        # use shows no cost.
+        info = describe_activation(granted.ability_id, granted.card)
+        if granted.free:
+            info = replace(info, cost="(no cost)")
+        return source.card, info
+    return source.card, describe_activation(action.ability_id, source.card)
 
 
 def action_group(game: Game, action: Action) -> str:
