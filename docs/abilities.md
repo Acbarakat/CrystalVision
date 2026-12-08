@@ -160,8 +160,13 @@ caster's own Summon cost reductions. See `docs/card-scripting.md`.
 
 The engine now supports party attacks, a simplified replacement hook for
 Knight's party damage prevention, and activation windows for abilities used
-while attacking or blocking. It still lacks general replacement effects beyond
-the optional Character-to-removal replacement hook, a full player-choice UI for
+while attacking or blocking. Damage records its dealer, so printed and granted
+"double the damage" replacements (Warrior of Light, Terra), "the Forward that
+took damage from X" triggers (Cid Highwind), a per-card "remove from the game
+instead of the Break Zone this turn" replacement (Bahamut) and "at the end of
+the turn" delayed abilities (Kefka) are shared primitives; see
+`docs/card-scripting.md`. It still lacks general replacement effects beyond
+these hooks, a full player-choice UI for
 searches and multi-target effects, and full response-priority stack windows.
 Scripts depending on those mechanics must be treated as incomplete until those
 shared rules are implemented.

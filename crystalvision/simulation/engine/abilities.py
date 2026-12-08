@@ -179,6 +179,8 @@ EVENT_NAMES = {
 # ``AppliedEffect.value`` labels for "other" temporary effects.
 CANNOT_BE_BROKEN = "Cannot be broken"
 NEXT_DAMAGE_ZERO = "Next damage becomes 0"
+DAMAGE_MULTIPLIER = "Damage replacement"
+REMOVE_INSTEAD_OF_BREAK_ZONE = "Removed from the game instead of Break Zone"
 ATTACK_LIMIT = "Attack limit"
 MUST_BLOCK = "Must block"
 LOSES_ABILITIES = "Loses all abilities"
@@ -389,8 +391,9 @@ class LuaTarget:
         self._record_effect("freezes")
 
     def deal_damage(self, amount: int) -> None:
+        """This ability's source deals damage (doubling replacements apply)."""
         requested = int(amount)
-        applied = self.game.deal_damage(self.permanent, requested)
+        applied = self.game.deal_damage(self.permanent, requested, source=self.source)
         self._record_effect(
             "deals damage to", f"[{requested} requested; {applied} applied]"
         )
@@ -436,6 +439,43 @@ class LuaTarget:
         self.permanent.must_block_attacker = attacker.permanent
         self._drop_records("other", MUST_BLOCK)
         self._provenance("other", value=MUST_BLOCK)
+
+    def grant_damage_multiplier(
+        self,
+        multiplier: int = 2,
+        min_cost: int | None = None,
+        duration: str | None = None,
+    ) -> None:
+        """Gain "If this deals damage to a Forward, double the damage".
+
+        ``min_cost`` limits it to Forwards of that cost or more; ``duration``
+        is "end_of_turn" (default) or "permanent".
+        """
+        multiplier = int(multiplier)
+        min_cost = int(min_cost) if min_cost is not None else None
+        expires = (
+            NO_EXPIRY
+            if (duration or "end_of_turn") in ("permanent", "indefinite")
+            else self.game.state.turn
+        )
+        self.permanent.damage_multipliers.append((multiplier, min_cost, expires))
+        self._provenance("other", value=DAMAGE_MULTIPLIER, expires_turn=expires)
+        self._record_effect(
+            "grants",
+            f"x{multiplier} damage to Forwards"
+            + (f" of cost {min_cost}+" if min_cost is not None else ""),
+        )
+
+    def remove_instead_of_break_zone(self) -> None:
+        """If this is put from the field into the Break Zone this turn,
+        remove it from the game instead (a replacement on this card only)."""
+        self.permanent.break_zone_removal_turn = self.game.state.turn
+        self._drop_records("other", REMOVE_INSTEAD_OF_BREAK_ZONE)
+        self._provenance("other", value=REMOVE_INSTEAD_OF_BREAK_ZONE)
+        self._record_effect("marks", "to be removed instead of put in Break Zone")
+
+    def is_on_field(self) -> bool:
+        return self._find_source() is not None
 
     def may_be_broken(self) -> bool:
         return self.permanent.cannot_break_turn != self.game.state.turn
@@ -523,6 +563,9 @@ class LuaTarget:
         )
 
     def destroy(self) -> None:
+        if self._find_source() is None:
+            # CR 11.8.17.3: an effect stops affecting a card that left its zone.
+            return
         if self.game.is_protected_from(
             self.permanent, "break", self.source, self.controller
         ):
@@ -1483,6 +1526,15 @@ class LuaEffectContext:
             target.permanent, self.controller, source, source.card.code
         )
 
+    def at_end_of_turn(self, handler) -> None:
+        """Generate "At the end of the turn, <handler>" (CR 11.8.17, 9.5.1.1).
+
+        ``handler(ctx)`` runs once in this turn's End Phase, before the hand
+        size discard and the removal of damage / until-end-of-turn effects,
+        even if this ability's source has left the field (CR 6.4.2).
+        """
+        self.game.schedule_end_of_turn(self.controller, self.source_card, handler)
+
     def own_forward_count(self) -> int:
         return len(self.game.state.players[self.controller].forwards)
 
@@ -2182,6 +2234,19 @@ class AbilityResolver:
                 and not any(candidate is event.source for candidate in permanents)
             ):
                 permanents = permanents + [event.source]
+            if isinstance(event, CardLeftField):
+                # A damage watcher broken in the same rule-process pass still
+                # sees this simultaneous zone move (CR 11.1.3 / 11.11.4).
+                for index, leaver in getattr(game, "rule_process_leavers", ()):
+                    if (
+                        index == player_index
+                        and leaver.abilities_suppressed_turn != game.state.turn
+                        and not leaver.auto_abilities_suppressed
+                        and not any(leaver is candidate for candidate in permanents)
+                    ):
+                        self._collect_damaged_forward_trigger(
+                            game, player_index, leaver, event
+                        )
             for permanent in permanents:
                 if (
                     permanent.abilities_suppressed_turn == game.state.turn
@@ -2201,6 +2266,9 @@ class AbilityResolver:
                             PendingAbility(definition, player_index, permanent, event)
                         )
 
+                self._collect_damaged_forward_trigger(
+                    game, player_index, permanent, event
+                )
                 lua_key = self._lua_key_for(permanent, event)
                 lua_handler = self._lua_handler(permanent, event)
                 if lua_handler is not None and self._trigger_applies(
@@ -2220,6 +2288,50 @@ class AbilityResolver:
                             lua_handler=lua_handler,
                         )
                     )
+
+    def _collect_damaged_forward_trigger(
+        self, game: Game, player_index: int, permanent: Permanent, event: GameEvent
+    ) -> None:
+        """Queue ``on_damaged_forward_break_zone`` for ``permanent``.
+
+        Trigger: "When the Forward that took damage from <this> is put from
+        the field into the Break Zone on the same turn". It fires once per
+        such Forward when it was damaged by ``permanent`` this turn.
+        """
+        if not (
+            isinstance(event, CardLeftField)
+            and event.zone == "break_zone"
+            and event.was_forward
+            and event.source is not permanent
+        ):
+            return
+        handler = self._lua_handler_named(permanent, "damaged_forward_break_zone")
+        if handler is None:
+            return
+        turn = game.state.turn
+        if not any(
+            dealt_turn == turn and dealer is permanent
+            for dealt_turn, dealer in event.source.damaged_by
+        ):
+            return
+        definition = AbilityDefinition(
+            id=f"{permanent.card.code}:damaged_forward_break_zone",
+            card_code=permanent.card.code,
+            trigger=CardLeftField,
+        )
+        self.stack.append(
+            PendingAbility(
+                definition, player_index, permanent, event, lua_handler=handler
+            )
+        )
+
+    @staticmethod
+    def _lua_handler_named(permanent: Permanent, event_name: str):
+        try:
+            from .scripting import get_registry
+        except ImportError:
+            return None
+        return get_registry().handler(permanent.card.code, event_name)
 
     def order_own_triggers(self, game: Game, controller: int, order: list[int]) -> None:
         """Reorder a controller's pending triggers (CR 11.8.7 any order).
