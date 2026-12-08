@@ -71,6 +71,20 @@ class FFTCGRender:
     def __init__(self, screen_height: int, render_mode: str) -> None:
         self.screen_height = screen_height
         self.render_mode = render_mode
+        # Hover inspection (issue #20). ``card_hit_rects`` holds one
+        # ``(pygame.Rect, card)`` per card drawn with its identity visible to
+        # the viewer, in draw (z) order; it is rebuilt by every
+        # ``render_game`` so removed cards never keep a stale rect.
+        self.card_hit_rects: list[tuple[pygame.Rect, Any]] = []
+        self.hover_preview = True
+        self.preview_height: int | None = None
+        self.last_preview_rect: pygame.Rect | None = None
+        # Visibility hook for the reveal-all / no-reveal work (issue #19).
+        # ``reveal_all`` (the current renderer behaviour) exposes both hands;
+        # otherwise only ``viewer``'s own hand is inspectable. Hidden zones
+        # (the deck) are never recorded for hover in either mode.
+        self.reveal_all = True
+        self.viewer: int | None = None
         # Fonts are needed for placeholders and labels; this does not
         # create a display, so rgb_array stays headless.
         pygame.font.init()
@@ -461,11 +475,199 @@ class FFTCGRender:
         font = self.get_font(os.path.join("font", "Minecraft.ttf"), size)
         self.screen.blit(font.render(str(text), True, color), (x, y))
 
-    def blit_card(self, card_code: str, x: int, y: int, height: int) -> int:
-        """Draw a card image scaled to ``height``; return its width."""
+    def blit_card(self, card_code: str, x: int, y: int, height: int, card=None) -> int:
+        """Draw a card image scaled to ``height``; return its width.
+
+        Pass ``card`` (only for a card whose identity the viewer may see) to
+        record its hit rectangle for hover inspection.
+        """
+        return self.blit_card_rect(card_code, x, y, height, card).width
+
+    def blit_card_rect(
+        self, card_code: str, x: int, y: int, height: int, card=None
+    ) -> pygame.Rect:
+        """Draw a card image scaled to ``height``; return its screen rect.
+
+        The rect is taken from the actual rendered image size. When ``card``
+        is given, ``(rect, card)`` is appended to ``card_hit_rects``.
+        """
         img = self.get_scaled_card_image(card_code, height)
         self.screen.blit(img, (x, y))
-        return img.get_width()
+        rect = img.get_rect(topleft=(x, y))
+        if card is not None:
+            self.card_hit_rects.append((rect, card))
+        return rect
+
+    # ------------------------------------------------------------------
+    # Hover inspection (issue #20)
+    # ------------------------------------------------------------------
+    PUBLIC_HOVER_ZONES = frozenset(
+        {"backups", "forwards", "monsters", "damage_zone", "break_zone"}
+    )
+
+    def hover_identity_visible(self, player_index: int, zone: str) -> bool:
+        """Whether cards in ``zone`` of ``player_index`` may be inspected.
+
+        Public zones are always inspectable. Hands are inspectable under
+        reveal-all, or for the viewer's own hand. Anything else (the deck)
+        never records an identity, so hover cannot leak it.
+        """
+        if zone in self.PUBLIC_HOVER_ZONES:
+            return True
+        if zone == "hand":
+            return self.reveal_all or self.viewer == player_index
+        return False
+
+    def clear_hover(self) -> None:
+        """Forget all recorded hit rects and the last preview rect."""
+        self.card_hit_rects = []
+        self.last_preview_rect = None
+
+    def resize(self, screen_height: int) -> None:
+        """Change the screen size; drops cached geometry and hit rects."""
+        self.screen_height = screen_height
+        for name in ("screen", "screen_width", "tile_size"):
+            self.__dict__.pop(name, None)
+        # Scaled images depend on ``tile_size``.
+        type(self).get_scaled_card_image.cache_clear()
+        self.clear_hover()
+
+    def card_at(self, pos) -> Any:
+        """Return the topmost recorded card under ``pos`` (or ``None``)."""
+        if pos is None:
+            return None
+        for rect, card in reversed(self.card_hit_rects):
+            if rect.collidepoint(pos):
+                return card
+        return None
+
+    def default_preview_height(self) -> int:
+        """Preview image height: ``preview_height`` or ~45% of the screen.
+
+        Clamped so the overlay (image + 10px padding) fits inside a 12px
+        screen margin.
+        """
+        margin, pad = 12, 10
+        height = self.preview_height or max(180, int(self.screen_height * 0.45))
+        return max(1, min(height, self.screen_height - 2 * (margin + pad)))
+
+    def render_hover_preview_at(self, pos) -> pygame.Rect | None:
+        """Draw the hover preview for the card under ``pos``, if any."""
+        self.last_preview_rect = None
+        if not self.hover_preview:
+            return None
+        card = self.card_at(pos)
+        if card is None:
+            return None
+        return self.render_hover_preview(card, pos)
+
+    def render_hover_preview(self, card, pos=None) -> pygame.Rect:
+        """Draw an enlarged, aspect-preserving preview of ``card``.
+
+        ``card`` must come from ``card_hit_rects`` (i.e. it was drawn with
+        its identity visible). The overlay is clamped to the screen and
+        placed beside the cursor where possible. Returns the overlay rect.
+        """
+        screen = self.screen
+        screen_rect = screen.get_rect()
+        margin, pad = 12, 10
+        height = self.default_preview_height()
+        # Copy: the cached scaled surface is shared and must stay immutable.
+        image = self.get_scaled_card_image(card.code, height).copy()
+        max_image_width = screen_rect.width - 2 * margin - 2 * pad
+        if image.get_width() > max_image_width:
+            ratio = max_image_width / image.get_width()
+            image = pygame.transform.smoothscale(
+                image,
+                (max(1, max_image_width), max(1, int(image.get_height() * ratio))),
+            )
+        image_w, image_h = image.get_size()
+
+        info_w = min(380, screen_rect.width - 2 * margin - image_w - 3 * pad)
+        show_info = info_w >= 160
+        overlay_w = image_w + 2 * pad + ((info_w + pad) if show_info else 0)
+        overlay_h = image_h + 2 * pad
+        overlay = pygame.Rect(0, 0, overlay_w, overlay_h)
+
+        bounds = screen_rect.inflate(-2 * margin, -2 * margin)
+        if pos is None:
+            overlay.center = screen_rect.center
+        else:
+            px, py = pos
+            overlay.centery = py
+            overlay.left = px + 24
+            if overlay.right > bounds.right:
+                overlay.right = px - 24
+        fits = overlay.w <= bounds.w and overlay.h <= bounds.h
+        overlay.clamp_ip(bounds if fits else screen_rect)
+        if pos is not None and overlay.collidepoint(pos):
+            # Clamping pushed the overlay onto the cursor: try above/below.
+            above = overlay.copy()
+            above.bottom = pos[1] - 24
+            below = overlay.copy()
+            below.top = pos[1] + 24
+            for candidate in (above, below):
+                if screen_rect.contains(candidate):
+                    overlay = candidate
+                    break
+
+        panel = pygame.Surface(overlay.size, pygame.SRCALPHA)
+        panel.fill((8, 14, 20, 238))
+        screen.blit(panel, overlay.topleft)
+        pygame.draw.rect(screen, (214, 177, 92), overlay, 2, border_radius=6)
+        image_pos = (overlay.x + pad, overlay.y + pad)
+        screen.blit(image, image_pos)
+        pygame.draw.rect(
+            screen, (245, 220, 150), pygame.Rect(image_pos, image.get_size()), 1
+        )
+
+        if show_info:
+            info = pygame.Rect(
+                overlay.x + image_w + 2 * pad, overlay.y + pad, info_w, image_h
+            )
+            previous_clip = screen.get_clip()
+            screen.set_clip(info.clip(previous_clip))
+            try:
+                self._render_preview_info(card, info)
+            finally:
+                screen.set_clip(previous_clip)
+
+        self.last_preview_rect = overlay
+        return overlay
+
+    def _render_preview_info(self, card, rect: pygame.Rect) -> None:
+        """Readable printed-card metadata beside the enlarged image."""
+        gold, light = (245, 220, 150), (225, 225, 230)
+        y = rect.y
+        y += self.render_fftcg_markup(
+            f"{getattr(card, 'name', '')}", rect.x, y, rect.width, 20, gold
+        )
+        elements = "/".join(getattr(card, "elements", ()) or ()) or "Colorless"
+        lines = [
+            str(getattr(card, "code", "")),
+            f"{getattr(card, 'card_type', '')} - {elements}",
+            f"Cost {getattr(card, 'cost', 0)}",
+        ]
+        if getattr(card, "card_type", "") == "Forward" or getattr(card, "power", 0):
+            lines.append(f"Power {getattr(card, 'power', 0):,}")
+        flags = [
+            label
+            for attr, label in (
+                ("ex_burst", "EX Burst"),
+                ("sability", "Special"),
+                ("limit_break", "Limit Break"),
+            )
+            if getattr(card, attr, False)
+        ]
+        if flags:
+            lines.append(" / ".join(flags))
+        for line in lines:
+            self.blit_text(line, rect.x, y, size=16, color=light)
+            y += 20
+        text = getattr(card, "text", "") or ""
+        if text:
+            y += 4
+            self.render_fftcg_markup(text, rect.x, y, rect.width, 15, light)
 
     @cached_property
     def markup_icon_dir(self) -> str:
@@ -759,7 +961,18 @@ class FFTCGRender:
 
     @cache
     def get_scaled_card_image(self, card_code: str, height: int) -> pygame.Surface:
-        """Cache the display-sized card surface used by engine board rows."""
+        """Cache the display-sized card surface used by engine board rows.
+
+        The returned surface is shared: callers that draw on it must copy it.
+        Heights above the board tile size (hover previews) are scaled from
+        the source artwork/placeholder so they are genuinely enlarged.
+        """
+        if height > self.tile_size:
+            source = self.get_card_source(card_code)
+            ratio = height / source.get_height()
+            return pygame.transform.smoothscale(
+                source, (max(1, int(source.get_width() * ratio)), height)
+            )
         img = self.get_card_image(card_code)
         ratio = height / img.get_height()
         return pygame.transform.smoothscale(
@@ -772,13 +985,19 @@ class FFTCGRender:
             return self.screen_height - distance - height
         return distance
 
-    def render_game(self, state, power_of=None) -> None:
+    def render_game(self, state, power_of=None, hover_pos=None) -> None:
         """Render a ``GameState`` from the basic engine.
 
         ``power_of`` (normally ``Game.power_of``) supplies each Forward's
         current power including continuous field bonuses; without it the
         stored printed power + temporary bonus is shown.
+
+        Every call rebuilds ``card_hit_rects``. When ``hover_pos`` is given
+        and lands on an inspectable card, an enlarged preview is drawn last.
+        Callers that draw further overlays should instead call
+        ``render_hover_preview_at`` themselves after those overlays.
         """
+        self.clear_hover()
         bg_color = (7, 99, 36)
         white = (255, 255, 255)
         self.screen.fill(bg_color)
@@ -808,6 +1027,8 @@ class FFTCGRender:
         header_box = pygame.Rect(0, self.screen_height // 2 - 20, self.screen_width, 40)
         pygame.draw.rect(self.screen, (10, 35, 28), header_box)
         self.blit_text(header, 16, header_box.y + 8, size=22, color=(245, 220, 150))
+        if hover_pos is not None:
+            self.render_hover_preview_at(hover_pos)
 
     def render_engine_player(self, i: int, player, state, power_of=None) -> None:
         marker = "  <- turn" if state.turn_player == i else ""
@@ -821,10 +1042,11 @@ class FFTCGRender:
         # Hand
         y = self._row_y(i, 42, 84)
         x = 20
+        hand_visible = self.hover_identity_visible(i, "hand")
         for card in player.hand:
             x += 36
             card_x = x
-            self.blit_card(card.code, card_x, y, 84)
+            self.blit_card(card.code, card_x, y, 84, card if hand_visible else None)
             self.render_card_cost_icons(card, card_x + 2, y + 2, 84)
 
         # Field
@@ -838,9 +1060,17 @@ class FFTCGRender:
             y = self._row_y(i, distance, height)
             self.blit_text(label, 10, y + height // 3, size=18, color=(200, 200, 200))
             x = 120
+            zone = label.lower()
+            visible = self.hover_identity_visible(i, zone)
             for permanent in permanents:
                 card_x = x
-                width = self.blit_card(permanent.card.code, card_x, y, height)
+                width = self.blit_card(
+                    permanent.card.code,
+                    card_x,
+                    y,
+                    height,
+                    permanent.card if visible else None,
+                )
                 self.render_card_cost_icons(permanent.card, card_x + 2, y + 2, height)
                 if permanent.card.is_forward:
                     # Number only: a "POWER" prefix overflowed the card width
@@ -875,19 +1105,28 @@ class FFTCGRender:
         # Damage zone, deck and break zone near the center line
         y = self._row_y(i, distance + 6, 60)
         x = 20
+        damage_visible = self.hover_identity_visible(i, "damage_zone")
         for card in player.damage_zone:
             x += 24
-            self.blit_card(card.code, x, y, 54)
+            self.blit_card(card.code, x, y, 54, card if damage_visible else None)
         self.blit_text(f"Damage ({player.damage})", x + 60, y + 18, size=20)
 
         deck_x = self.screen_width - 300
         if player.deck:
+            # Hidden zone: drawn as today, but never recorded for hover.
             self.blit_card(player.deck[0].code, deck_x, y, 54)
         self.blit_text(f"Deck ({len(player.deck)})", deck_x, y + 58, size=18)
 
         break_x = self.screen_width - 160
         if player.break_zone:
-            self.blit_card(player.break_zone[-1].code, break_x, y, 54)
+            top = player.break_zone[-1]
+            self.blit_card(
+                top.code,
+                break_x,
+                y,
+                54,
+                top if self.hover_identity_visible(i, "break_zone") else None,
+            )
         self.blit_text(f"Break ({len(player.break_zone)})", break_x, y + 58, size=18)
 
 
