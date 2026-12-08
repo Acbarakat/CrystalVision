@@ -236,6 +236,46 @@ supports `remove_all_forwards_from_game`, `put_top_card_on_bottom`, and targets
 support `remove_from_game`. Cards with `replace_break_zone_with_removal = true`
 can replace Character moves to the Break Zone through the optional-effect
 selector.
+
+**Damage replacement, damage tracking and delayed effects (issue #34).**
+Damage now carries its dealer: `Game.deal_damage(permanent, amount,
+source=None)` takes the dealing Character, a party (sequence of Characters)
+or a Summon/`None`. Target `deal_damage` passes the ability's source (damage
+from a Character's ability is dealt by that Character); battle damage passes
+the attacker, the party members or the blocker.
+
+- `damage_replacements = { { multiplier = 2, min_cost = 4 } }` is a printed
+  "If X deals damage to a Forward [of cost N or more], double the damage
+  instead" (1-005R Warrior of Light). `target:grant_damage_multiplier(mult,
+  min_cost, duration)` grants the same replacement until end of turn (1-047R
+  Terra's Magic Charge) and is listed in applied effects. Both apply only to
+  Forward targets while the dealer is on the field with its abilities, once
+  per replacement (CR 11.12.5.5); a party's damage is doubled as one attack
+  (CR 15.1.1.9.1). Receiving-side "becomes 0" replacements (Gordon, Minwu,
+  Knight) are applied first (CR 11.12.5.7: the damaged card's controller
+  orders replacements; prevention first never deals more damage).
+- `target:remove_instead_of_break_zone()` marks a permanent: if it is put
+  from the field into the Break Zone this turn (broken or otherwise), it is
+  removed from the game instead (1-018L Bahamut). It is mandatory, applies
+  before the optional `replace_break_zone_with_removal` hook, and does not
+  follow the card to a new object.
+- `on_damaged_forward_break_zone(ctx)` is the trigger "When the Forward that
+  took damage from X is put from the field into the Break Zone on the same
+  turn" (1-072R/1-073C Cid Highwind). The engine records every damage event a
+  Forward actually took (`Permanent.damaged_by`, cleared at end of turn); the
+  trigger goes on the stack for X's controller when such a Forward reaches
+  the Break Zone. X must be on the field then, except that a source broken
+  in the same rule-process pass still sees the move (rule processes break
+  simultaneously, CR 11.1.3). Removal or return to hand does not trigger it.
+- `ctx:at_end_of_turn(function(ctx) ... end)` generates an "At the end of the
+  turn, ..." delayed auto-ability (CR 11.8.17) resolved at the start of the
+  End Phase, before the hand-size discard and before damage and
+  until-end-of-turn effects are removed (CR 9.5.1.1-.3), even if its source
+  left the field. Triggers it causes resolve in that End Phase. Targets
+  captured in the closure stop being affected once they leave the field
+  (`target:destroy()` and `target:is_on_field()` check this, CR 11.8.17.3;
+  1-104H Kefka).
+
 The Lua layer remains trusted first-party code, and these additions do not
 change the sandboxing limitations above.
 

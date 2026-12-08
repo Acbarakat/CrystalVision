@@ -51,9 +51,11 @@ from .abilities import (
     NO_EXPIRY,
     ATTACK_LIMIT,
     CANNOT_BE_BROKEN,
+    DAMAGE_MULTIPLIER,
     LOSES_ABILITIES,
     MUST_BLOCK,
     NEXT_DAMAGE_ZERO,
+    REMOVE_INSTEAD_OF_BREAK_ZONE,
     TEMPORARY_FORWARD,
     activated_actions,
     has_keyword,
@@ -124,6 +126,12 @@ class GameRules:
 
 def _is_light_or_dark(card: Card) -> bool:
     return bool(set(card.elements) & LIGHT_DARK)
+
+
+def _damage_multiplier_label(multiplier: int, min_cost: int | None) -> str:
+    verb = "Doubles" if multiplier == 2 else f"Multiplies by {multiplier}"
+    target = "Forwards" if min_cost is None else f"Forwards of cost {min_cost}+"
+    return f"{verb} damage it deals to {target}"
 
 
 def _forward_label(permanent: Permanent) -> str:
@@ -249,6 +257,13 @@ class Game:
         self.delayed_break_watches: list[
             tuple[int, Permanent, int, Permanent, str]
         ] = []
+        # "At the end of the turn, ..." delayed auto-abilities (CR 11.8.17,
+        # 9.5.1.1): (turn, controller, source, Lua handler).
+        self.end_of_turn_effects: list[tuple[int, int, Permanent | Card, object]] = []
+        # Permanents broken together in the current rule-process pass, with
+        # their controller, so abilities that watch another card leave the
+        # field still see sources that left simultaneously (CR 11.1.3).
+        self.rule_process_leavers: list[tuple[int, Permanent]] = []
         if auto_start:
             self.start()
 
@@ -601,6 +616,15 @@ class Game:
             rows.append((CANNOT_BE_BROKEN, CANNOT_BE_BROKEN, this_turn))
         if permanent.next_damage_zero_turn == turn:
             rows.append((NEXT_DAMAGE_ZERO, NEXT_DAMAGE_ZERO, this_turn))
+        for multiplier, min_cost, expires in permanent.damage_multipliers:
+            if expires < turn:
+                continue
+            label = _damage_multiplier_label(multiplier, min_cost)
+            rows.append((DAMAGE_MULTIPLIER, label, self._expiry_fields(expires)))
+        if permanent.break_zone_removal_turn == turn:
+            rows.append(
+                (REMOVE_INSTEAD_OF_BREAK_ZONE, REMOVE_INSTEAD_OF_BREAK_ZONE, this_turn)
+            )
         if permanent.abilities_suppressed_turn == turn:
             rows.append((LOSES_ABILITIES, LOSES_ABILITIES, this_turn))
         limit = permanent.attack_limit
@@ -841,6 +865,52 @@ class Game:
         self.delayed_break_watches.append(
             (self.state.turn, target, controller, source, card_code)
         )
+
+    def schedule_end_of_turn(
+        self, controller: int, source: Permanent | Card, handler
+    ) -> None:
+        """Generate an "at the end of the turn, ..." delayed auto-ability.
+
+        CR 11.8.17.4-.5: the source/controller are those of the generating
+        Summon or ability at resolution; it triggers once, this turn.
+        """
+        self.end_of_turn_effects.append((self.state.turn, controller, source, handler))
+
+    def _resolve_end_of_turn_effects(self) -> None:
+        """Resolve this turn's end-of-turn delayed abilities (CR 9.5.1.1).
+
+        Turn player's first, each in generation order; effects generated
+        while resolving (same turn) are resolved in the same pass.
+        """
+        turn = self.state.turn
+        active = self.state.turn_player
+        while not self.over:
+            due = [entry for entry in self.end_of_turn_effects if entry[0] == turn]
+            if not due:
+                return
+            self.end_of_turn_effects = [
+                entry for entry in self.end_of_turn_effects if entry[0] != turn
+            ]
+            due.sort(key=lambda entry: entry[1] != active)
+            for _turn, controller, source, handler in due:
+                if self.over:
+                    return
+                run_lua_effect(self, handler, controller, source)
+                self._drain_end_phase_triggers()
+
+    def _drain_end_phase_triggers(self) -> None:
+        """Rule processes, then resolve queued auto-abilities (CR 9.5.1.4).
+
+        No Summon or action/special ability can be used in the End Phase, so
+        nothing can respond: triggers resolve in stack order even inside
+        :meth:`apply`, instead of leaking into the next turn's priority.
+        """
+        resolver = self.ability_resolver
+        while not self.over:
+            self._apply_rule_processes()
+            if not resolver.stack:
+                return
+            resolver.resolve_pending(self, resolver.stack.pop())
 
     def _resolve_break_watches(self, event: CardLeftField) -> None:
         if event.zone != "break_zone":
@@ -2123,6 +2193,14 @@ class Game:
         state = self.state
         player = self.active_player()
 
+        # 9.5.1.1: "at the end of the turn" delayed auto-abilities resolve
+        # before the hand-size discard and before damage / until-end-of-turn
+        # effects are removed.
+        state.phase = Phase.END
+        self._resolve_end_of_turn_effects()
+        if self.over:
+            return
+
         # End phase: discard down to the hand limit, then remove damage from
         # all field cards (9.5.1). The controller chooses discards; this basic
         # engine discards the last cards in hand.
@@ -2146,6 +2224,12 @@ class Game:
                 if permanent.abilities_suppressed_turn == state.turn:
                     permanent.abilities_suppressed_turn = None
                 permanent.once_per_turn_used.clear()
+                permanent.damage_multipliers = [
+                    grant
+                    for grant in permanent.damage_multipliers
+                    if grant[2] > state.turn
+                ]
+                permanent.damaged_by.clear()
                 permanent.temporary_keywords = {
                     keyword: expires
                     for keyword, expires in permanent.temporary_keywords.items()
@@ -2154,6 +2238,9 @@ class Game:
                 self._prune_effect_records(permanent)
         self.delayed_break_watches = [
             watch for watch in self.delayed_break_watches if watch[0] > state.turn
+        ]
+        self.end_of_turn_effects = [
+            entry for entry in self.end_of_turn_effects if entry[0] > state.turn
         ]
 
         state.phase = Phase.END
@@ -2299,6 +2386,21 @@ class Game:
         was_forward: bool = False,
     ) -> None:
         """Emit CardLeftField after a permanent has left the field."""
+        if (
+            zone == "break_zone"
+            and permanent.break_zone_removal_turn == self.state.turn
+            and permanent.card in player.break_zone
+        ):
+            # Mandatory per-card replacement ("if it is put from the field
+            # into the Break Zone this turn, remove it from the game
+            # instead", CR 11.12.5); applied before optional global ones.
+            player.break_zone.remove(permanent.card)
+            player.removed_from_game.append(permanent.card)
+            zone = "removed_from_game"
+            self.state.record(
+                f"{permanent.card.code} is removed from the game instead of "
+                "being put into the Break Zone"
+            )
         if zone == "break_zone" and permanent.card.card_type != "Summon":
             try:
                 from .scripting import get_registry
@@ -2350,11 +2452,15 @@ class Game:
         self._break(player, permanent)
 
     def _deal_forward_damage(
-        self, permanent: Permanent, amount: int, source: str
+        self,
+        permanent: Permanent,
+        amount: int,
+        source: str,
+        dealers: Sequence[Permanent] = (),
     ) -> int:
         """Deal + log damage received by a Forward, including prevented attempts."""
         requested = int(amount)
-        applied = self.deal_damage(permanent, requested)
+        applied = self.deal_damage(permanent, requested, source=tuple(dealers))
         if permanent.is_forward:
             source_label = source or "unknown source"
             target_label = _forward_label(permanent)
@@ -2364,8 +2470,58 @@ class Game:
             )
         return applied
 
-    def deal_damage(self, permanent: Permanent, amount: int) -> int:
-        """Deal effect damage after applying the per-turn prevention shield."""
+    @staticmethod
+    def _damage_dealers(source) -> tuple[Permanent, ...]:
+        """Characters dealing damage: one Permanent, a party, or none."""
+        if isinstance(source, Permanent):
+            return (source,)
+        if isinstance(source, (tuple, list)):
+            return tuple(item for item in source if isinstance(item, Permanent))
+        return ()
+
+    def _damage_multiplier(
+        self, dealers: tuple[Permanent, ...], permanent: Permanent
+    ) -> int:
+        """Product of "double the damage" replacements of the dealers.
+
+        Printed (script ``damage_replacements``) and granted
+        (``Permanent.damage_multipliers``) replacements of every dealing
+        Character still on the field with its abilities apply once each
+        (CR 11.12.5.5). A party deals its damage as one Forward
+        (CR 15.1.1.9.1), so a member's replacement doubles the party's damage.
+        """
+        if not permanent.is_forward:
+            return 1
+        turn = self.state.turn
+        cost = permanent.card.cost
+        factor = 1
+        for dealer in dealers:
+            if dealer.abilities_suppressed_turn == turn or not self._is_on_field(
+                dealer
+            ):
+                continue
+            script = self._script_for(dealer)
+            printed = script.damage_replacements if script is not None else ()
+            for replacement in printed:
+                if replacement.min_cost is None or cost >= replacement.min_cost:
+                    factor *= replacement.multiplier
+            for multiplier, min_cost, expires in dealer.damage_multipliers:
+                if expires >= turn and (min_cost is None or cost >= min_cost):
+                    factor *= multiplier
+        return factor
+
+    def deal_damage(self, permanent: Permanent, amount: int, source=None) -> int:
+        """Deal damage to a field permanent; returns the damage applied.
+
+        ``source`` is the dealing Character (a ``Permanent``), a party
+        (sequence of Permanents) or a Summon / unknown (no dealer). The
+        receiving side's damage-to-0 replacements are applied to the dealt
+        amount first and the dealers' "double the damage" replacements
+        after: CR 11.12.5.7 lets the receiving card's controller order
+        them, and prevention first never yields more damage. Damage a
+        Forward actually takes is remembered per dealer for this turn.
+        """
+        dealers = self._damage_dealers(source)
         if amount <= 0:
             return 0
         if permanent.next_damage_zero_turn == self.state.turn:
@@ -2392,7 +2548,11 @@ class Game:
             and amount < self.power_of(permanent)
         ):
             return 0
+        amount *= self._damage_multiplier(dealers, permanent)
         permanent.damage += amount
+        if permanent.is_forward:
+            for dealer in dealers:
+                permanent.damaged_by.append((self.state.turn, dealer))
         return amount
 
     def become_forward(
@@ -2584,6 +2744,9 @@ class Game:
             )
             return f"party attack by {contributions}"
 
+        def attack_dealers() -> tuple[Permanent, ...]:
+            return tuple(member for member, _amount in attack_damage_details())
+
         def blocker_target() -> Permanent | None:
             living = [
                 member
@@ -2597,24 +2760,30 @@ class Game:
             if target is None or not self._is_on_field(blocker):
                 return
             self._deal_forward_damage(
-                target, self.power_of(blocker), _forward_label(blocker)
+                target, self.power_of(blocker), _forward_label(blocker), (blocker,)
             )
 
         if atk_first and blk_first:
-            self._deal_forward_damage(blocker, attack_damage(), attack_damage_source())
+            self._deal_forward_damage(
+                blocker, attack_damage(), attack_damage_source(), attack_dealers()
+            )
             blocker_hits()
         elif atk_first:
-            self._deal_forward_damage(blocker, attack_damage(), attack_damage_source())
+            self._deal_forward_damage(
+                blocker, attack_damage(), attack_damage_source(), attack_dealers()
+            )
             if not self.is_broken(blocker):
                 blocker_hits()
         elif blk_first:
             blocker_hits()
             if any(not self.is_broken(member) for member in members):
                 self._deal_forward_damage(
-                    blocker, attack_damage(), attack_damage_source()
+                    blocker, attack_damage(), attack_damage_source(), attack_dealers()
                 )
         else:
-            self._deal_forward_damage(blocker, attack_damage(), attack_damage_source())
+            self._deal_forward_damage(
+                blocker, attack_damage(), attack_damage_source(), attack_dealers()
+            )
             blocker_hits()
 
     def _clear_combat(self) -> None:
@@ -2772,13 +2941,25 @@ class Game:
         if self.over:
             return
 
-        for player in self.state.players:
-            for permanent in list(self._all_permanents(player)):
-                if (
-                    self.is_broken(permanent)
-                    and permanent.cannot_break_turn != self.state.turn
-                ):
-                    self._break(player, permanent)
+        # CR 11.1.3: everything broken at this check breaks simultaneously;
+        # repeat while those breaks produce new rule processes.
+        while not self.over:
+            batch = [
+                (index, permanent)
+                for index, player in enumerate(self.state.players)
+                for permanent in self._all_permanents(player)
+                if self.is_broken(permanent)
+                and permanent.cannot_break_turn != self.state.turn
+            ]
+            if not batch:
+                break
+            previous = self.rule_process_leavers
+            self.rule_process_leavers = previous + batch
+            try:
+                for index, permanent in batch:
+                    self._break(self.state.players[index], permanent)
+            finally:
+                self.rule_process_leavers = previous
 
         defeated = [
             index

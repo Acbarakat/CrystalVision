@@ -126,6 +126,17 @@ class Permanent:
     once_per_turn_used: dict[str, int] = field(default_factory=dict)
     named_element: str | None = None
     named_element_turn: int | None = None
+    # Granted damage replacements ("X gains 'If X deals damage to a Forward,
+    # double the damage'"): (multiplier, min target cost or None, expiry turn).
+    damage_multipliers: list[tuple[int, int | None, int]] = field(default_factory=list)
+    # "If it is put from the field into the Break Zone this turn, remove it
+    # from the game instead": the turn the replacement applies to.
+    break_zone_removal_turn: int | None = None
+    # (turn, dealer) for every Forward-damage event this permanent took, so
+    # "the Forward that took damage from X" can be checked later this turn.
+    damaged_by: list[tuple[int, Permanent]] = field(
+        default_factory=list, compare=False, repr=False
+    )
     # Provenance of temporary applied effects (issue #69), appended where
     # they are applied and pruned with the fields they describe. The fields
     # above stay authoritative; records only say who applied what.
