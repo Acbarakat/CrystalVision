@@ -65,7 +65,6 @@ from .abilities import (
     static_keyword_grants,
     temporary_keyword_active,
     _card_name_matches,
-    _lua_registry,
     lua_ability_for_action,
     resolve_activation,
     run_lua_effect,
@@ -1404,9 +1403,7 @@ class Game:
             list(range(len(player.backups))) if spec.sacrifice_backup else [None]
         )
         cost_discard_indices: list[int | None] = (
-            list(range(len(player.hand)))
-            if spec.discard_cost
-            else [None]  # type: ignore[list-item]
+            list(range(len(player.hand))) if spec.discard_cost else [None]  # type: ignore[list-item]
         )
         options: list[Payment] = []
         for backup_count in range(len(backups) + 1):
