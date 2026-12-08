@@ -694,3 +694,133 @@ def test_cli_visibility_flags(pg, monkeypatch):
     assert seen[0]["reveal_all"] is False and seen[0]["viewer"] == 0
     assert seen[1]["reveal_all"] is False and seen[1]["viewer"] == 1
     assert seen[2]["reveal_all"] is True
+
+
+# ----------------------------------------------------------------------
+# Per-seat AI visibility toggle (PettingZoo rendering only)
+# ----------------------------------------------------------------------
+def _env(reveal_all, viewer=None):
+    pytest.importorskip("pettingzoo")
+    from crystalvision.simulation.envs.pettingzoo import env
+
+    from .test_simulation_ui import make_deck
+
+    aec = env(
+        [make_deck("A"), make_deck("B")],
+        render_mode="rgb_array",
+        seed=3,
+        reveal_all=reveal_all,
+        viewer=viewer,
+    )
+    aec.reset(seed=3)
+    return aec
+
+
+def _frames_differ_on_hidden(reveal_all, viewer):
+    """Whether changing ``viewer``'s hidden cards changes its rendered frame."""
+    frames = []
+    for tag in "XY":
+        aec = _env(reveal_all, viewer)
+        swap_hidden(aec.game, viewer, tag)
+        frames.append(aec.render().copy())
+        aec.close()
+    return not np.array_equal(*frames)
+
+
+@pytest.mark.parametrize(
+    "reveal_all",
+    [{0}, (0,), ["player_0"], {"player_0": True, "player_1": False}, {0: True}],
+)
+def test_per_seat_reveal_is_asymmetric(pg, monkeypatch, reveal_all):
+    # Seat 0 toggled on sees the opponent hand + decks ...
+    assert _frames_differ_on_hidden(reveal_all, 0)
+    # ... while seat 1 keeps the rules view.
+    assert not _frames_differ_on_hidden(reveal_all, 1)
+
+    aec = _env(reveal_all, 1)
+    aec.render()
+    inner = aec.renderer.inner
+    assert inner.reveal_all is False and inner.viewer == 1
+    codes, cards, texts = install_spies(inner, monkeypatch)
+    aec.render()
+    assert_no_leak(hidden_cards(aec.game, 1), codes, cards, texts)
+    aec.close()
+
+    aec = _env(reveal_all, 0)
+    aec.render()
+    inner = aec.renderer.inner
+    assert inner.reveal_all is True and inner.viewer == 0
+    codes, _cards, _texts = install_spies(inner, monkeypatch)
+    aec.render()
+    assert {c.code for c in aec.game.state.players[1].hand} <= set(codes)
+    aec.close()
+
+
+def test_per_seat_reveal_other_way_round(pg):
+    for spec in ({1}, {"player_1": True}):
+        assert _frames_differ_on_hidden(spec, 1)
+        assert not _frames_differ_on_hidden(spec, 0)
+
+
+def test_per_seat_reveal_follows_the_acting_agent(pg):
+    """Without a fixed viewer each frame uses the acting seat's toggle."""
+    aec = _env({0, 1})  # both seats on via a set
+    aec.render()
+    assert aec.renderer.inner.reveal_all is True
+    aec.close()
+    aec = _env(set())
+    seat = aec.possible_agents.index(aec.agent_selection)
+    aec.close()
+    for spec, expected in (({seat}, True), ({1 - seat}, False)):
+        aec = _env(spec)
+        aec.render()
+        assert aec.renderer.inner.viewer == seat
+        assert aec.renderer.inner.reveal_all is expected
+        aec.close()
+
+
+def test_plain_bool_reveal_all_unchanged(pg):
+    from crystalvision.simulation.envs.pettingzoo import reveal_seats
+
+    assert reveal_seats(True) == {0, 1} and reveal_seats(False) == frozenset()
+    for viewer in (0, 1):
+        assert _frames_differ_on_hidden(True, viewer)
+        assert not _frames_differ_on_hidden(False, viewer)
+    default = _env(False)
+    assert default.reveal_seats == frozenset()
+    default.close()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {2},
+        {-1},
+        {"player_9"},
+        {True},
+        {0.0},
+        {"player_0": 1},  # values must be bool
+        {0: True, "player_0": False},  # conflicting entries for one seat
+        "player_0",  # bare string is ambiguous
+        None,
+        3,
+    ],
+)
+def test_invalid_per_seat_reveal_rejected(pg, bad):
+    pytest.importorskip("pettingzoo")
+    from crystalvision.simulation.envs.pettingzoo import env
+
+    from .test_simulation_ui import make_deck
+
+    with pytest.raises(ValueError):
+        env([make_deck("A"), make_deck("B")], reveal_all=bad)
+
+
+def test_per_seat_toggle_leaves_observations_unchanged(pg):
+    hidden, full = _env(False), _env({0, 1})
+    for agent in hidden.possible_agents:
+        a, b = hidden.observe(agent), full.observe(agent)
+        assert np.array_equal(a["observation"], b["observation"])
+        assert np.array_equal(a["action_mask"], b["action_mask"])
+    hidden.close()
+    full.close()

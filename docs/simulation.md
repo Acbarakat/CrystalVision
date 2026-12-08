@@ -275,6 +275,28 @@ source names, so later zone displays (issue #29) can reuse it.
   env (`env(..., reveal_all=False, viewer=None)`) renders each frame for the
   seat of the agent currently selected to act, or a fixed `viewer` (seat
   index or agent name). AEC observations and action masks are unchanged.
+- Per-seat AI toggle (PettingZoo): `reveal_all` also accepts the seats whose
+  views see everything, as a set/tuple of seats or agent names
+  (`reveal_all={"player_0"}`) or a seat/name -> bool mapping
+  (`{"player_0": True, "player_1": False}`). A frame drawn for a toggled seat
+  is reveal-all; any other seat gets the CR v3.3 no-reveal view from the
+  same shared policy. Plain `True`/`False` still mean every seat / no seat,
+  and the default is no seat. Use it to compare a full-information
+  (training/debug) view against the rules information-set view for an AI
+  seat. The human viewer in `PygameUI` and the CLI is unaffected (no-reveal
+  for the human seat unless `--reveal-all`). The CLI's global `--reveal-all`
+  is unchanged: its pygame board is a single view, so a per-seat toggle
+  belongs to the env.
+- **Boundary:** the toggle changes rendered frames only. Agent decision
+  inputs are not filtered yet: AEC observations, action masks, legal actions
+  and the `(game, actions)` that `Agent.choose` receives are the same in
+  every mode, and agents can still read the full `Game`. A real
+  information-set observation for learning agents is future work, including
+  known-vs-unknown tracking. One example: a Hand stays a hidden Zone when a
+  card in it is revealed (CR 7.6.1), but a player who saw that card knows it
+  while it stays there. The policy is built to take that later as a
+  per-viewer known-card set consulted by `card_visible`, alongside the
+  per-seat toggle.
 - CLI: `python -m crystalvision.simulate DECK DECK --pygame [--viewer 1|2]`
   draws player 1's view by default (`--human` plays and always views as
   player 1, so `--human --viewer 2` is an error). `--reveal-all` opts into

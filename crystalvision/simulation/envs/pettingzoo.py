@@ -7,12 +7,22 @@ Rendering is no-reveal by default (issue #19, FFTCG CR ver.3.3): each frame
 shows only what the currently selected agent's seat may see, or a fixed
 seat when ``viewer`` (a seat index or agent name) is given.
 ``reveal_all=True`` is the explicit debug/spectator opt-in that shows both
-hands. Observations and action masks are unaffected.
+hands. ``reveal_all`` may instead name the seats whose views reveal
+everything (a set/tuple of seats or agent names, or a seat/name -> bool
+mapping): a frame drawn for a listed seat is reveal-all, any other seat
+gets the rules-accurate no-reveal view, from the shared policy in
+``crystalvision.simulation.render``.
+
+This only changes rendered frames. Observations, action masks, legal
+actions and the ``(game, actions)`` an agent chooses from are unaffected;
+an information-set observation for learning agents (including cards a
+seat has seen revealed, CR 7.6.1) is future work.
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
+from collections.abc import Iterable, Mapping
 from typing import Sequence
 
 import gymnasium
@@ -31,6 +41,45 @@ OBS_SIZE = 12
 PLAYERS = ("player_0", "player_1")
 
 
+def _seat(value, label: str) -> int:
+    """A seat index from a seat index or agent name; ``ValueError`` otherwise."""
+    if isinstance(value, str):
+        if value not in PLAYERS:
+            raise ValueError(f"{label} must be one of {PLAYERS}, got {value!r}")
+        return PLAYERS.index(value)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{label} must be a seat index or agent name, got {value!r}")
+    if not 0 <= value < len(PLAYERS):
+        raise ValueError(f"{label} must be in range(0, {len(PLAYERS)}), got {value}")
+    return value
+
+
+def reveal_seats(reveal_all) -> frozenset[int]:
+    """Seats whose rendered views reveal everything.
+
+    ``reveal_all`` is a bool (every seat or none), an iterable of seats /
+    agent names, or a mapping of seat / agent name -> bool.
+    """
+    if isinstance(reveal_all, bool):
+        return frozenset(range(len(PLAYERS))) if reveal_all else frozenset()
+    if isinstance(reveal_all, Mapping):
+        seats = {}
+        for key, value in reveal_all.items():
+            if not isinstance(value, bool):
+                raise ValueError(f"reveal_all values must be bool, got {value!r}")
+            seat = _seat(key, "reveal_all seat")
+            if seat in seats and seats[seat] != value:
+                raise ValueError(f"reveal_all gives seat {seat} conflicting values")
+            seats[seat] = value
+        return frozenset(seat for seat, value in seats.items() if value)
+    if isinstance(reveal_all, Iterable) and not isinstance(reveal_all, (str, bytes)):
+        return frozenset(_seat(value, "reveal_all seat") for value in reveal_all)
+    raise ValueError(
+        "reveal_all must be a bool, an iterable of seats/agent names or a "
+        f"seat->bool mapping, got {reveal_all!r}"
+    )
+
+
 class FFTCGAECEnv(AECEnv):
     """Two-player FFTCG environment for PettingZoo's AEC API."""
 
@@ -47,7 +96,7 @@ class FFTCGAECEnv(AECEnv):
         render_mode: str | None = None,
         seed: int | None = None,
         rules: GameRules | None = None,
-        reveal_all: bool = False,
+        reveal_all: bool | Iterable | Mapping = False,
         viewer: int | str | None = None,
     ) -> None:
         super().__init__()
@@ -55,19 +104,12 @@ class FFTCGAECEnv(AECEnv):
         self.rules = rules
         self.seed = seed
         self.render_mode = render_mode
-        if isinstance(viewer, str):
-            if viewer not in PLAYERS:
-                raise ValueError(f"viewer must be one of {PLAYERS}, got {viewer!r}")
-            viewer = PLAYERS.index(viewer)
-        if viewer is not None and (
-            isinstance(viewer, bool)
-            or not isinstance(viewer, int)
-            or not 0 <= viewer < len(PLAYERS)
-        ):
-            raise ValueError(
-                f"viewer must be a seat index or agent name, got {viewer!r}"
-            )
+        if viewer is not None:
+            viewer = _seat(viewer, "viewer")
         self.reveal_all = reveal_all
+        # Seats whose views are reveal-all (AI full-information training or
+        # debugging); every other seat sees the CR v3.3 no-reveal view.
+        self.reveal_seats = reveal_seats(reveal_all)
         self.viewer = viewer
 
         self.possible_agents = list(PLAYERS)
@@ -233,16 +275,17 @@ class FFTCGAECEnv(AECEnv):
         if viewer is None:
             # Default: render for the agent whose turn it is to act.
             viewer = self.possible_agents.index(self.agent_selection)
+        reveal = viewer in self.reveal_seats
         if self.renderer is None:
             from ..engine.render import PygameRenderer
 
             self.renderer = PygameRenderer(
                 self.game,
                 render_mode=self.render_mode,
-                reveal_all=self.reveal_all,
+                reveal_all=reveal,
                 viewer=viewer,
             )
-        self.renderer.inner.set_visibility(self.reveal_all, viewer)
+        self.renderer.inner.set_visibility(reveal, viewer)
         return self.renderer.render()
 
     def close(self) -> None:
@@ -256,7 +299,7 @@ def env(
     render_mode: str | None = None,
     seed: int | None = None,
     rules: GameRules | None = None,
-    reveal_all: bool = False,
+    reveal_all: bool | Iterable | Mapping = False,
     viewer: int | str | None = None,
 ) -> FFTCGAECEnv:
     return FFTCGAECEnv(
