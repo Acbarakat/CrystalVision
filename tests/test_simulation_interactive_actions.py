@@ -1114,3 +1114,198 @@ def test_damage_step_special_is_grouped_and_paid_by_the_blocking_player(ui_modul
         assert replace(chosen, payment=None) in actions
     finally:
         instance.renderer.pygame.quit()
+
+
+# ----------------------------------------------------------------------
+# Card detail: full printed text stays visible, action list scrolls
+# ----------------------------------------------------------------------
+def _crowded_game():
+    """Zangan first in hand, plus enough duplicate actions to overflow."""
+    game = _game()
+    game.state.phase = Phase.MAIN_1
+    me = game.state.players[0]
+    me.hand = [card("1-188S"), card("1-189S"), card("1-004C")] * 3
+    me.backups = [perm("1-149H") for _ in range(4)]
+    game.state.players[1].forwards = [perm("1-113C") for _ in range(4)]
+    return game
+
+
+def _crowded_ui(ui_module, screen_height=700):
+    game = _crowded_game()
+    instance = ui_module.PygameUI(
+        game,
+        choice_agent=None,
+        ai_delay_ms=0,
+        end_delay_ms=0,
+        screen_height=screen_height,
+    )
+    actions = ui_module.ordered_actions(game, game.legal_actions())
+    # Repeat actions so the list cannot fit; duplicates are display-only.
+    return game, instance, actions + actions * 3
+
+
+def _record_markup(instance, monkeypatch):
+    calls = []
+    inner = instance.renderer.inner
+    real = inner.render_fftcg_markup
+
+    def spy(text, x, y, max_width, **kw):
+        calls.append((text, x, y, max_width, inner.screen.get_clip()))
+        return real(text, x, y, max_width=max_width, **kw)
+
+    monkeypatch.setattr(inner, "render_fftcg_markup", spy)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("code", "clauses"),
+    [
+        ("1-188S", ("EX BURST", "you may search for 1", "gains Haste.")),
+        ("1-189S", ("Waterkick", "Dull it and deal it 6000 damage.")),
+    ],
+)
+def test_selected_detail_keeps_every_printed_clause(ui_module, code, clauses):
+    game = _crowded_game()
+    instance = ui_module.PygameUI(
+        game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0
+    )
+    try:
+        index = next(
+            i for i, c in enumerate(game.state.players[0].hand) if c.code == code
+        )
+        header, text = instance._selected_detail([PlayCard(index, Payment())])
+        printed = card(code).text
+        assert text == printed
+        for clause in clauses:
+            assert clause in text
+        assert code in header and card(code).card_type in header
+        assert str(card(code).cost) in header
+    finally:
+        instance.renderer.pygame.quit()
+
+
+def test_crowded_panel_pins_full_zangan_detail_inside_panel(ui_module, monkeypatch):
+    game, instance, actions = _crowded_ui(ui_module)
+    try:
+        calls = _record_markup(instance, monkeypatch)
+        instance.selected = 0
+        assert instance._card_for_action(actions[0]).code == "1-188S"
+        instance._draw_action_panel(actions)
+        screen_h = instance.renderer.inner.screen.get_height()
+        body = [c for c in calls if "gains Haste" in c[0]]
+        assert body, "second printed clause was never rendered"
+        _t, _x, y, _w, clip = body[-1]
+        # Detail starts inside the screen and its clip is not empty.
+        assert 0 < y < screen_h and clip.height > 0 and clip.bottom <= screen_h
+        # Rendered markup is the complete printed text (no raw-markup strip).
+        assert body[-1][0] == card("1-188S").text
+        # Header carries the cost/element/type; EX Burst badge not duplicated.
+        header = next(c[0] for c in calls if c[0].startswith("1-188S"))
+        assert "Backup Fire cost 4" in header and "EX Burst" not in header
+        # Every visible row rect lies fully above the pinned detail.
+        visible = [r for r in instance.row_rects if r is not None]
+        assert visible and max(r.bottom for r in visible) <= y
+        assert instance.max_scroll > 0
+    finally:
+        instance.renderer.pygame.quit()
+
+
+def test_detail_height_grows_with_markup_and_wraps(ui_module):
+    game, instance, _actions = _crowded_ui(ui_module)
+    try:
+        one = instance._measure_markup("short", 800, 16)
+        long_text = "word " * 120
+        many = instance._measure_markup(long_text, 400, 16)
+        broken = instance._measure_markup("a[[br]]b[[br]]c", 800, 16)
+        assert many > 3 * one and broken > 2 * one
+        # Raw markup must never reach the screen as text.
+        assert instance._measure_markup("[[s]]X[[/]][[i]]y[[/]]", 800, 16) == one
+    finally:
+        instance.renderer.pygame.quit()
+
+
+def test_keyboard_selection_scrolls_list_and_hides_nothing(ui_module):
+    game, instance, actions = _crowded_ui(ui_module)
+    pygame = instance.renderer.pygame
+    try:
+        instance._draw_action_panel(actions)
+        assert instance.scroll == 0 and instance.row_rects[0] is not None
+        last = len(actions) - 1
+        assert instance.row_rects[last] is None  # scrolled out: not clickable
+        for _ in range(last):
+            instance._process_event(
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_DOWN), actions
+            )
+        assert instance.selected == last
+        instance._draw_action_panel(actions)
+        assert instance.scroll > 0
+        assert instance.row_rects[last] is not None
+        assert instance.row_rects[0] is None
+        # Navigating back brings the first row back.
+        for _ in range(last):
+            instance._process_event(
+                pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UP), actions
+            )
+        instance._draw_action_panel(actions)
+        assert instance.scroll == 0 and instance.row_rects[0] is not None
+    finally:
+        instance.renderer.pygame.quit()
+
+
+def test_mouse_wheel_scrolls_without_changing_selection_or_acting(ui_module):
+    game, instance, actions = _crowded_ui(ui_module)
+    pygame = instance.renderer.pygame
+    try:
+        instance.selected = 0
+        instance._draw_action_panel(actions)
+        _quit, choice = instance._process_event(
+            pygame.event.Event(pygame.MOUSEWHEEL, x=0, y=-2), actions
+        )
+        assert choice is None and instance.selected == 0
+        instance._draw_action_panel(actions)
+        assert instance.scroll > 0
+        # Rows hidden above the viewport ignore clicks; visible ones act.
+        assert instance.row_rects[0] is None
+        visible = next(i for i, r in enumerate(instance.row_rects) if r is not None)
+        _quit, choice = instance._process_event(
+            pygame.event.Event(
+                pygame.MOUSEBUTTONDOWN, button=1, pos=instance.row_rects[visible].center
+            ),
+            actions,
+        )
+        assert choice == actions[visible]
+        _quit, choice = instance._process_event(
+            pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(1, 1)), actions
+        )
+        assert choice is None
+        # Wheel back up past the top clamps at 0.
+        instance._process_event(
+            pygame.event.Event(pygame.MOUSEWHEEL, x=0, y=99), actions
+        )
+        instance._draw_action_panel(actions)
+        assert instance.scroll == 0
+    finally:
+        instance.renderer.pygame.quit()
+
+
+@pytest.mark.parametrize("screen_height", [480, 700, 1200])
+def test_small_lists_do_not_scroll_and_all_rows_clickable(ui_module, screen_height):
+    game = _mixed_game()
+    instance = ui_module.PygameUI(
+        game,
+        choice_agent=None,
+        ai_delay_ms=0,
+        end_delay_ms=0,
+        screen_height=screen_height,
+    )
+    try:
+        actions = ui_module.ordered_actions(game, game.legal_actions())
+        instance._draw_action_panel(actions)
+        if instance.max_scroll == 0:
+            assert all(rect is not None for rect in instance.row_rects)
+        # Whatever the size, the selected row is always on screen and clickable.
+        instance.selected = len(actions) - 1
+        instance._draw_action_panel(actions)
+        assert instance.row_rects[instance.selected] is not None
+    finally:
+        instance.renderer.pygame.quit()

@@ -9,6 +9,7 @@ delay.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import replace
 from typing import Sequence
 
@@ -275,6 +276,9 @@ class PygameUI:
             game, render_mode="human", screen_height=screen_height
         )
         self.selected = 0
+        self.scroll = 0
+        self.max_scroll = 0
+        self._follow_selection = True
         self.row_rects: list = []
         self.group_headers: list[str] = []
 
@@ -362,10 +366,21 @@ class PygameUI:
         groups = group_actions(self.game, actions)
         list_height = len(actions) * ROW_HEIGHT + len(groups) * GROUP_HEADER_HEIGHT
         panel_width = min(PANEL_WIDTH, width - 2 * PANEL_MARGIN)
+        detail_markup = self._detail_markup(actions)
+        detail_needed = (
+            self._measure_markup(detail_markup[0], panel_width - 32, 18)
+            + self._measure_markup(detail_markup[1], panel_width - 32, 16)
+            + 18
+            if detail_markup
+            else 0
+        )
         panel_height = min(
             height - 2 * PANEL_MARGIN,
-            list_height + 250 + (20 if self.game.state.stack else 0),
+            list_height + 60 + detail_needed + (20 if self.game.state.stack else 0),
         )
+        # The card detail is pinned to the bottom of the panel (at most half of
+        # it); the action list scrolls inside whatever space is left.
+        detail_height = min(detail_needed, panel_height // 2)
         x = (width - panel_width) // 2
         y = (height - panel_height) // 2
 
@@ -391,36 +406,77 @@ class PygameUI:
 
         # One rect per action, indexed like ``actions``; rows are laid out by
         # group so keyboard order matches when ``actions`` is group-ordered.
+        # Rows scrolled out of the viewport have no rect (never clickable).
         self.row_rects = [None] * len(actions)
         self.group_headers = []
-        cursor_y = y + (64 if stack_line else 44)
+        list_top = y + (64 if stack_line else 44)
+        list_bottom = y + panel_height - detail_height - 6
+        viewport = pygame.Rect(x, list_top, panel_width, max(0, list_bottom - list_top))
+        entries: list[tuple[str, object, int, int]] = []  # kind, data, top, height
+        offset = 0
         for name, rows in groups:
             header = group_header(self.game, name, rows)
             self.group_headers.append(header)
-            self.renderer.inner.blit_text(
-                header, x + 14, cursor_y + 3, size=16, color=(230, 190, 80)
-            )
-            cursor_y += GROUP_HEADER_HEIGHT
+            entries.append(("header", header, offset, GROUP_HEADER_HEIGHT))
+            offset += GROUP_HEADER_HEIGHT
             for index, action in rows:
-                row = pygame.Rect(x + 18, cursor_y, panel_width - 28, ROW_HEIGHT)
-                self.row_rects[index] = row
-                if index == self.selected:
-                    pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
-                label = self._fit_text(action_label(self.game, action), row.w - 16, 18)
-                self.renderer.inner.blit_text(label, row.x + 8, row.y + 5, size=18)
-                cursor_y += ROW_HEIGHT
+                entries.append(("row", (index, action), offset, ROW_HEIGHT))
+                offset += ROW_HEIGHT
+        max_scroll = max(0, offset - viewport.h)
+        if self._follow_selection:
+            for kind, data, top, h in entries:
+                if kind == "row" and data[0] == self.selected:
+                    if top - GROUP_HEADER_HEIGHT < self.scroll:
+                        self.scroll = max(0, top - GROUP_HEADER_HEIGHT)
+                    if top + h > self.scroll + viewport.h:
+                        self.scroll = top + h - viewport.h
+        self.scroll = max(0, min(self.scroll, max_scroll))
+        self.max_scroll = max_scroll
 
-        detail = self._selected_detail(actions)
-        if detail:
-            header, text = detail
-            detail_y = cursor_y + 10
-            card = self._card_for_action(actions[self.selected])
-            badges: list[str] = []
-            if getattr(card, "ex_burst", False):
-                badges.append("《EX-BURST》EX Burst")
-            if getattr(card, "limit_break", False):
-                badges.append("《LB》Limit Break")
-            header_markup = header + ("[[br]]" + " ".join(badges) if badges else "")
+        previous_clip = screen.get_clip()
+        screen.set_clip(viewport)
+        for kind, data, top, h in entries:
+            row_y = list_top + top - self.scroll
+            if row_y + h <= viewport.y or row_y >= viewport.bottom:
+                continue
+            if kind == "header":
+                self.renderer.inner.blit_text(
+                    data, x + 14, row_y + 3, size=16, color=(230, 190, 80)
+                )
+                continue
+            index, action = data
+            row = pygame.Rect(x + 18, row_y, panel_width - 28, ROW_HEIGHT)
+            if row.top >= viewport.top and row.bottom <= viewport.bottom:
+                self.row_rects[index] = row
+            if index == self.selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            label = self._fit_text(action_label(self.game, action), row.w - 16, 18)
+            self.renderer.inner.blit_text(label, row.x + 8, row.y + 5, size=18)
+        screen.set_clip(previous_clip)
+        arrow_x = x + panel_width - 24
+        if self.scroll > 0:
+            self.renderer.inner.blit_text(
+                "^", arrow_x, list_top, size=16, color=(230, 190, 80)
+            )
+        if self.scroll < max_scroll:
+            self.renderer.inner.blit_text(
+                "v", arrow_x, list_bottom - 16, size=16, color=(230, 190, 80)
+            )
+
+        if detail_markup:
+            header_markup, text = detail_markup
+            detail_y = y + panel_height - detail_height - 2
+            pygame.draw.line(
+                screen,
+                (120, 100, 50),
+                (x + 12, detail_y - 2),
+                (x + panel_width - 12, detail_y - 2),
+            )
+            screen.set_clip(
+                pygame.Rect(x, detail_y, panel_width, detail_height + 2).clip(
+                    previous_clip
+                )
+            )
             header_height = (
                 self.renderer.inner.render_fftcg_markup(
                     header_markup,
@@ -440,6 +496,37 @@ class PygameUI:
                 size=16,
                 color=(210, 210, 215),
             )
+            screen.set_clip(previous_clip)
+
+    def _detail_markup(self, actions: Sequence[Action]) -> tuple[str, str] | None:
+        """``(header, body)`` markup for the selected action's source card."""
+        detail = self._selected_detail(actions)
+        if not detail:
+            return None
+        header, text = detail
+        card = self._card_for_action(actions[self.selected])
+        badges: list[str] = []
+        # The printed text already carries its own EX Burst marker.
+        if getattr(card, "ex_burst", False) and not re.search(
+            r"ex burst|\[\[ex\]\]|《EX-BURST》", text, re.I
+        ):
+            badges.append("《EX-BURST》EX Burst")
+        if getattr(card, "limit_break", False) and "《LB》" not in text:
+            badges.append("《LB》Limit Break")
+        return header + ("[[br]]" + " ".join(badges) if badges else ""), text
+
+    def _measure_markup(self, text: str, max_width: int, size: int) -> int:
+        """Height ``render_fftcg_markup`` would use, drawn off-screen."""
+        inner = self.renderer.inner
+        real = inner.screen
+        inner.screen = self.renderer.pygame.Surface((max_width + 64, 4000))
+        try:
+            # Class-level call: measuring is not a draw call on the instance.
+            return type(inner).render_fftcg_markup(
+                inner, text, 0, 0, max_width=max_width, size=size
+            )
+        finally:
+            inner.screen = real
 
     def _fit_text(self, text: str, max_width: int, size: int) -> str:
         """Trim ``text`` with an ellipsis so it fits ``max_width`` pixels."""
@@ -533,10 +620,17 @@ class PygameUI:
                 return True, None
             if event.key in (pygame.K_DOWN, pygame.K_s):
                 self.selected = (self.selected + 1) % len(actions)
+                self._follow_selection = True
             elif event.key in (pygame.K_UP, pygame.K_w):
                 self.selected = (self.selected - 1) % len(actions)
+                self._follow_selection = True
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 return False, actions[self.selected]
+        if event.type == pygame.MOUSEWHEEL:
+            self._follow_selection = False
+            self.scroll = max(
+                0, min(self.max_scroll, self.scroll - event.y * ROW_HEIGHT * 3)
+            )
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for index, rect in enumerate(self.row_rects):
                 if rect is not None and rect.collidepoint(event.pos):
@@ -546,6 +640,7 @@ class PygameUI:
             for index, rect in enumerate(self.row_rects):
                 if rect is not None and rect.collidepoint(event.pos):
                     self.selected = index
+                    self._follow_selection = False
         return False, None
 
     def _draw_card_choice_panel(
