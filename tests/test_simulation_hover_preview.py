@@ -645,3 +645,195 @@ def test_ui_wait_redraws_on_pointer_motion(ui, pg, monkeypatch):
     monkeypatch.setattr(ui.renderer, "clock", Clock())
     assert ui._wait(10) is True
     assert draws == ["BBK-0"]
+
+
+# ----------------------------------------------------------------------
+# Applied effects (issue #69)
+# ----------------------------------------------------------------------
+LEBREAU_ROW = "+1000 Power — Lebreau (1-030R) · Always (while Lebreau is in play)"
+
+
+def lebreau_card():
+    from crystalvision.simulation.engine.cards import load_card_database
+
+    return load_card_database().get("1-030R")
+
+
+def apply_from(game, source, controller=0):
+    from crystalvision.simulation.engine.abilities import LuaEffectContext
+
+    return LuaEffectContext(game, controller, source)
+
+
+def hover(renderer, code):
+    """Hover a point of ``code``'s rect that no later-drawn card covers."""
+    renderer.render()
+    inner = renderer.inner
+    target = rects_by_code(inner)[code]
+    pos = next(
+        (x, y)
+        for y in range(target.top, target.bottom, 4)
+        for x in range(target.left, target.right, 4)
+        if getattr(inner.card_at((x, y)), "code", None) == code
+    )
+    renderer.render(hover_pos=pos)
+    assert renderer.hover_card_code == code
+    return inner
+
+
+def test_hover_lists_lebreau_effect_and_drops_it_when_lebreau_leaves(renderer):
+    game = renderer.game
+    lebreau = Permanent(lebreau_card())
+    game.state.players[0].backups.append(lebreau)
+
+    inner = hover(renderer, "AFW-0")  # make_card Forwards are Fire
+    assert inner.last_effect_lines == ["Power 1000 printed +1000 = 2000", LEBREAU_ROW]
+    with_effects = inner.last_preview_rect.copy()
+    # Backups never receive Forward power grants: no section.
+    hover(renderer, "ABK-0")
+    assert inner.last_effect_lines == []
+
+    game.state.players[0].backups.remove(lebreau)
+    inner = hover(renderer, "AFW-0")
+    assert inner.last_effect_lines == []
+    assert game.power_of(game.state.players[0].forwards[0]) == 1000
+    assert inner.last_preview_rect.height < with_effects.height
+
+
+def test_hover_effects_work_for_both_players(renderer):
+    game = renderer.game
+    game.state.players[1].backups.append(Permanent(lebreau_card()))
+    assert hover(renderer, "BFW-1").last_effect_lines[-1] == LEBREAU_ROW
+    assert hover(renderer, "AFW-1").last_effect_lines == []
+
+
+def test_no_effects_hover_and_no_hover_pixels_identical_with_provider(renderer):
+    import numpy as np
+
+    inner, game = renderer.inner, renderer.game
+
+    def shot(hover_pos, provider):
+        inner.render_game(game.state, game.power_of, hover_pos, provider)
+        return renderer.pygame.surfarray.array3d(inner.screen).copy()
+
+    # No hover: the provider never changes the board.
+    assert np.array_equal(shot(None, None), shot(None, game.applied_effects))
+    renderer.render()
+    target = rects_by_code(inner)["AFW-0"].center
+    # A permanent without effects: the subsection is omitted entirely.
+    assert np.array_equal(shot(target, None), shot(target, game.applied_effects))
+    assert inner.last_effect_lines == []
+
+    game.state.players[0].backups.append(Permanent(lebreau_card()))
+    plain = shot(None, game.applied_effects)
+    assert not np.array_equal(shot(target, game.applied_effects), plain)
+    empty = (inner.screen_width - 5, SCREEN_HEIGHT // 2 + 200)
+    assert np.array_equal(plain, shot(empty, game.applied_effects))
+    assert inner.last_effect_lines == []
+
+
+def test_expired_effect_leaves_no_stale_row(renderer):
+    game = renderer.game
+    forward = game.state.players[0].forwards[0]
+    source = game.state.players[0].backups[0]
+    target = apply_from(game, source)._wrap_target(forward)
+    target.gain_power(2000)
+    target.grant_keyword("Haste")
+    lines = hover(renderer, "AFW-0").last_effect_lines
+    assert "+2000 Power — Card ABK-0 (ABK-0) · Until end of turn" in lines
+    assert "Haste — Card ABK-0 (ABK-0) · Until end of turn" in lines
+
+    game._end_turn()
+    assert hover(renderer, "AFW-0").last_effect_lines == []
+
+
+def test_many_effects_are_capped_and_fit_small_screen(pg):
+    from crystalvision.simulation.engine.render import PygameRenderer
+
+    renderer = PygameRenderer(board_game(), render_mode="rgb_array", screen_height=500)
+    try:
+        game = renderer.game
+        forward = game.state.players[0].forwards[0]
+        for n in range(30):
+            apply_from(game, make_card(f"SRC-{n}"))._wrap_target(forward).gain_power(
+                100
+            )
+        inner = hover(renderer, "AFW-0")
+        overlay = inner.last_preview_rect
+        assert inner.screen.get_rect().contains(overlay)
+        lines = inner.last_effect_lines
+        assert lines[0] == "Power 1000 printed +3000 = 4000"
+        assert lines[-1].endswith(" more")
+        shown = len(lines) - 2  # summary and the "+N more" line
+        assert shown + int(lines[-1].split()[0]) == 30
+        assert len(lines) - 1 <= inner.max_effect_rows
+
+        # Even a huge preview request leaves room for the section.
+        inner.preview_height = 5000
+        inner = hover(renderer, "AFW-0")
+        assert inner.screen.get_rect().contains(inner.last_preview_rect)
+        assert inner.last_effect_lines[-1].endswith(" more")
+    finally:
+        renderer.close()
+
+
+def test_placeholder_card_with_unicode_source_lists_effects(renderer):
+    game = renderer.game
+    card = replace(make_card("NOART-UNI"), name="クラウド Cloud")
+    forward = Permanent(card)
+    game.state.players[0].forwards = [forward]
+    source = replace(make_card("SRC-UNI", card_type="Backup"), name="ティファ Tifa")
+    game.state.players[0].backups = [Permanent(source)]
+    apply_from(game, source)._wrap_target(forward).grant_keyword("Brave")
+    inner = hover(renderer, "NOART-UNI")
+    assert inner.last_preview_rect is not None
+    assert inner.last_effect_lines == [
+        "Brave — ティファ Tifa (SRC-UNI) · Until end of turn"
+    ]
+
+
+def test_effect_source_hidden_unless_viewer_may_see_it(renderer):
+    game = renderer.game
+    inner = renderer.inner
+    inner.reveal_all = False
+    inner.viewer = 0
+    secret = game.state.players[1].hand[0]  # opponent hand: hidden
+    forward = game.state.players[0].forwards[0]
+    apply_from(game, secret, controller=1)._wrap_target(forward).gain_power(-1000)
+
+    lines = hover(renderer, "AFW-0").last_effect_lines
+    assert lines[-1] == "-1000 Power — Hidden source · Until end of turn"
+    assert not any(secret.code in line or secret.name in line for line in lines)
+
+    # Once the source is in a public zone it may be named.
+    game.state.players[1].hand.remove(secret)
+    game.state.players[1].break_zone.append(secret)
+    lines = hover(renderer, "AFW-0").last_effect_lines
+    assert lines[-1] == (
+        f"-1000 Power — {secret.name} ({secret.code}) · Until end of turn"
+    )
+
+    # Reveal-all (explicit) names a source in either hand.
+    game.state.players[1].break_zone.remove(secret)
+    game.state.players[1].hand.append(secret)
+    inner.reveal_all = True
+    assert secret.code in hover(renderer, "AFW-0").last_effect_lines[-1]
+
+
+def test_ui_hover_and_selected_detail_share_effect_rows(ui, pg):
+    from crystalvision.simulation.engine.actions import Attack
+
+    game = ui.game
+    game.state.players[0].backups.append(Permanent(lebreau_card()))
+    ui._draw()
+    target = rects_by_code(ui.renderer.inner)["AFW-0"]
+    ui._process_event(motion(pg, target.center), [Pass()])
+    ui._draw()
+    assert LEBREAU_ROW in ui.renderer.inner.last_effect_lines
+
+    game.state.turn_player = 0
+    actions = [Attack(0)]
+    ui.selected = 0
+    _header, body = ui._selected_detail(actions)
+    assert "Effects applied:" in body
+    assert "+1000 Power - Lebreau (1-030R) | Always (while Lebreau is in play)" in body

@@ -72,7 +72,12 @@ class PygameRenderer:
 
         if hover_pos is None and self.render_mode == "human":
             hover_pos = self.hover_pos
-        self.inner.render_game(self.game.state, self.game.power_of, hover_pos)
+        self.inner.render_game(
+            self.game.state,
+            self.game.power_of,
+            hover_pos,
+            applied_effects=self.game.applied_effects,
+        )
         self.hover_card = (
             self.inner.card_at(hover_pos) if self.inner.hover_preview else None
         )

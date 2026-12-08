@@ -238,3 +238,44 @@ can replace Character moves to the Break Zone through the optional-effect
 selector.
 The Lua layer remains trusted first-party code, and these additions do not
 change the sandboxing limitations above.
+
+## Applied-effect provenance (issue #69)
+
+Hovering a permanent lists every effect currently applied to it, with the
+source card (name and code) and its duration. `Game.applied_effects(permanent)`
+is the single enumeration behind that list **and** behind `Game.power_of`,
+granted keywords (`static_keyword_grants`, `temporary_keyword_active`) and the
+named Element, so the UI can never disagree with the rules. Each row is an
+`AppliedEffect` (`engine/state.py`): `kind` (`power`, `override`, `keyword`,
+`element`, `other`), signed `amount` or `value`, `source_name`/`source_code`/
+`source_controller`, `duration` (`continuous`, `end_of_turn`, `until_turn`,
+`permanent`), `expires_turn`, `applied_turn`, `ability` and an optional
+`basis` for scaled grants (`"1000 x 3 Backups"`).
+
+Rules for script and engine authors:
+
+- **Continuous grants** (`power_grants`, `static_grants`) are derived on every
+  read from the sources currently in play, one row per source instance (two
+  Lebreaus give two rows). Nothing is stored, so they vanish when the source
+  leaves, breaks or loses its abilities.
+- **Temporary effects must record their source and expiry.** Mutate
+  temporary fields only through the `LuaTarget` helpers (`gain_power`,
+  `set_power`, `grant_keyword`, `set_named_element`, `prevent_break`,
+  `prevent_next_damage`, `set_attack_limit`/`allow_attack_twice`,
+  `force_block`, `suppress_abilities`, `becomes_forward`): each appends a
+  provenance record via `LuaTarget._provenance`. A new temporary field or
+  helper must do the same, add a row in `Game.applied_effects` derived from
+  the field, and be pruned by `Game._prune_effect_records` in the same
+  end-of-turn cleanup that clears the field. Get targets from
+  `ctx:source()`/`ctx:_wrap_target()` (not a bare `LuaTarget(...)`) so the
+  source is known.
+- The engine fields stay authoritative: rows are produced from the fields and
+  only *attributed* by records, so an effect applied without provenance shows
+  as an unattributed row (amounts still sum to `power_of`) rather than being
+  hidden, and a stale record can never produce a row.
+- **Not applied effects:** printed keywords/Elements, a card's own
+  `gained_elements`/`conditional_keywords`, and status (damage, dull,
+  frozen, entered/attacked turn, once-per-turn use). `freeze` is status.
+- Privacy: the hover names a source only while its card sits in a zone the
+  viewer may inspect (`FFTCGRender.hover_identity_visible`); otherwise the
+  row reads `Hidden source`.
