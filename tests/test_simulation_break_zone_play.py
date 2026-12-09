@@ -338,9 +338,11 @@ def test_ice_devout_pays_cost_then_plays_cost_four_forward_with_trigger():
     firion = player.forwards[0]
     assert firion.card.code == FIRION
     assert firion.entered_turn == game.state.turn and not firion.dull
-    # Firion's entry trigger resolved exactly once on the first legal target.
+    # Firion's entry trigger ("choose 1 Forward") resolved exactly once on the
+    # first legal target, which is now Firion itself (the source is choosable).
     assert victim in opponent.forwards
-    assert victim.damage == 4000
+    assert firion.damage == 4000
+    assert victim.damage == 0
 
 
 def test_ice_devout_cost_boundary_and_too_expensive():
