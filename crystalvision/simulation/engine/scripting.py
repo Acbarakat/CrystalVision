@@ -140,6 +140,24 @@ class CardScript:
     def __post_init__(self) -> None:
         if self.handlers is None:
             object.__setattr__(self, "handlers", {})
+        # Python-side cache of ``data`` reads; see ``value``.
+        object.__setattr__(self, "_values", {})
+
+    def value(self, key: str) -> Any:
+        """``data[key]``, read from Lua once and then cached on this script.
+
+        Each ``data[key]`` read is a Lua round trip. Card scripts never
+        modify their own tables after loading, and a reload builds new
+        ``CardScript`` objects, so the cache cannot go stale. Returns ``None``
+        for a missing key or a script without data.
+        """
+        values = self._values
+        try:
+            return values[key]
+        except KeyError:
+            value = self.data[key] if self.data is not None else None
+            values[key] = value
+            return value
 
 
 def _opt_str(value: Any) -> str | None:

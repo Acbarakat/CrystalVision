@@ -85,6 +85,11 @@ from .state import (
     Step,
 )
 
+try:
+    from .scripting import get_registry as _get_registry
+except ImportError:  # lupa (simulation group) is not installed: no card scripts
+    _get_registry = None
+
 LIGHT_DARK = {"Light", "Dark"}
 RESPONSE_STEPS = (Step.ATTACK_RESPONSE, Step.BLOCK_RESPONSE, Step.DAMAGE_RESOLUTION)
 RESPONSE_WINDOWS = {
@@ -559,10 +564,9 @@ class Game:
     def _continuous_power_effects(self, permanent: Permanent) -> list[AppliedEffect]:
         """One row per (source instance, ``PowerGrant``) currently giving power."""
         effects: list[AppliedEffect] = []
-        try:
-            from .scripting import get_registry
-        except ImportError:
+        if _get_registry is None:
             return effects
+        registry = _get_registry()
         for index, player in enumerate(self.state.players):
             if not any(candidate is permanent for candidate in player.forwards):
                 continue
@@ -570,7 +574,7 @@ class Game:
             for source in (*player.forwards, *player.backups, *player.monsters):
                 if source.abilities_suppressed_turn == self.state.turn:
                     continue
-                script = get_registry().get(source.card.code)
+                script = registry.get(source.card.code)
                 if not script:
                     continue
                 for grant in script.power_grants:
@@ -797,21 +801,25 @@ class Game:
         """
         if self._named_element_active(permanent):
             return (permanent.named_element,)
+        players = self.state.players
+        # Identity first (the usual case); the equality scan keeps the
+        # original ``in`` semantics for a permanent that is not on the field.
         if not any(
-            permanent in self._all_permanents(player) for player in self.state.players
-        ):
+            candidate is permanent
+            for player in players
+            for zone in (player.forwards, player.backups, player.monsters)
+            for candidate in zone
+        ) and not any(permanent in self._all_permanents(player) for player in players):
             return permanent.card.elements
-        try:
-            from .scripting import get_registry
-        except ImportError:
+        if _get_registry is None:
             return permanent.card.elements
         if permanent.abilities_suppressed_turn == self.state.turn:
             return permanent.card.elements
-        script = get_registry().get(permanent.card.code)
+        script = _get_registry().get(permanent.card.code)
         if script is None:
             return permanent.card.elements
         elements = (*permanent.card.elements, *script.gained_elements)
-        copied = script.data["opponent_elements"] if script.data is not None else None
+        copied = script.value("opponent_elements")
         if copied is not None and include_copied:
             # "gains Elements of all the Characters opponent controls except
             # <excluded>": their current Elements, read without other copied
@@ -859,22 +867,18 @@ class Game:
 
     @staticmethod
     def _script_for(card_or_permanent: Card | Permanent):
-        try:
-            from .scripting import get_registry
-        except ImportError:
+        if _get_registry is None:
             return None
         card = (
             card_or_permanent.card
             if isinstance(card_or_permanent, Permanent)
             else card_or_permanent
         )
-        return get_registry().get(card.code)
+        return _get_registry().get(card.code)
 
     def _script_flag(self, card_or_permanent: Card | Permanent, flag: str) -> bool:
         script = self._script_for(card_or_permanent)
-        return bool(
-            script is not None and script.data is not None and script.data[flag]
-        )
+        return bool(script is not None and script.value(flag))
 
     def _field_script_flag(self, flag: str, controller: int | None = None) -> bool:
         indices = (0, 1) if controller is None else (controller,)
@@ -934,9 +938,9 @@ class Game:
             if protector.abilities_suppressed_turn == turn:
                 continue
             script = self._script_for(protector)
-            if script is None or script.data is None:
+            if script is None:
                 continue
-            table = script.data[table_key]
+            table = script.value(table_key)
             if table is None:
                 continue
             for _, entry in table.items():
@@ -1294,16 +1298,15 @@ class Game:
             self.decision_player if player_index is None else player_index
         ]
         script = self._script_for(card)
-        data = script.data if script is not None else None
-        if data is not None:
-            reduction = data["cost_reduction"]
+        if script is not None and script.data is not None:
+            reduction = script.value("cost_reduction")
             if reduction is not None:
                 required_name = reduction["control_name"]
                 if not required_name or self._controls_name(player, str(required_name)):
                     required_total = max(
                         0, required_total - int(reduction["amount"] or 0)
                     )
-            per_category = data["cost_reduction_per_category"]
+            per_category = script.value("cost_reduction_per_category")
             if per_category is not None:
                 category = str(per_category["category"])
                 amount = int(per_category["amount"] or 1)
@@ -1332,9 +1335,9 @@ class Game:
             return required_total
         for permanent in self._all_permanents(player):
             script = self._script_for(permanent)
-            if script is None or script.data is None:
+            if script is None:
                 continue
-            reduction = script.data["summon_cost_reduction"]
+            reduction = script.value("summon_cost_reduction")
             if reduction is None:
                 continue
             element = reduction["element"]
@@ -1357,9 +1360,9 @@ class Game:
                 if permanent.abilities_suppressed_turn == self.state.turn:
                     continue
                 script = self._script_for(permanent)
-                if script is None or script.data is None:
+                if script is None:
                     continue
-                entry = script.data["summon_cost_increase"]
+                entry = script.value("summon_cost_increase")
                 if entry is None:
                     continue
                 scope = str(entry["scope"] or "all")
@@ -2363,12 +2366,11 @@ class Game:
         """Run a Summon's effect, then put it in its owner's Break Zone (11.11.10)."""
         if controller is None:
             controller = self.state.turn_player
-        try:
-            from .scripting import get_registry
-        except ImportError:
-            handler = None
-        else:
-            handler = get_registry().handler(card.code, "play")
+        handler = (
+            _get_registry().handler(card.code, "play")
+            if _get_registry is not None
+            else None
+        )
 
         if handler is not None:
             run_lua_effect(self, handler, controller, card)
@@ -2788,12 +2790,8 @@ class Game:
                 "being put into the Break Zone"
             )
         if zone == "break_zone" and permanent.card.card_type != "Summon":
-            try:
-                from .scripting import get_registry
-            except ImportError:
-                pass
-            else:
-                registry = get_registry()
+            if _get_registry is not None:
+                registry = _get_registry()
                 # "If a Character is put from the field into the Break Zone, you
                 # may remove it from the game instead" is global: the source can
                 # belong to either player, and that source's controller chooses.
@@ -3265,11 +3263,9 @@ class Game:
         """Resolve an optional EX Burst immediately, outside the ability stack."""
         if not card.ex_burst or not self.ex_burst_selector(self, player_index, card):
             return False
-        try:
-            from .scripting import get_registry
-        except ImportError:
+        if _get_registry is None:
             return False
-        registry = get_registry()
+        registry = _get_registry()
         handler = (
             registry.handler(card.code, "play")
             if card.card_type == "Summon"

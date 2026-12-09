@@ -26,6 +26,11 @@ if TYPE_CHECKING:
     from .rules import Game
     from .scripting import LuaActivatedAbility
 
+try:
+    from .scripting import get_registry as _get_registry
+except ImportError:  # lupa (simulation group) is not installed: no card scripts
+    _get_registry = None
+
 
 @dataclass(frozen=True)
 class PermanentRef:
@@ -744,13 +749,12 @@ class LuaTarget:
         player, permanents, index = found
         owner_index = self.game.state.players.index(player)
         if self.controller is not None and self.controller != owner_index:
-            try:
-                from .scripting import get_registry
-            except ImportError:
-                script = None
-            else:
-                script = get_registry().get(self.permanent.card.code)
-            if script is not None and script.data["unreturnable_by_opponent"]:
+            script = (
+                _get_registry().get(self.permanent.card.code)
+                if _get_registry is not None
+                else None
+            )
+            if script is not None and script.value("unreturnable_by_opponent"):
                 return
         was_backup = permanents is player.backups
         was_monster = permanents is player.monsters
@@ -1099,11 +1103,9 @@ class LuaEffectContext:
 
     @staticmethod
     def _lua_array(values):
-        try:
-            from .scripting import get_registry
-        except ImportError:
+        if _get_registry is None:
             return values
-        return get_registry()._runtime.table_from(values)
+        return _get_registry()._runtime.table_from(values)
 
     def power(self) -> int:
         target = self.source()
@@ -2213,17 +2215,13 @@ class LuaEffectContext:
 
 def _is_self_scoped_leave(permanent: Permanent) -> bool:
     """True for cards whose leave-field trigger is self-only."""
-    try:
-        from .scripting import get_registry
-    except ImportError:
+    if _get_registry is None:
         return True
-    registry = get_registry()
-    script = registry.get(permanent.card.code)
+    script = _get_registry().get(permanent.card.code)
     if script is None:
         return True
-    data = script.data
     # default self-scoped unless the script opts into global observation
-    if data is not None and data["global_leave"]:
+    if script.value("global_leave"):
         return False
     return True
 
@@ -2264,11 +2262,9 @@ def notify_chosen(
         or permanent.auto_abilities_suppressed
     ):
         return
-    try:
-        from .scripting import get_registry
-    except ImportError:
+    if _get_registry is None:
         return
-    handler = get_registry().handler(permanent.card.code, "chosen_by_opponent")
+    handler = _get_registry().handler(permanent.card.code, "chosen_by_opponent")
     if handler is None:
         return
     run_lua_effect(
@@ -2299,7 +2295,7 @@ def _script_entries(script, key: str) -> list:
     data = getattr(script, "data", None)
     if data is None:
         return []
-    table = data[key]
+    table = script.value(key) if hasattr(script, "value") else data[key]
     if table is None:
         return []
     return [entry for _, entry in table.items()]
@@ -2322,15 +2318,14 @@ def static_keyword_grants(
     """
     if owner is None:
         return
-    try:
-        from .scripting import get_registry
-    except ImportError:
+    if _get_registry is None:
         return
+    registry = _get_registry()
     player = game.state.players[owner]
     for source in (*player.forwards, *player.backups, *player.monsters):
         if source.abilities_suppressed_turn == turn:
             continue
-        script = get_registry().get(source.card.code)
+        script = registry.get(source.card.code)
         if script is None:
             continue
         for granted_keyword, card_name, max_cost, job, category in script.static_grants:
@@ -2374,13 +2369,10 @@ def has_keyword(
     if temporary_keyword_active(permanent, keyword, turn):
         return True
 
-    try:
-        from .scripting import get_registry
-    except ImportError:
-        # lupa (simulation group) is not installed; fall back to card text.
-        pass
-    else:
-        if get_registry().has_keyword(permanent.card.code, keyword):
+    # Without lupa (simulation group) there are no scripts: card text only.
+    if _get_registry is not None:
+        registry = _get_registry()
+        if registry.has_keyword(permanent.card.code, keyword):
             return True
         if game is not None:
             owner = next(
@@ -2400,7 +2392,7 @@ def has_keyword(
             )
             if owner is not None:
                 player = game.state.players[owner]
-                own_script = get_registry().get(permanent.card.code)
+                own_script = registry.get(permanent.card.code)
                 if own_script is not None:
                     for entry in _script_entries(own_script, "conditional_keywords"):
                         if str(entry["keyword"]) != keyword:
@@ -2471,11 +2463,9 @@ class AbilityResolver:
         event_name = EVENT_NAMES.get(type(event))
         if event_name is None:
             return None
-        try:
-            from .scripting import get_registry
-        except ImportError:
+        if _get_registry is None:
             return None
-        registry = get_registry()
+        registry = _get_registry()
         if isinstance(event, CardLeftField):
             handler = registry.handler(permanent.card.code, "leave_field")
             if handler is not None:
@@ -2496,11 +2486,9 @@ class AbilityResolver:
         # engine event names match the scripting layer's handler keys;
         # scoped variants report themselves when they are the handler in play
         if isinstance(event, CardLeftField):
-            try:
-                from .scripting import get_registry
-            except ImportError:
+            if _get_registry is None:
                 return "leave_field"
-            registry = get_registry()
+            registry = _get_registry()
             if registry.handler(permanent.card.code, "leave_field"):
                 return "leave_field"
             if event.broken and registry.handler(permanent.card.code, "broken"):
@@ -2523,15 +2511,14 @@ class AbilityResolver:
         """Source scoping for Lua triggers."""
         source = getattr(event, "source", None)
         self_scoped = {"enter_field", "attack", "block", "damage_opponent", "broken"}
-        if lua_key == "attack" and source is not permanent:
-            try:
-                from .scripting import get_registry
-
-                script = get_registry().get(permanent.card.code)
-                if script is not None and script.data["global_attack"]:
-                    return getattr(event, "player", None) == controller
-            except ImportError:
-                pass
+        if (
+            lua_key == "attack"
+            and source is not permanent
+            and _get_registry is not None
+        ):
+            script = _get_registry().get(permanent.card.code)
+            if script is not None and script.value("global_attack"):
+                return getattr(event, "player", None) == controller
         if lua_key in self_scoped and source is not permanent:
             return False
         if lua_key == "blocked":
@@ -2688,11 +2675,9 @@ class AbilityResolver:
 
     @staticmethod
     def _lua_handler_named(permanent: Permanent, event_name: str):
-        try:
-            from .scripting import get_registry
-        except ImportError:
+        if _get_registry is None:
             return None
-        return get_registry().handler(permanent.card.code, event_name)
+        return _get_registry().handler(permanent.card.code, event_name)
 
     def order_own_triggers(self, game: Game, controller: int, order: list[int]) -> None:
         """Reorder a controller's pending triggers (CR 11.8.7 any order).
@@ -2769,11 +2754,7 @@ def _field_sources(player):
 
 def _lua_registry():
     """Return the Lua card registry, or None when lupa is unavailable."""
-    try:
-        from .scripting import get_registry
-    except ImportError:
-        return None
-    return get_registry()
+    return _get_registry() if _get_registry is not None else None
 
 
 WINDOW_ABILITY_SCOPES: dict[str | None, tuple[str | None, ...]] = {
