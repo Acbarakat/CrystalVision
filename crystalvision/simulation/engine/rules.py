@@ -511,44 +511,57 @@ class Game:
         :meth:`_power_effects` always sum to ``power_bonus``, and
         :meth:`_continuous_power` totals the continuous rows.
         """
+        return self._power_of(permanent, None)
+
+    def _power_of(self, permanent: Permanent, sources) -> int:
+        """:meth:`power_of`; ``sources`` as for :meth:`_continuous_power`."""
         base = (
             permanent.power_override
             if permanent.power_override is not None
             else permanent.card.power
         )
-        bonus = permanent.power_bonus
-        records = [
-            record.amount
-            for record in permanent.effect_records
-            if record.kind == "power"
-        ]
-        recorded = sum(records)
-        temporary = recorded if records and recorded == bonus else bonus
-        return base + temporary + self._continuous_power(permanent)
+        return base + permanent.power_bonus + self._continuous_power(permanent, sources)
 
-    def _continuous_power(self, permanent: Permanent) -> int:
-        """Total ``amount`` of :meth:`_continuous_power_effects`, without the rows."""
+    def _continuous_power(self, permanent: Permanent, sources=None) -> int:
+        """Total ``amount`` of :meth:`_continuous_power_effects`, without the rows.
+
+        ``sources`` is :meth:`_continuous_power_sources` for each player,
+        when the caller reads several permanents of an unchanged board.
+        """
         total = 0
-        if _get_registry is None:
-            return total
-        registry = _get_registry()
-        turn = self.state.turn
         players = self.state.players
         for index, player in enumerate(players):
             if not any(candidate is permanent for candidate in player.forwards):
                 continue
             opponent = players[1 - index]
-            for source in (*player.forwards, *player.backups, *player.monsters):
-                if source.abilities_suppressed_turn == turn:
-                    continue
-                script = registry.get(source.card.code)
-                if not script:
-                    continue
-                for grant in script.power_grants:
+            found = (
+                self._continuous_power_sources(player)
+                if sources is None
+                else sources[index]
+            )
+            for source, grants in found:
+                for grant in grants:
                     total += self._power_grant_amount(
                         grant, source, permanent, player, opponent
                     )
         return total
+
+    def _continuous_power_sources(
+        self, player: PlayerState
+    ) -> list[tuple[Permanent, tuple]]:
+        """``(source, power_grants)`` for ``player``'s active grant sources."""
+        if _get_registry is None:
+            return []
+        registry = _get_registry()
+        turn = self.state.turn
+        found = []
+        for source in (*player.forwards, *player.backups, *player.monsters):
+            if source.abilities_suppressed_turn == turn:
+                continue
+            script = registry.get(source.card.code)
+            if script and script.power_grants:
+                found.append((source, script.power_grants))
+        return found
 
     # ------------------------------------------------------------------
     # Applied effects (issue #69)
@@ -932,7 +945,15 @@ class Game:
         return self._script_flag(permanent, "all_jobs")
 
     def is_broken(self, permanent: Permanent) -> bool:
-        power = self.power_of(permanent)
+        return self._is_broken(permanent, None)
+
+    def _is_broken(self, permanent: Permanent, sources) -> bool:
+        """:meth:`is_broken`; ``sources`` as for :meth:`_continuous_power`."""
+        if permanent.damage <= 0 and not permanent.is_forward:
+            # Only a Forward breaks for having no power; anything else needs
+            # damage >= power > 0. Skips power_of (pure) for most Backups.
+            return False
+        power = self._power_of(permanent, sources)
         return (
             permanent.is_forward
             and power <= 0
@@ -3521,11 +3542,15 @@ class Game:
         # CR 11.1.3: everything broken at this check breaks simultaneously;
         # repeat while those breaks produce new rule processes.
         while not self.over:
+            players = self.state.players
+            # The scan only reads the board, so each side's power grant
+            # sources are looked up once for all of its Forwards.
+            sources = [self._continuous_power_sources(player) for player in players]
             batch = [
                 (index, permanent)
-                for index, player in enumerate(self.state.players)
+                for index, player in enumerate(players)
                 for permanent in self._all_permanents(player)
-                if self.is_broken(permanent)
+                if self._is_broken(permanent, sources)
                 and permanent.cannot_break_turn != self.state.turn
             ]
             if not batch:
