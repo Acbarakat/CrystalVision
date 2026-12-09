@@ -97,7 +97,8 @@ class LinearQAgent:
         else:
             # Use averaged weights for evaluation if enabled
             if self.weight_average and self.w_avg is not None:
-                _, q_avg = self.q_values(env, seat, avg_weights=self.w_avg)
+                # Same features (the state has not changed), averaged weights.
+                q_avg = phis @ self.w_avg
                 best = np.flatnonzero(q_avg >= q_avg.max() - 1e-12)
             else:
                 best = np.flatnonzero(q >= q.max() - 1e-12)
