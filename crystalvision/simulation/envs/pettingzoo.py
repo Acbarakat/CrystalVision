@@ -34,6 +34,14 @@ Learning-agent harness (opt-in; defaults keep the original behaviour):
 * ``sequential_discards`` (default on) replaces the End Phase hand-limit
   discard's combinatorial action list with one :class:`DiscardOne` choice
   per excess card, so the action list stays within ``MAX_ACTIONS``.
+* ``sequential_parties`` (default on) replaces the engine's one
+  ``PartyAttack`` per legal party (2^N - N - 1 of them for N same-Element
+  Forwards, which overflows ``MAX_ACTIONS`` at N = 10) with one
+  :class:`PartyStart` action; choosing it lists one :class:`PartyAdd` per
+  Forward that still extends some legal party, plus :class:`PartyDeclare`
+  once the picked members form a legal party. The env then applies the
+  engine's ``PartyAttack``. A party attack has no cost, so no payment
+  choice is involved.
 * ``first_player`` picks the seat that takes the first turn.
 """
 
@@ -55,7 +63,7 @@ from dataclasses import dataclass
 from ..engine.agents import RandomAgent
 from ..engine.cards import Card
 from ..engine.abilities import ActivateAbility
-from ..engine.actions import DiscardToHandLimit, PlayCard
+from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
 from ..engine.rules import Game, GameRules
 from ..engine.state import Phase
 
@@ -83,6 +91,35 @@ class DiscardOne:
     """
 
     hand_index: int
+
+
+@dataclass(frozen=True)
+class PartyStart:
+    """Begin choosing party members one at a time (``sequential_parties``).
+
+    ``forward_indices`` lists every Forward that is in at least one legal
+    party (informational, e.g. for action features).
+    """
+
+    forward_indices: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class PartyAdd:
+    """Add the Forward at ``forward_index`` to the party being formed.
+
+    ``forward_indices`` is the party after adding it (informational).
+    """
+
+    forward_index: int
+    forward_indices: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class PartyDeclare:
+    """Declare the picked members (a legal party) as a party attack."""
+
+    forward_indices: tuple[int, ...]
 
 
 class SeededSelectors:
@@ -340,6 +377,7 @@ class FFTCGAECEnv(AECEnv):
         observation: str = "summary",
         selectors: SeededSelectors | None = None,
         sequential_discards: bool = True,
+        sequential_parties: bool = True,
         first_player: int = 0,
         payment_agent: RandomAgent | None = None,
     ) -> None:
@@ -352,12 +390,19 @@ class FFTCGAECEnv(AECEnv):
         self.observation_type = observation
         self.selectors = selectors
         self.sequential_discards = sequential_discards
+        self.sequential_parties = sequential_parties
         self.first_player = _seat(first_player, "first_player")
         # Pays for base-mode PlayCard/ActivateAbility choices; reseeded from
         # the game seed on reset unless the caller supplied one.
         self._own_payment_agent = payment_agent is None
         self.payment_agent = payment_agent or RandomAgent(seed)
         self._picked_discards: list[int] = []
+        # Party being formed under ``sequential_parties``: None when not
+        # forming one, else the picked Forward indices; the legal parties
+        # are snapshotted when PartyStart is offered (the game cannot
+        # change while members are picked).
+        self._party_pick: list[int] | None = None
+        self._party_options: list[tuple[int, ...]] = []
         self.decks = decks
         self.rules = rules
         self.seed = seed
@@ -467,6 +512,8 @@ class FFTCGAECEnv(AECEnv):
         if self._own_payment_agent:
             self.payment_agent = RandomAgent(self.seed)
         self._picked_discards = []
+        self._party_pick = None
+        self._party_options = []
         self.game = Game(
             self.decks,
             names=self.possible_agents,
@@ -503,7 +550,11 @@ class FFTCGAECEnv(AECEnv):
                 for index in range(len(hand))
                 if index not in self._picked_discards
             ]
+        if self._party_pick is not None:
+            return self._party_build_actions()
         legal = self.game.legal_actions()
+        if self.sequential_parties:
+            legal = self._bundle_parties(legal)
         if self.action_mode == "base":
             if len(legal) > MAX_ACTIONS:
                 raise RuntimeError(
@@ -535,6 +586,37 @@ class FFTCGAECEnv(AECEnv):
             )
         return actions
 
+    def _bundle_parties(self, legal: list) -> list:
+        """Replace every PartyAttack with one PartyStart at the first's slot."""
+        parties = [a for a in legal if isinstance(a, PartyAttack)]
+        self._party_options = [tuple(sorted(a.forward_indices)) for a in parties]
+        if not parties:
+            return legal
+        out = []
+        for action in legal:
+            if not isinstance(action, PartyAttack):
+                out.append(action)
+            elif action is parties[0]:
+                members = sorted({i for option in self._party_options for i in option})
+                out.append(PartyStart(tuple(members)))
+        return out
+
+    def _party_build_actions(self) -> list:
+        """PartyAdd for each Forward that keeps a legal party reachable, and
+        PartyDeclare when the picked members already form a legal party."""
+        picked = set(self._party_pick or ())
+        reachable = [
+            option for option in self._party_options if picked.issubset(option)
+        ]
+        additions = sorted({i for option in reachable for i in option} - picked)
+        actions: list = [
+            PartyAdd(index, tuple(sorted(picked | {index}))) for index in additions
+        ]
+        current = tuple(sorted(picked))
+        if current in self._party_options:
+            actions.append(PartyDeclare(current))
+        return actions
+
     def step(self, action: int) -> None:
         if (
             self.terminations[self.agent_selection]
@@ -548,7 +630,19 @@ class FFTCGAECEnv(AECEnv):
 
         player_index = self.possible_agents.index(self.agent_selection)
         chosen = self._actions[action]
-        if isinstance(chosen, DiscardOne):
+        if isinstance(chosen, (PartyStart, PartyAdd)):
+            if isinstance(chosen, PartyStart):
+                self._party_pick = []
+            else:
+                self._party_pick.append(chosen.forward_index)
+            self._actions = self._decision_actions()
+            self._accumulate_rewards()
+            return
+        if isinstance(chosen, PartyDeclare):
+            chosen = PartyAttack(chosen.forward_indices)
+            self._party_pick = None
+            self._party_options = []
+        elif isinstance(chosen, DiscardOne):
             self._picked_discards.append(chosen.hand_index)
             hand = self.game.state.players[self.game.state.turn_player].hand
             excess = len(hand) - self.game.rules.hand_limit

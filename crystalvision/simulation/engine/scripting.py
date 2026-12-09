@@ -23,7 +23,14 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
-import lupa
+# Pin Lua 5.4. ``lupa.LuaRuntime`` picks the newest bundled Lua (5.5 in
+# lupa 2.8), whose Python-object wrappers can be swapped for another live
+# object after enough calls (lupa GH#294, fixed upstream after 2.8): a card
+# script then got a LuaEffectContext/LuaTarget/function back where it
+# expected a Card ("no attribute 'card_type'"), only in long-lived
+# processes. Lua 5.4 does not have the problem; the scripts need nothing
+# newer than 5.4.
+from lupa import lua54 as lupa
 
 log = logging.getLogger(__name__)
 

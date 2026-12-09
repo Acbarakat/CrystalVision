@@ -20,7 +20,13 @@ from ..engine.actions import (
     Pass,
     PlayCard,
 )
-from ..envs.pettingzoo import DiscardOne, first_player_of
+from ..envs.pettingzoo import (
+    DiscardOne,
+    PartyAdd,
+    PartyDeclare,
+    PartyStart,
+    first_player_of,
+)
 
 FEATURE_NAMES = (
     # state (same for every action in one decision; they carry the value)
@@ -100,7 +106,9 @@ def action_features(game, seat: int, action, base=None) -> np.ndarray:
         attacker = mine.forwards[action.forward_index]
         phi[19] = (game.power_of(attacker) - _max_active_power(game, theirs)) / 10000.0
         phi[20] = opp_damage
-    elif isinstance(action, PartyAttack):
+    elif isinstance(action, (PartyAttack, PartyStart, PartyAdd, PartyDeclare)):
+        # Sequential party actions score the party they lead to: the whole
+        # candidate pool for PartyStart, the party so far for PartyAdd.
         phi[12] = 1.0
         total = sum(game.power_of(mine.forwards[i]) for i in action.forward_indices)
         phi[19] = (total - _max_active_power(game, theirs)) / 10000.0

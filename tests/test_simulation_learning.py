@@ -311,3 +311,37 @@ def test_extended_overflow_aborts_only_that_game(monkeypatch):
     assert all(r["aborted"] for r in results)
     assert len(extended.OVERFLOWS) == 2
     assert extended.blocks(results, 2)[0]["completed"] == 0
+
+
+def test_same_seed_replays_identically_after_other_games(decks, tmp_path):
+    """No state carries across games in one process: the same seed and
+    weights give the same game before and after unrelated games."""
+    weights = np.linspace(-0.5, 0.5, FEATURE_SIZE)
+    game_decks = {"a": decks["2016_FFXIII"], "b": decks["2016_FFX"]}
+
+    def replay(name):
+        # Fresh agent: its tie-break RNG is per agent, not per game.
+        learner = LinearQAgent(seed=3, weights=weights)
+        learner.training = False
+        logger = TrajectoryLogger(tmp_path / name, games_per_file=10)
+        result = play_game(
+            game_decks, ("a", "b"), [learner, RandomPolicy(5)], 11, logger=logger
+        )
+        logger.close()
+        steps = [
+            (e["action"], e["action_index"])
+            for e in read_entries(logger.paths[0])
+            if e["kind"] == "decision"
+        ]
+        return result, steps
+
+    first = replay("first")
+    for seed in range(4):
+        play_game(
+            {"a": decks["2016_FFVII"], "b": decks["2016_FFXIII"]},
+            ("a", "b"),
+            [RandomPolicy(seed), RandomPolicy(seed + 1)],
+            seed,
+        )
+    assert replay("again") == first
+    assert first[1]
