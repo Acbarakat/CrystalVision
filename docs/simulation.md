@@ -301,7 +301,10 @@ card instance:
 
 **Card backs.** Hidden cards use `FFTCGRender.get_card_back(height)`, a
 surface cached by height only, drawn with no text, code, name, type, cost,
-power, element or artwork. Hidden card codes never reach `get_card_image`,
+power, element or artwork. It uses the bundled artwork
+`crystalvision/simulation/assets/card_back/card-back.jpg` (center-cropped to
+the board card aspect, never distorted; see `SOURCE.md` there), falling back
+to a generated text-free back if the file is missing or unreadable. Hidden card codes never reach `get_card_image`,
 `get_scaled_card_image`, `get_card_source`, `get_placeholder_image` (which
 prints the code), cost icons or text rendering, so they cannot appear in
 image-cache keys or pixels, and they never get hover hit rects. Under
