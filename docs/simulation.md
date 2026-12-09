@@ -92,8 +92,9 @@ independent of it.
   requires discarding a same-name card in addition to other costs (CR 11.7).
   Dull-icon conditions follow CR 11.6.2.2 / 11.7.2.2; `1-120C`, for example,
   requires Earth + dull + putting Monk in Break Zone + choosing a Forward.
-- Legal target choices exclude source (CR 11.6.5 / 11.7.5 / 11.8.9 / 11.9 and
-  printed restrictions are still filtered by card scripts). In human Pygame
+- Legal target choices do not exclude the source (CR 11.6.5 / 11.7.5 / 11.8.9 /
+  11.9 and printed restrictions such as "other than X" are filtered by card
+  scripts via `exclude_self`). In human Pygame
   play (`choice_agent=None`), target + Backup-overflow + payment + EX Burst
   pickers let the controller choose; automated/caller controllers keep
   existing hooks.

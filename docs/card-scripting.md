@@ -157,7 +157,12 @@ any-of, derived through `Game.elements_of`), `min_cost`/`max_cost`
 `name`/`exclude_name` (Card Name), `job`, `category`, `exclude_self`
 ("other than X"), `count` (default 1) and `up_to`. Unlike the older
 `choose_*` helpers, the source card is choosable unless `exclude_self` is set,
-matching printed text (1-019C Chocobo Chick may choose itself). Without
+matching printed text (1-019C Chocobo Chick may choose itself). The legacy
+`choose_forward*`/`choose_backup*`/`choose_character` helpers behave the same
+way: they never exclude the source ("choose 1 Forward" may pick the Forward
+whose ability this is, e.g. 1-191S Red XIII). A script whose printed text says
+"other than X"/"another" must use `choose_target`/`choose_targets` with
+`exclude_self = true` (see 1-064R Aerith). Without
 `up_to` the controller must choose `min(count, legal)` targets; with `up_to`
 zero is legal. No legal target means no chooser call and an empty result.
 Single required picks use `target_selector`; multi or optional picks use

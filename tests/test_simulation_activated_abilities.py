@@ -96,7 +96,7 @@ def test_1_120c_printed_cost_chosen_target_power_and_effect_logs():
     assert _ability_name(source_card) == "《土》《ダル》, put Monk into the Break Zone"
 
 
-def test_choose_excludes_source_and_propagates_source_and_effect():
+def test_choose_allows_source_and_propagates_source_and_effect():
     game = Game([make_deck("A"), make_deck("B")], seed=1)
     player = game.active_player()
     source = Permanent(make_card("SRC", "Forward", "Source"), entered_turn=0)
@@ -116,13 +116,16 @@ def test_choose_excludes_source_and_propagates_source_and_effect():
         (PermanentRef(0, "forwards", 0), PermanentRef(0, "forwards", 1))
     )
     assert result is not None
-    assert result.permanent is target
-    assert PermanentRef(0, "forwards", 0) not in seen[0]
+    # Printed "choose 1 Forward" may pick the source itself (e.g. Red XIII).
+    assert result.permanent is source
+    assert seen[0] == (PermanentRef(0, "forwards", 0), PermanentRef(0, "forwards", 1))
     assert result.source is source
     assert result.effect == "activated ability"
 
     source_only_context = LuaEffectContext(game, 0, source)
-    assert source_only_context._choose((PermanentRef(0, "forwards", 0),)) is None
+    only = source_only_context._choose((PermanentRef(0, "forwards", 0),))
+    assert only is not None and only.permanent is source
+    assert target.damage == 0
 
 
 def test_special_discard_name_matching_and_action_controller_routing():

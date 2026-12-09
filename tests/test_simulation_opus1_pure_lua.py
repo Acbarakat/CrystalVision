@@ -231,7 +231,7 @@ def test_yshtola_dull_ability_unavailable_when_she_is_dull_but_wind_ability_rema
     assert lua_actions(game, yshtola, ":lua-activated") != []
 
 
-def test_yshtola_can_target_either_players_forwards_but_not_backups():
+def test_yshtola_can_target_any_forward_including_herself_but_not_backups():
     game = make_game()
     yshtola = add_forward(game, 0, "1-084H")
     own = add_forward(game, 0, "1-014C")
@@ -250,9 +250,11 @@ def test_yshtola_can_target_either_players_forwards_but_not_backups():
     resolved = [game.resolve_permanent(ref) for ref in refs]
     assert own in resolved
     assert opponent in resolved
-    assert yshtola not in resolved
+    assert yshtola in resolved
     assert opposing_backup not in resolved
-    assert own.damage + opponent.damage == 2000
+    # The selector takes the first candidate, which is now Y'shtola herself.
+    assert yshtola.damage == 2000
+    assert own.damage + opponent.damage == 0
 
 
 def test_yshtola_with_no_other_forward_is_a_no_op():

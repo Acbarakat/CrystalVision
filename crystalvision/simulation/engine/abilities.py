@@ -894,12 +894,6 @@ class LuaEffectContext:
 
     def _choose(self, refs: tuple[PermanentRef, ...]) -> LuaTarget | None:
         refs = self.game.filter_target_refs(self.controller, refs, self.source_card)
-        if isinstance(self.source_card, Permanent):
-            refs = tuple(
-                reference
-                for reference in refs
-                if self.game.resolve_permanent(reference) is not self.source_card
-            )
         if not refs:
             return None
         reference = self.game.ability_resolver.target_selector(
@@ -1018,8 +1012,8 @@ class LuaEffectContext:
         ``exclude_name`` (Card Name), ``job``, ``category``, ``exclude_self``
         ("other than <this card>"), ``count`` (default 1) and ``up_to``
         ("choose up to N": zero is legal). Without ``up_to`` the controller
-        must choose ``min(count, legal)`` targets. Unlike the legacy
-        ``choose_*`` helpers the source is choosable unless ``exclude_self``.
+        must choose ``min(count, legal)`` targets. The source is choosable unless
+        ``exclude_self`` (the legacy ``choose_*`` helpers also never exclude it).
         Every chosen ref is validated against the legal set.
         """
         refs = self.target_candidates(spec)
