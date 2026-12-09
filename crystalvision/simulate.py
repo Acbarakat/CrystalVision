@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from argparse import ArgumentParser
 from dataclasses import replace
 
@@ -19,7 +20,15 @@ def build_parser() -> ArgumentParser:
         metavar="DECK",
         help="Two deck names from crystalvision/simulation/decks (without .csv)",
     )
-    parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help=(
+            "Random seed for a reproducible game (e.g. 42). Omitted: a fresh "
+            "random seed each run, printed so the game can be replayed"
+        ),
+    )
     parser.add_argument(
         "--showdown",
         action="store_true",
@@ -82,6 +91,11 @@ def _viewer_seat(parser: ArgumentParser, args) -> int | None:
     return seat
 
 
+def resolve_seed(seed: int | None) -> int:
+    """``seed`` itself, or a fresh OS-entropy seed when it is omitted."""
+    return secrets.randbits(32) if seed is None else seed
+
+
 def _deal_showdown_damage(game: Game) -> None:
     """Deal each player to one below defeat."""
     # Showdown is a local variant: the damage that reaches the loss threshold
@@ -102,6 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     viewer = _viewer_seat(parser, args)
+    if args.seed is None:
+        args.seed = resolve_seed(None)
+        print(f"Seed: {args.seed} (pass --seed {args.seed} to replay)")
 
     database = load_card_database()
     decks = []

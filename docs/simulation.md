@@ -30,7 +30,7 @@ independent of it.
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
 | `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
-| `crystalvision/simulate.py` | CLI for a basic 1v1 game using the new engine | Working: `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` to play or `--pygame` for the board view) |
+| `crystalvision/simulate.py` | CLI for a basic 1v1 game using the new engine | Working: `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` to play or `--pygame` for the board view; `--seed N` replays a game exactly, while an omitted seed is a fresh random seed each run, printed as `Seed: N`) |
 | `crystalvision/simulation/decks.py` | Deck CSV loader | Working and tested |
 | `crystalvision/simulation/decks/*.csv` | Two 50-card example decks (`2016_FFVII`, `2016_FFX`) | Data only |
 | `crystalvision/simulation/envs/fftcg.py` | `FFTCGRLCardEnv`, an rlcard `Env` wrapper with a zero observation tensor | Skeleton: observation encoding is commented out |
@@ -346,7 +346,9 @@ every viewer.
   `--reveal=all`. `--human` plays and always views as player 1, so
   `--human --viewer 2` is an error unless `--reveal=all`. The VS Code tasks
   include `Play: 2016_FF7 vs 2016_FF10` (`--reveal=all`) and
-  `... (Persist)` (`--reveal=persist`).
+  `... (Persist)` (`--reveal=persist`), both pinned to `--seed 42` for a
+  reproducible reference game; the `(Showdown)` task leaves the seed unset
+  so every run differs.
 
 **Boundary.** Reveal modes change rendered frames only, using the knowledge
 the engine now tracks. Agent decision inputs are not filtered: AEC
