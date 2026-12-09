@@ -1492,9 +1492,13 @@ class LuaEffectContext:
         player = self.game.state.players[self.controller]
         if not player.hand:
             return False
-        index = self.game.discard_selector(
-            self.game, self.controller, tuple(player.hand)
-        )
+        self.game.discard_context = "optional"
+        try:
+            index = self.game.discard_selector(
+                self.game, self.controller, tuple(player.hand)
+            )
+        finally:
+            self.game.discard_context = None
         if index is None or not 0 <= int(index) < len(player.hand):
             return False
         card = player.hand.pop(int(index))

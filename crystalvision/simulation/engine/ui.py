@@ -365,6 +365,19 @@ class PygameUI:
 
         game.ex_burst_selector = select_ex_burst
 
+        # CR 9.5.1.2 / 15.1.1.4: the discarding player chooses which cards
+        # to discard (End Phase hand limit and effect discards).
+        original_discard_selector = game.discard_selector
+
+        def select_discard(game, player_index, hand):
+            if player_index == self.human_player and self.choice_agent is None:
+                return self._choose_discard(
+                    hand, optional=game.discard_context == "optional"
+                )
+            return original_discard_selector(game, player_index, hand)
+
+        game.discard_selector = select_discard
+
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------
@@ -1144,6 +1157,95 @@ class PygameUI:
                 for index, rect in enumerate(rows):
                     if rect.collidepoint(event.pos):
                         return choices[index]
+
+    def _draw_discard_panel(
+        self, hand: Sequence, selected: int, optional: bool
+    ) -> list:
+        """Hand cards to discard (plus "don't discard" for an optional cost)."""
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+        row_count = len(hand) + (1 if optional else 0)
+        panel_width = min(760, width - 80)
+        panel_height = min(height - 80, row_count * ROW_HEIGHT + 120)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+        self.overlay_rects = [pygame.Rect(x, y, panel_width, panel_height)]
+
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 220))
+        screen.blit(panel, (x, y))
+        if self.game.discard_context == "hand_limit":
+            excess = len(hand) - self.game.rules.hand_limit
+            title = f"Hand limit: discard {excess} more card(s)"
+            hint = f"End Phase: keep {self.game.rules.hand_limit} cards in hand."
+        elif optional:
+            title = "You may discard a card"
+            hint = "Choose a card to discard, or choose not to discard."
+        else:
+            title = "Choose a card to discard"
+            hint = "The discarded card goes to your Break Zone."
+        self.renderer.inner.blit_text(title, x + 16, y + 10, size=22)
+        self.renderer.inner.blit_text(
+            hint, x + 16, y + 38, size=15, color=(220, 220, 215)
+        )
+
+        rows: list = []
+        labels = [
+            f"{card.code} {card.name} - {card.card_type} - cost {card.cost}"
+            for card in hand
+        ]
+        if optional:
+            labels.append("Choose not to discard")
+        for index, label in enumerate(labels):
+            row = pygame.Rect(
+                x + 10, y + 62 + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
+        return rows
+
+    def _choose_discard(self, hand: Sequence, optional: bool = False) -> int | None:
+        """Ask the human which hand card to discard; return its index.
+
+        ``None`` (only offered when ``optional``) declines. Quitting picks
+        the engine default for a mandatory discard.
+        """
+        pygame = self.renderer.pygame
+        hand = tuple(hand)
+        decline = len(hand) if optional else None
+        option_count = len(hand) + (1 if optional else 0)
+        selected = 0
+
+        def pick(index: int) -> int | None:
+            return None if index == decline else index
+
+        while True:
+            self._draw()
+            rows = self._draw_discard_panel(hand, selected, optional)
+            pygame.display.flip()
+            event = pygame.event.wait()
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return None
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % option_count
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % option_count
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    return pick(selected)
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        return pick(index)
 
     def _payment_picker(self, action: PlayCard | ActivateAbility) -> Payment | None:
         """Let the human declare CP sources and then select the CP to spend."""

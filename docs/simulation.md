@@ -51,7 +51,12 @@ independent of it.
   player can replace the full hand once. Since the UI has no ordering control,
   mulliganed cards go to the deck bottom in their opening-hand order.
 - Turn phases: Active, Draw (2 cards; 1 on the first turn), Main 1, Attack,
-  Main 2, End phase (discard to five, clear field damage).
+  Main 2, End phase (the turn player chooses cards to discard down to five,
+  CR 9.5.1.2, then field damage clears). Discarded cards go to the Break Zone.
+  The pygame UI asks the human seat with a discard picker (also used for
+  effect discards); headless games use `Game.discard_selector`, which
+  defaults to the last cards in hand, and `Game.discard_context` is
+  `"hand_limit"` while it is asked.
 - CP payment is declared by the player: choose/dull Backup sources (1 CP each)
   and/or discard hand cards (2 CP of one declared element each), then choose
   exactly `max(cost, element count)` CP to spend for positive-cost cards;

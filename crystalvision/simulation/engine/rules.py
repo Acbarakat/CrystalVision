@@ -251,6 +251,11 @@ class Game:
             lambda _game, _player, _card: True
         )
         self.discard_selector = discard_selector or (lambda _game, _player, _hand: None)
+        # Why ``discard_selector`` is being asked, for choosers that present
+        # it: "hand_limit" (End Phase, CR 9.5.1.2), "optional" (a cost the
+        # player may decline; ``None`` declines) or ``None`` (a mandatory
+        # effect discard; ``None`` picks the default card).
+        self.discard_context: str | None = None
         self.optional_selector = optional_selector or (
             lambda _game, _player, _source: True
         )
@@ -2468,10 +2473,27 @@ class Game:
             return
 
         # End phase: discard down to the hand limit, then remove damage from
-        # all field cards (9.5.1). The controller chooses discards; this basic
-        # engine discards the last cards in hand.
-        while len(player.hand) > self.rules.hand_limit:
-            player.hand.pop()
+        # all field cards (9.5.1). CR 9.5.1.2: the turn player chooses which
+        # cards to discard, one at a time through ``discard_selector``
+        # (``None`` keeps the headless default, the last card in hand), and
+        # discarded cards go to the Break Zone (CR 15.1.1.4.1).
+        self.discard_context = "hand_limit"
+        try:
+            while len(player.hand) > self.rules.hand_limit:
+                index = self.discard_selector(
+                    self, state.turn_player, tuple(player.hand)
+                )
+                if index is None:
+                    index = len(player.hand) - 1
+                if not 0 <= int(index) < len(player.hand):
+                    raise ValueError(f"Discard choice out of range: {index!r}")
+                card = player.hand.pop(int(index))
+                player.break_zone.append(card)
+                state.record(
+                    f"{player.name} discards {card.code} {card.name} (hand limit)"
+                )
+        finally:
+            self.discard_context = None
         for game_player in state.players:
             self._revert_end_of_turn_forwards(game_player)
             for permanent in self._all_permanents(game_player):
