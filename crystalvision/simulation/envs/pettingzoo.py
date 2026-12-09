@@ -403,6 +403,9 @@ class FFTCGAECEnv(AECEnv):
         # change while members are picked).
         self._party_pick: list[int] | None = None
         self._party_options: list[tuple[int, ...]] = []
+        # ``Game.legal_actions()`` as ``Game.apply`` settled it, taken right
+        # after ``apply`` returns and used by the next ``_decision_actions``.
+        self._settled: list | None = None
         self.decks = decks
         self.rules = rules
         self.seed = seed
@@ -514,6 +517,7 @@ class FFTCGAECEnv(AECEnv):
         self._picked_discards = []
         self._party_pick = None
         self._party_options = []
+        self._settled = None
         self.game = Game(
             self.decks,
             names=self.possible_agents,
@@ -543,6 +547,7 @@ class FFTCGAECEnv(AECEnv):
         still in hand and not yet picked (``sequential_discards``).
         """
         assert self.game is not None
+        settled, self._settled = self._settled, None
         if self.sequential_discards and self.game.state.hand_discard_pending:
             hand = self.game.state.players[self.game.state.turn_player].hand
             return [
@@ -552,7 +557,7 @@ class FFTCGAECEnv(AECEnv):
             ]
         if self._party_pick is not None:
             return self._party_build_actions()
-        legal = self.game.legal_actions()
+        legal = settled if settled is not None else self.game.legal_actions()
         if self.sequential_parties:
             legal = self._bundle_parties(legal)
         if self.action_mode == "base":
@@ -676,6 +681,9 @@ class FFTCGAECEnv(AECEnv):
             self.terminations = {agent: True for agent in self.agents}
         else:
             self.agent_selection = self.possible_agents[self.game.decision_player]
+            # Nothing has touched the game since apply() settled priority, so
+            # its legal-action list is still current.
+            self._settled = self.game.take_settled_actions()
             self._actions = self._decision_actions()
 
         self._accumulate_rewards()

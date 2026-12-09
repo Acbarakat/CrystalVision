@@ -117,6 +117,16 @@ class StackObject:
 
 
 GameAction = Action | ActivateAbility
+_ACTION_KINDS = (
+    DiscardToHandLimit,
+    PlayCard,
+    Attack,
+    PartyAttack,
+    Block,
+    ActivateAbility,
+    Pass,
+    EndTurn,
+)
 
 
 class IllegalAction(ValueError):
@@ -359,6 +369,8 @@ class Game:
         # Summons cast so far as (turn, controller, card); pruned at the
         # end of each turn. Query with ``cast_this_turn``.
         self.cast_history: list[tuple[int, int, Card]] = []
+        # Legal actions the last apply() settled on (take_settled_actions).
+        self._settled_actions: list[GameAction] | None = None
         if auto_start:
             self.start()
 
@@ -1830,11 +1842,32 @@ class Game:
     # Legal actions
     # ------------------------------------------------------------------
     def legal_actions(self) -> list[GameAction]:
+        return self._legal_actions()
+
+    def _legal_actions(self, want: GameAction | None = None) -> list[GameAction]:
+        """:meth:`legal_actions`; with ``want``, only the entries of its kind.
+
+        :meth:`apply` validates one action, so it asks only for the entries
+        that could match it: those of its action type (for a PlayCard, only
+        that hand card's), built by the same branches in the same order,
+        without the payment checks for everything else.
+        """
         if self.over:
             return []
+        kind = (
+            None
+            if want is None
+            else next((cls for cls in _ACTION_KINDS if isinstance(want, cls)), None)
+        )
+        hand_index = want.hand_index if kind is PlayCard else None
+
+        def needs(cls) -> bool:
+            return kind is None or kind is cls
 
         state = self.state
         if state.hand_discard_pending:
+            if not needs(DiscardToHandLimit):
+                return []
             # 9.5.1.2: the turn player chooses exactly the excess cards.
             hand = state.players[state.turn_player].hand
             excess = len(hand) - self.rules.hand_limit
@@ -1845,80 +1878,126 @@ class Game:
         seat = self.decision_player
         is_turn = seat == state.turn_player
         stack_empty = not state.stack
+        actions: list[GameAction] = []
 
         if state.phase in (Phase.MAIN_1, Phase.MAIN_2) and state.step is None:
             # CR 9.3.1.5: only the turn player, with an empty stack, deploys
             # Characters (and declares the shortcuts below). Either player may
             # cast Summons / use abilities while holding priority (9.3.1.6-7).
-            actions: list[GameAction] = list(
-                self._hand_play_actions(
-                    seat, summons_only=not (is_turn and stack_empty)
+            if needs(PlayCard):
+                actions.extend(
+                    self._hand_play_actions(
+                        seat,
+                        summons_only=not (is_turn and stack_empty),
+                        hand_index=hand_index,
+                    )
                 )
-            )
             if state.phase is Phase.MAIN_1 and is_turn and stack_empty:
-                actions.extend(self._attack_actions())
-                actions.extend(self._party_attack_actions())
-            actions.extend(activated_actions(self, seat))
-            actions.append(EndTurn() if is_turn and stack_empty else Pass())
+                if needs(Attack):
+                    actions.extend(self._attack_actions())
+                if needs(PartyAttack):
+                    actions.extend(self._party_attack_actions())
+            if needs(ActivateAbility):
+                actions.extend(activated_actions(self, seat))
+            closing = EndTurn() if is_turn and stack_empty else Pass()
+            if needs(type(closing)):
+                actions.append(closing)
             return actions
 
         if state.phase is Phase.ATTACK and state.step is None:
             # Attack Preparation Step (10.1.1.2): either player may cast a
             # Summon or use an ability; the turn player's Attack is a shortcut
             # for passing until the Attack Declaration Step.
-            actions = list(self._hand_play_actions(seat, summons_only=True))
+            if needs(PlayCard):
+                actions.extend(
+                    self._hand_play_actions(
+                        seat, summons_only=True, hand_index=hand_index
+                    )
+                )
             if is_turn and stack_empty:
-                actions.extend(self._attack_actions())
-                actions.extend(self._party_attack_actions())
-            actions.extend(activated_actions(self, seat))
-            actions.append(Pass())
+                if needs(Attack):
+                    actions.extend(self._attack_actions())
+                if needs(PartyAttack):
+                    actions.extend(self._party_attack_actions())
+            if needs(ActivateAbility):
+                actions.extend(activated_actions(self, seat))
+            if needs(Pass):
+                actions.append(Pass())
             return actions
 
         if state.step is Step.ATTACK_DECLARATION:
             # 10.1.4.6 -> 10.1.2: declare another attack or none (no priority).
-            return [*self._attack_actions(), *self._party_attack_actions(), Pass()]
+            if needs(Attack):
+                actions.extend(self._attack_actions())
+            if needs(PartyAttack):
+                actions.extend(self._party_attack_actions())
+            if needs(Pass):
+                actions.append(Pass())
+            return actions
 
         if state.step in RESPONSE_STEPS:
-            return [*self._response_actions(seat, state.step), Pass()]
+            # Summons and abilities usable in a response step.
+            if needs(PlayCard):
+                actions.extend(
+                    self._hand_play_actions(
+                        seat, summons_only=True, hand_index=hand_index
+                    )
+                )
+            if needs(ActivateAbility):
+                actions.extend(
+                    activated_actions(self, seat, window=RESPONSE_WINDOWS[state.step])
+                )
+            if needs(Pass):
+                actions.append(Pass())
+            return actions
 
         if state.step is Step.BLOCKER_DECLARATION:
             attacker = state.attacker
             if attacker is None:
-                return [Pass()]
-            actions = [
-                Block(index)
-                for index, forward in enumerate(self.opponent().forwards)
-                if self._is_block_legal(attacker, forward)
-            ]
+                return [Pass()] if needs(Pass) else []
+            forwards = self.opponent().forwards
             forced = [
                 Block(index)
-                for index, forward in enumerate(self.opponent().forwards)
+                for index, forward in enumerate(forwards)
                 if forward.must_block_attacker is attacker
                 and self._is_block_legal(attacker, forward)
             ]
             if forced:
-                return forced
-            defender = 1 - self.state.turn_player
-            window_actions = activated_actions(
-                self, defender, window="blocker_declaration"
-            )
-            actions.extend(window_actions)
-            actions.append(Pass())
+                return forced if needs(Block) else []
+            if needs(Block):
+                actions.extend(
+                    Block(index)
+                    for index, forward in enumerate(forwards)
+                    if self._is_block_legal(attacker, forward)
+                )
+            if needs(ActivateAbility):
+                defender = 1 - self.state.turn_player
+                actions.extend(
+                    activated_actions(self, defender, window="blocker_declaration")
+                )
+            if needs(Pass):
+                actions.append(Pass())
             return actions
 
         return []
 
     def _hand_play_actions(
-        self, player_index: int, summons_only: bool = False
+        self,
+        player_index: int,
+        summons_only: bool = False,
+        hand_index: int | None = None,
     ) -> list[PlayCard]:
         """Payable cards ``player_index`` may play from hand right now.
 
         Main Phases allow every card type; response windows and the Attack
         Phase preparation step allow only Summons (``summons_only``).
+        ``hand_index`` checks only that hand card.
         """
         player = self.state.players[player_index]
         actions: list[PlayCard] = []
         for index, card in enumerate(player.hand):
+            if hand_index is not None and index != hand_index:
+                continue
             if summons_only and card.card_type != "Summon":
                 continue
             # CR 7.7.3/12.4.6: cannot deploy a duplicate non-generic name
@@ -1940,13 +2019,6 @@ class Game:
             if self.payment_options_for_spec(spec, limit=1, player_index=player_index):
                 actions.append(PlayCard(index))
         return actions
-
-    def _response_actions(self, seat: int, step: Step) -> list[GameAction]:
-        """Summons and abilities ``seat`` may use in a response step."""
-        return [
-            *self._hand_play_actions(seat, summons_only=True),
-            *activated_actions(self, seat, window=RESPONSE_WINDOWS[step]),
-        ]
 
     def _attack_actions(self) -> list[Attack]:
         return [
@@ -2064,12 +2136,22 @@ class Game:
     # Applying actions
     # ------------------------------------------------------------------
     def apply(self, action: GameAction, player_index: int | None = None) -> None:
+        """Validate and apply ``action``, then settle priority.
+
+        After ``apply`` returns, :meth:`take_settled_actions` hands over the
+        next decision's legal actions.
+        """
+        self._settled_actions = None
         if self.over:
             raise IllegalAction("The game is over")
         if player_index is not None and player_index != self.decision_player:
             raise IllegalAction("Action submitted by the wrong player")
 
-        legal_actions = self.legal_actions()
+        # Only the entries that could match ``action`` (same result as
+        # scanning the full list); a party attack is validated below instead.
+        legal_actions = (
+            [] if isinstance(action, PartyAttack) else self._legal_actions(action)
+        )
         if isinstance(action, PlayCard):
             legal = any(
                 isinstance(candidate, PlayCard)
@@ -2261,11 +2343,28 @@ class Game:
             if seat == state.turn_player and state.intent and not state.stack:
                 self._priority_pass(seat)
                 continue
-            if self.legal_actions() == [Pass()]:
+            actions = self.legal_actions()
+            if actions == [Pass()]:
                 self._priority_pass(seat)
                 continue
+            # The decision is settled on this exact state: keep the list for
+            # take_settled_actions() so the caller need not rebuild it.
+            self._settled_actions = actions
             return
         raise RuntimeError("Priority loop did not settle")
+
+    def take_settled_actions(self) -> list[GameAction] | None:
+        """:meth:`legal_actions` as found at the end of the last :meth:`apply`.
+
+        ``apply`` ends by settling priority, which computes the next
+        decision's legal actions. A caller that asks right after ``apply``
+        returns, before anything else changes the game, gets that list
+        instead of rebuilding it. Returns it once; ``None`` when it was not
+        computed (no priority holder, game over) or was already taken.
+        """
+        actions = getattr(self, "_settled_actions", None)
+        self._settled_actions = None
+        return actions
 
     def _end_priority_step(self) -> None:
         """Both players passed with an empty stack: end the phase/step."""
