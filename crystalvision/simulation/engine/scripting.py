@@ -23,13 +23,18 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
-# Pin Lua 5.4. ``lupa.LuaRuntime`` picks the newest bundled Lua (5.5 in
-# lupa 2.8), whose Python-object wrappers can be swapped for another live
-# object after enough calls (lupa GH#294, fixed upstream after 2.8): a card
-# script then got a LuaEffectContext/LuaTarget/function back where it
-# expected a Card ("no attribute 'card_type'"), only in long-lived
-# processes. Lua 5.4 does not have the problem; the scripts need nothing
-# newer than 5.4.
+# Pin the Lua runtime to 5.4 (``lupa.lua54``): the scripts need nothing
+# newer, and ``lupa.LuaRuntime`` would pick the newest bundled Lua (5.5 in
+# lupa 2.8). The pin does not prevent the lupa package's wrapper-slot bugs
+# (lupa GH#293, GH#294; lupa 2.8 is the newest release). A card script can
+# get another live object in place of the one pushed: a
+# LuaEffectContext/LuaTarget/function where it expected a Card ("no
+# attribute 'card_type'"), or silently a different card. Lua 5.5 shows it
+# within dozens of calls. Lua 5.4 shows it less often: long learning runs hit
+# it after a few hundred games. Until lupa >= 2.9 is pinned, LuaCardRegistry
+# stops the automatic Lua GC and collects once per game (see its __init__).
+# Then remove that stopgap. The release must contain upstream 0b06b96, the
+# GH#293 fix: GH#294's a3bda96 alone is not enough.
 from lupa import lua54 as lupa
 
 log = logging.getLogger(__name__)

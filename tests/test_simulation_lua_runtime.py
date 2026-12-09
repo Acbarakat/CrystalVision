@@ -1,10 +1,14 @@
-"""The card-script Lua runtime keeps Python object identity (lupa GH#294).
+"""The card-script Lua runtime: Lua 5.4, and the lupa <= 2.8 GC stopgap.
 
-lupa 2.8's default runtime is Lua 5.5, whose Python-object wrappers can be
-swapped for another live object after a few dozen calls. In long Phase 0
-learning runs a card script (1-129C, 1-131R) then got a LuaEffectContext,
-LuaTarget or function back from ``ctx:remove_top_card_from_game()`` and
-failed with ``AttributeError: ... no attribute 'card_type'``.
+lupa 2.8 can hand a card script another live object in place of the one
+pushed (lupa GH#293, GH#294). Its default runtime, Lua 5.5, does so within a
+few dozen calls. The Lua 5.4 runtime the registry pins does too, only less
+often. Long Phase 0 learning runs had a card script (1-129C, 1-131R) get a
+LuaEffectContext, LuaTarget or function back from
+``ctx:remove_top_card_from_game()`` and fail with ``AttributeError: ... no
+attribute 'card_type'``. The pin does not prevent this. Until lupa >= 2.9,
+the registry stops Lua's automatic GC and collects once per game, which the
+tests below check. ``test_lua_wrapper_finalizing.py`` checks lupa itself.
 """
 
 import weakref
@@ -25,12 +29,15 @@ class Entity:
 
 
 def test_registry_runs_lua_54():
+    """The scripts need nothing newer. The pin does not prevent GH#293/GH#294."""
     runtime = get_registry()._runtime
     assert runtime.lua_version == (5, 4)
 
 
 def test_registry_runtime_returns_the_object_it_was_given():
-    """Upstream GH#294 repro: on Lua 5.5 this fails within ~50 calls."""
+    """Upstream GH#294 repro: fails within ~50 calls on Lua 5.5 with the
+    automatic GC. On Lua 5.4 it passes even with lupa 2.8, which still has
+    the bug there, so passing does not show the bug is gone."""
     runtime = get_registry()._runtime
     echo = runtime.eval("function(entity, event) return entity end")
     entities = [Entity("A"), Entity("B"), Entity("C")]
