@@ -2800,7 +2800,9 @@ def activated_actions(
         controller = game.state.turn_player
     scopes = WINDOW_ABILITY_SCOPES.get(window, (window,))
     player = game.state.players[controller]
-    targets = legal_targets(game, controller)
+    # Only Python-defined abilities (ACTIVATED_ABILITIES, empty unless a test
+    # or extension registers one) use these targets; skip the scan otherwise.
+    targets = legal_targets(game, controller) if ACTIVATED_ABILITIES else ()
     actions: list[ActivateAbility] = []
     registry = _lua_registry()
 
