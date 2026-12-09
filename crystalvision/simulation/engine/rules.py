@@ -27,6 +27,7 @@ import random
 import re
 from collections import Counter
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Any, Callable, Iterable, Sequence
 
 from .actions import (
@@ -182,8 +183,11 @@ def _plain_party_printed(printed: str) -> str:
     return printed
 
 
-def _printed_party_any_element(permanent: Permanent) -> bool:
-    printed = _plain_party_printed(permanent.card.text or "")
+# Printed-text parses below are pure functions of the (immutable) card text,
+# read for every party candidate and block check, so they are cached by text.
+@lru_cache(maxsize=4096)
+def _party_any_element_text(text: str) -> bool:
+    printed = _plain_party_printed(text)
     if _PARTY_RESTRICTED_ANY_ELEMENT_RE.search(printed):
         return False
     return bool(
@@ -192,14 +196,51 @@ def _printed_party_any_element(permanent: Permanent) -> bool:
     )
 
 
-def _printed_party_restricted_any_element(
-    permanent: Permanent,
-) -> tuple[str, str] | None:
-    printed = _plain_party_printed(permanent.card.text or "")
+@lru_cache(maxsize=4096)
+def _party_restricted_any_element_text(text: str) -> tuple[str, str] | None:
+    printed = _plain_party_printed(text)
     match = _PARTY_RESTRICTED_ANY_ELEMENT_RE.search(printed)
     if match is None:
         return None
     return match.group("kind").lower(), match.group("name").strip().lower()
+
+
+def _printed_party_any_element(permanent: Permanent) -> bool:
+    return _party_any_element_text(permanent.card.text or "")
+
+
+def _printed_party_restricted_any_element(
+    permanent: Permanent,
+) -> tuple[str, str] | None:
+    return _party_restricted_any_element_text(permanent.card.text or "")
+
+
+@lru_cache(maxsize=4096)
+def _text_clauses_of(text: str) -> tuple[str, ...]:
+    """Lower-cased printed clauses (see ``Game._text_clauses``)."""
+    text = re.sub(r"\[\[/?(?:br|i|ex|s)[^]]*\]\]", " ", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return tuple(
+        clause.strip().rstrip(".").lower()
+        for clause in re.split(r"[\n;.]", text)
+        if clause.strip()
+    )
+
+
+@lru_cache(maxsize=4096)
+def _unconditional_block_text(name: str, text: str, phrase: str) -> bool:
+    """See ``Game._has_unconditional_block_text``."""
+    names = {name.lower(), "this forward", "it"}
+    for clause in _text_clauses_of(text):
+        for candidate in names:
+            prefix = f"{candidate} {phrase}"
+            if clause.startswith(prefix):
+                qualifier = clause[len(prefix) :]
+                if not qualifier.startswith(
+                    " by a forward"
+                ) and not qualifier.startswith(" a forward"):
+                    return True
+    return False
 
 
 def _member_matches_party_scope(member: Permanent, kind: str, value: str) -> bool:
@@ -391,28 +432,14 @@ class Game:
         return temporary_keyword_active(permanent, keyword, turn)
 
     @staticmethod
-    def _text_clauses(card: Card) -> list[str]:
-        text = re.sub(r"\[\[/?(?:br|i|ex|s)[^]]*\]\]", " ", card.text or "")
-        text = re.sub(r"<[^>]+>", " ", text)
-        return [
-            clause.strip().rstrip(".").lower()
-            for clause in re.split(r"[\n;.]", text)
-            if clause.strip()
-        ]
+    def _text_clauses(card: Card) -> tuple[str, ...]:
+        """Lower-cased printed clauses of ``card`` (cached by card text)."""
+        return _text_clauses_of(card.text or "")
 
     def _has_unconditional_block_text(self, permanent: Permanent, phrase: str) -> bool:
         """Recognize direct printed cannot-block clauses, excluding qualifiers."""
-        names = {permanent.card.name.lower(), "this forward", "it"}
-        for clause in self._text_clauses(permanent.card):
-            for name in names:
-                prefix = f"{name} {phrase}"
-                if clause.startswith(prefix):
-                    qualifier = clause[len(prefix) :]
-                    if not qualifier.startswith(
-                        " by a forward"
-                    ) and not qualifier.startswith(" a forward"):
-                        return True
-        return False
+        card = permanent.card
+        return _unconditional_block_text(card.name, card.text or "", phrase)
 
     def _is_block_legal(self, attacker: Permanent, blocker: Permanent) -> bool:
         turn = self.state.turn
@@ -466,13 +493,50 @@ class Game:
         so they track the board (who controls what, how many
         Forwards/Backups) and stop applying as soon as their source leaves
         the field or loses its abilities.
+
+        Computed without building the rows (this is read for every
+        permanent in each rule-process check): the temporary rows of
+        :meth:`_power_effects` always sum to ``power_bonus``, and
+        :meth:`_continuous_power` totals the continuous rows.
         """
         base = (
             permanent.power_override
             if permanent.power_override is not None
             else permanent.card.power
         )
-        return base + sum(effect.amount for effect in self._power_effects(permanent))
+        bonus = permanent.power_bonus
+        records = [
+            record.amount
+            for record in permanent.effect_records
+            if record.kind == "power"
+        ]
+        recorded = sum(records)
+        temporary = recorded if records and recorded == bonus else bonus
+        return base + temporary + self._continuous_power(permanent)
+
+    def _continuous_power(self, permanent: Permanent) -> int:
+        """Total ``amount`` of :meth:`_continuous_power_effects`, without the rows."""
+        total = 0
+        if _get_registry is None:
+            return total
+        registry = _get_registry()
+        turn = self.state.turn
+        players = self.state.players
+        for index, player in enumerate(players):
+            if not any(candidate is permanent for candidate in player.forwards):
+                continue
+            opponent = players[1 - index]
+            for source in (*player.forwards, *player.backups, *player.monsters):
+                if source.abilities_suppressed_turn == turn:
+                    continue
+                script = registry.get(source.card.code)
+                if not script:
+                    continue
+                for grant in script.power_grants:
+                    total += self._power_grant_amount(
+                        grant, source, permanent, player, opponent
+                    )
+        return total
 
     # ------------------------------------------------------------------
     # Applied effects (issue #69)
