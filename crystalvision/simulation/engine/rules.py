@@ -1435,16 +1435,27 @@ class Game:
             list(range(len(player.hand))) if spec.discard_cost else [None]  # type: ignore[list-item]
         )
         options: list[Payment] = []
+        # Memoize per-backup data that cannot change during this call:
+        # avoids recomputing _script_flag + elements_of inside nested
+        # itertools.combinations/products (which re-scan per generated combo).
+        backup_any_element = {
+            index: self._script_flag(player.backups[index], "backup_any_element")
+            for index in backups
+        }
+        backup_elements_cache = {
+            index: self.elements_of(player.backups[index])
+            for index in backups
+            if not backup_any_element[index]
+        }
+        ANY_ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
         for backup_count in range(len(backups) + 1):
             for backup_indices in itertools.combinations(backups, backup_count):
                 backup_elements_options = itertools.product(
                     *(
                         (
-                            ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
-                            if self._script_flag(
-                                player.backups[index], "backup_any_element"
-                            )
-                            else self.elements_of(player.backups[index])
+                            ANY_ELEMENTS
+                            if backup_any_element[index]
+                            else backup_elements_cache[index]
                         )
                         for index in backup_indices
                     )
@@ -1623,8 +1634,13 @@ class Game:
         player_index: int | None = None,
         discard_cost: bool = False,
         x_cost: bool = False,
+        limit: int | None = None,
     ) -> list[Payment]:
-        """Enumerate valid payments for a CP or same-name discard ability cost."""
+        """Enumerate valid payments for a CP or same-name discard ability cost.
+
+        ``limit`` caps the number of returned payments (default 256); pass
+        ``limit=1`` when only checking whether any legal payment exists.
+        """
         payer = self.state.turn_player if player_index is None else player_index
         spec = PaymentSpec(
             len(cp_cost),
@@ -1641,7 +1657,9 @@ class Game:
                 else None
             ),
         )
-        return self.payment_options_for_spec(spec, limit=256, player_index=player_index)
+        return self.payment_options_for_spec(
+            spec, limit=limit if limit is not None else 256, player_index=player_index
+        )
 
     def can_pay_ability(
         self,

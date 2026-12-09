@@ -2853,6 +2853,7 @@ def activated_actions(
                     definition.cp_cost,
                     excluded_backup=excluded,
                     player_index=controller,
+                    limit=1,  # only checking whether any legal payment exists
                 )
                 if payments:
                     for target in ability_targets:
@@ -2905,6 +2906,7 @@ def activated_actions(
                 player_index=controller,
                 discard_cost=lua_ability.discard_cost,
                 x_cost=lua_ability.x_cost,
+                limit=1,  # only checking whether any legal payment exists
             )
             if payments:
                 add_activation(action_id, None, None)
