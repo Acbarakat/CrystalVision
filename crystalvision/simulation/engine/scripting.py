@@ -170,8 +170,43 @@ class LuaCardRegistry:
     def __init__(self, script_dir: Path | str | None = None) -> None:
         self.script_dir = Path(script_dir) if script_dir else SCRIPT_DIR
         self._runtime = lupa.LuaRuntime(unpack_returned_tuples=True)
+        # lupa <= 2.8 wrapper-slot workaround (lupa GH#293, GH#294). Lua drops
+        # a dead Python-object wrapper from lupa's weak reference table before
+        # the wrapper's __gc runs, and lupa takes new wrapper slots from that
+        # table. A push in between can take the freed slot, and the late __gc
+        # then releases the new wrapper's slot and Python reference. A script
+        # then gets another live object, or a wrapper whose object was freed.
+        # This happens on Lua 5.4 too, only less often than on 5.5. With the
+        # automatic GC stopped, the only collections are full ones (full_gc,
+        # once per game from Game.__init__). A full collection clears the dead
+        # wrappers and runs all their __gc inside one call, so no push can
+        # land in between (unless a finalizer pushes during it; nothing here
+        # does). The GC is stopped before any script loads, when no wrapper
+        # can be dead yet. Never use self._runtime.nogc(): leaving it restarts
+        # the GC.
+        #
+        # NOTE remedy-1 future resolution: this stopgap can be REMOVED when
+        # `lupa>=2.9` containing upstream `0b06b96` is released + tested.
+        # Remedy 3: update `lupa = ">=2.9"`, relock; no API changes; keep
+        # `lua54`; correct `scripting.py` + `test_simulation_lua_runtime.py`
+        # comments; add/enable `tests/test_lua_wrapper_finalizing.py`; verify
+        # repro + full suite + perf; remove `collectgarbage("stop")`,
+        # `_full_gc`, per-game `full_gc()` calls; restore automatic Lua GC.
+        # Upstream GH#293 + GH#294 fixed; `0b06b96`.
+        self._runtime.execute('collectgarbage("stop")')
+        self._full_gc = self._runtime.eval('function() collectgarbage("collect") end')
         self._scripts: dict[str, CardScript] = {}
         self.reload()
+
+    def full_gc(self) -> None:
+        """Run one full garbage collection on the card-script Lua runtime.
+
+        ``Game.__init__`` calls this once per game, before the game runs any
+        script. The runtime's automatic GC is stopped (lupa <= 2.8
+        workaround; see ``__init__``). Until this runs, the Lua garbage stays
+        in memory: dead wrappers, and the Python objects they keep alive.
+        """
+        self._full_gc()
 
     def __len__(self) -> int:
         return len(self._scripts)

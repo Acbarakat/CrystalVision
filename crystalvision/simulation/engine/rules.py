@@ -321,6 +321,12 @@ class Game:
     ) -> None:
         if len(decks) != 2:
             raise ValueError("Exactly two decks are required")
+        # lupa <= 2.8 stopgap: the card-script runtime's automatic GC is
+        # stopped, so collect once per game, before this game runs a script
+        # (LuaCardRegistry.full_gc). Every entry point builds a Game here:
+        # FFTCGAECEnv.reset (so harness.play_game) and direct Game use.
+        if _get_registry is not None:
+            _get_registry().full_gc()
 
         self.rules = rules or GameRules()
         self.ability_resolver = AbilityResolver(target_selector)
