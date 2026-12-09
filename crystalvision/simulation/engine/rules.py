@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import math
 import random
 import re
 from collections import Counter
@@ -91,6 +92,8 @@ except ImportError:  # lupa (simulation group) is not installed: no card scripts
     _get_registry = None
 
 LIGHT_DARK = {"Light", "Dark"}
+# Elements a Backup that "can produce CP of any Element" offers (not Light/Dark).
+ANY_CP_ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
 RESPONSE_STEPS = (Step.ATTACK_RESPONSE, Step.BLOCK_RESPONSE, Step.DAMAGE_RESOLUTION)
 RESPONSE_WINDOWS = {
     Step.ATTACK_RESPONSE: "attack_declaration",
@@ -1438,6 +1441,8 @@ class Game:
             list(range(len(player.hand))) if spec.discard_cost else [None]  # type: ignore[list-item]
         )
         options: list[Payment] = []
+        if not (special_indices and sacrifice_indices and cost_discard_indices):
+            return options  # a required non-CP cost has no candidate
         # Memoize per-backup data that cannot change during this call:
         # avoids recomputing _script_flag + elements_of inside nested
         # itertools.combinations/products (which re-scan per generated combo).
@@ -1445,26 +1450,47 @@ class Game:
             index: self._script_flag(player.backups[index], "backup_any_element")
             for index in backups
         }
-        backup_elements_cache = {
-            index: self.elements_of(player.backups[index])
+        backup_element_options = {
+            index: (
+                ANY_CP_ELEMENTS
+                if backup_any_element[index]
+                else self.elements_of(player.backups[index])
+            )
             for index in backups
-            if not backup_any_element[index]
         }
-        ANY_ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
+        cp_per_discard = self.rules.cp_per_discard
+        required_total = spec.required_total
+        # Generated CP depends only on how many sources are used (a discard
+        # adds cp_per_discard CP of any of its Elements). Except for X costs
+        # and extra-source listings it must be required_total or one more.
+        per_discard = max(cp_per_discard, 0)
+        max_generated = (
+            None if include_extra_sources or spec.x_cost else required_total + 1
+        )
+        # Spent CP is part of the generated CP, so the generated CP must hold
+        # at least as many of each named Element as the cost requires.
+        needed = Counter(
+            element for element in spec.required_elements if element != "any"
+        ).items()
+        covers: dict[tuple[str, ...], bool] = {}
+        seen: set[Payment] = set()
         for backup_count in range(len(backups) + 1):
+            if max_generated is not None and backup_count > max_generated:
+                break  # more Backups only generate more CP
+            discard_counts = [
+                count
+                for count in range(len(discards) + 1)
+                if required_total
+                <= backup_count + per_discard * count
+                <= (max_generated if max_generated is not None else math.inf)
+            ]
+            if not discard_counts:
+                continue
             for backup_indices in itertools.combinations(backups, backup_count):
-                backup_elements_options = itertools.product(
-                    *(
-                        (
-                            ANY_ELEMENTS
-                            if backup_any_element[index]
-                            else backup_elements_cache[index]
-                        )
-                        for index in backup_indices
-                    )
-                )
-                for backup_elements in backup_elements_options:
-                    for discard_count in range(len(discards) + 1):
+                for backup_elements in itertools.product(
+                    *(backup_element_options[index] for index in backup_indices)
+                ):
+                    for discard_count in discard_counts:
                         for discard_indices in itertools.combinations(
                             discards, discard_count
                         ):
@@ -1476,23 +1502,18 @@ class Game:
                             ):
                                 generated = list(backup_elements)
                                 for element in discard_elements:
-                                    generated.extend(
-                                        [element] * self.rules.cp_per_discard
-                                    )
-                                if len(generated) < spec.required_total:
-                                    continue
-                                if (
-                                    not include_extra_sources
-                                    and not spec.x_cost
-                                    and len(generated) > spec.required_total + 1
+                                    generated.extend([element] * cp_per_discard)
+                                if any(
+                                    generated.count(element) < count
+                                    for element, count in needed
                                 ):
                                     continue
                                 if spec.x_cost:
                                     spend_sizes = range(
-                                        spec.required_total,
+                                        required_total,
                                         min(
                                             len(generated),
-                                            spec.required_total
+                                            required_total
                                             + (
                                                 spec.x_max
                                                 if spec.x_max is not None
@@ -1502,7 +1523,7 @@ class Game:
                                         + 1,
                                     )
                                 else:
-                                    spend_sizes = (spec.required_total,)
+                                    spend_sizes = (required_total,)
                                 spent_options = {
                                     tuple(
                                         sorted(generated[token] for token in token_ids)
@@ -1513,8 +1534,20 @@ class Game:
                                     )
                                 }
                                 for spent_cp in spent_options:
-                                    if not self._covers_requirements(
-                                        spent_cp, spec.required_elements
+                                    covered = covers.get(spent_cp)
+                                    if covered is None:
+                                        covered = covers[spent_cp] = (
+                                            self._covers_requirements(
+                                                spent_cp, spec.required_elements
+                                            )
+                                        )
+                                    if not covered:
+                                        continue
+                                    # Every other _can_pay_spec check holds by
+                                    # construction here; it only rejects
+                                    # producing CP and spending none.
+                                    if not spent_cp and (
+                                        backup_indices or discard_indices
                                     ):
                                         continue
                                     for special_discard in special_indices:
@@ -1548,16 +1581,15 @@ class Game:
                                                     sacrifice_backup=sacrifice_backup,
                                                     cost_discard=cost_discard,
                                                 )
-                                                if self._can_pay_spec(
-                                                    spec, payment, player_index
+                                                if payment in seen:
+                                                    continue
+                                                seen.add(payment)
+                                                options.append(payment)
+                                                if (
+                                                    limit is not None
+                                                    and len(options) >= limit
                                                 ):
-                                                    if payment not in options:
-                                                        options.append(payment)
-                                                        if (
-                                                            limit is not None
-                                                            and len(options) >= limit
-                                                        ):
-                                                            return options
+                                                    return options
         return options
 
     def payment_options(self, hand_index: int) -> list[Payment]:
