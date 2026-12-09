@@ -265,12 +265,14 @@ def blocks(results, size):
     return out
 
 
-def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_dir):
+def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_dir,
+        alpha_decay=None, weight_average=False, avg_beta=0.001):
     _setup()
     start = time.perf_counter()
     OVERFLOWS.clear()
     CRASHES.clear()
-    learner = LinearQAgent(seed=seed)
+    learner = LinearQAgent(seed=seed, alpha_decay=alpha_decay,
+                           weight_average=weight_average, avg_beta=avg_beta)
     logger = (
         TrajectoryLogger(Path(traj_dir) / condition, games_per_file=100)
         if traj_dir
@@ -297,7 +299,8 @@ def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_
         checkpoints.append({"after_games": b + len(chunk), **ev})
     if logger:
         logger.close()
-    control_agent = LinearQAgent(seed=seed)
+    control_agent = LinearQAgent(seed=seed, alpha_decay=alpha_decay,
+                                  weight_average=weight_average, avg_beta=avg_beta)
     control_agent.training = False
     control = run_schedule(control_agent, condition, games, seed, TRAIN_SPACE)
     final = greedy_eval(
@@ -364,6 +367,12 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--resume", action="store_true", help="skip jobs whose result file exists"
     )
+    parser.add_argument("--alpha_decay", type=float, default=None,
+                        help="alpha decay rate (1/update_count scaling)")
+    parser.add_argument("--weight_average", action="store_true",
+                        help="enable weight averaging for evaluation")
+    parser.add_argument("--avg_beta", type=float, default=0.001,
+                        help="EMA beta for weight averaging")
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     opp_seeds = tuple(range(args.opponent_seeds))
@@ -380,6 +389,9 @@ def main(argv=None) -> int:
                 args.eval_games,
                 opp_seeds,
                 str(args.traj_dir) if args.traj_dir and seed == args.seeds[0] else None,
+                args.alpha_decay,
+                args.weight_average,
+                args.avg_beta,
             ): (cond, seed)
             for cond in args.conditions
             for seed in args.seeds
