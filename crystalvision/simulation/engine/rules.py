@@ -1011,10 +1011,18 @@ class Game:
         source: Permanent,
         card_code: str,
     ) -> None:
+        """Watch ``target``: run ``source``'s delayed_break if it breaks this turn.
+
+        Watches are kept per (target, source): a different source watching
+        the same target (e.g. Cid Raines and Rygdea both hitting one Forward)
+        keeps its own watch; only the same source re-marking the same target
+        replaces its earlier watch. Watches from earlier turns are pruned.
+        """
         self.delayed_break_watches = [
             watch
             for watch in self.delayed_break_watches
-            if watch[0] == self.state.turn and watch[1] is not target
+            if watch[0] == self.state.turn
+            and not (watch[1] is target and watch[3] is source)
         ]
         self.delayed_break_watches.append(
             (self.state.turn, target, controller, source, card_code)
@@ -1074,8 +1082,9 @@ class Game:
             for watch in self.delayed_break_watches
             if watch[0] == self.state.turn and watch[1] is event.source
         ]
+        matched = {id(watch) for watch in matches}
         self.delayed_break_watches = [
-            watch for watch in self.delayed_break_watches if watch not in matches
+            watch for watch in self.delayed_break_watches if id(watch) not in matched
         ]
         for _turn, _target, controller, source, code in matches:
             script = self._script_for(source)

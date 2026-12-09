@@ -1,0 +1,267 @@
+"""Phase 0 harness: info-set observation, selectors, base actions, learner."""
+
+import random
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pettingzoo")
+
+from crystalvision.simulation.engine.actions import DiscardToHandLimit, EndTurn
+from crystalvision.simulation.engine.agents import RandomAgent
+from crystalvision.simulation.engine.cards import load_card_database
+from crystalvision.simulation.engine.rules import Game
+from crystalvision.simulation.envs.pettingzoo import (
+    INFO_SET_FEATURES,
+    INFO_SET_SIZE,
+    MAX_ACTIONS,
+    DiscardOne,
+    FFTCGAECEnv,
+    SeededSelectors,
+    first_player_of,
+    info_set_observation,
+)
+from crystalvision.simulation.learning.decks import (
+    DECK_SIZE,
+    MAX_COPIES,
+    random_opus1_deck,
+    starter_decks,
+)
+from crystalvision.simulation.learning.features import FEATURE_SIZE, action_features
+from crystalvision.simulation.learning.harness import evaluate, play_game, wilson
+from crystalvision.simulation.learning.linear_q import LinearQAgent
+from crystalvision.simulation.learning.policies import RandomPolicy
+from crystalvision.simulation.learning.trajectory import (
+    DECISION_FIELDS,
+    TrajectoryLogger,
+    read_entries,
+)
+
+from .test_simulation_ui import make_card, make_deck
+
+
+@pytest.fixture(scope="module")
+def decks():
+    return starter_decks()
+
+
+def _feature(obs, name):
+    return obs[INFO_SET_FEATURES.index(name)]
+
+
+def test_info_set_observation_hides_unseen_opponent_hand():
+    game = Game([make_deck("A"), make_deck("B")], seed=3)
+    before = info_set_observation(game, 0)
+    assert before.shape == (INFO_SET_SIZE,)
+    # Swapping the opponent's hidden cards (same count) changes nothing.
+    theirs = game.state.players[1]
+    theirs.hand = [make_card(f"X-{i:03}") for i in range(len(theirs.hand))]
+    theirs.deck = [make_card(f"Y-{i:03}") for i in range(len(theirs.deck))]
+    assert np.array_equal(before, info_set_observation(game, 0))
+    # It is a pure function: repeated calls do not change the game.
+    assert np.array_equal(before, info_set_observation(game, 0))
+
+
+def test_info_set_observation_reads_engine_knowledge_by_mode():
+    game = Game([make_deck("A"), make_deck("B")], seed=3)
+    game.look_at_hand(0, 1)
+    hand = len(game.state.players[1].hand)
+    assert _feature(info_set_observation(game, 0, "forget"), "opp_hand_known") == 0
+    assert _feature(info_set_observation(game, 0, "persist"), "opp_hand_known") == hand
+    assert _feature(info_set_observation(game, 1, "persist"), "opp_hand_known") == 0
+    assert _feature(info_set_observation(game, 1, "all"), "opp_hand_known") == len(
+        game.state.players[0].hand
+    )
+
+
+def test_went_first_and_is_my_turn_are_separate():
+    game = Game([make_deck("A"), make_deck("B")], seed=3, first_player=1)
+    assert first_player_of(game) == 1
+    obs = info_set_observation(game, 1)
+    assert _feature(obs, "went_first") == 1 and _feature(obs, "is_my_turn") == 1
+    game.state.players[1].hand = game.state.players[1].hand[:5]
+    game.apply(EndTurn())
+    obs = info_set_observation(game, 1)
+    assert _feature(obs, "went_first") == 1 and _feature(obs, "is_my_turn") == 0
+    assert first_player_of(game) == 1
+
+
+def test_deterministic_selectors_match_engine_defaults():
+    selectors = SeededSelectors(5)
+    refs = ("a", "b", "c")
+    assert selectors.target(None, 0, None, refs) == "a"
+    assert selectors.ex_burst(None, 0, None) is True
+    assert selectors.optional(None, 0, None) is True
+    assert selectors.discard(None, 0, ("x", "y")) == 0
+    assert selectors.target(None, 0, None, ()) is None
+
+
+def test_random_selectors_are_seeded():
+    picks = []
+    for _ in range(2):
+        selectors = SeededSelectors(9, mode="random")
+        picks.append(
+            [selectors.target(None, 0, None, tuple(range(10))) for _ in range(20)]
+            + [selectors.ex_burst(None, 0, None) for _ in range(10)]
+        )
+    assert picks[0] == picks[1]
+    with pytest.raises(ValueError):
+        SeededSelectors(1, mode="greedy")
+
+
+def test_env_wires_selectors_into_game():
+    selectors = SeededSelectors(1)
+    aec = FFTCGAECEnv([make_deck("A"), make_deck("B")], seed=1, selectors=selectors)
+    aec.reset(seed=1)
+    assert aec.game.ex_burst_selector == selectors.ex_burst
+    assert aec.game.ability_resolver.target_selector == selectors.target
+    assert aec.game.optional_selector == selectors.optional
+    assert aec.game.discard_selector == selectors.discard
+
+
+def test_info_set_observation_space(decks):
+    aec = FFTCGAECEnv(
+        [decks["2016_FFVII"], decks["2016_FFX"]], seed=2, observation="info_set"
+    )
+    aec.reset(seed=2)
+    obs = aec.observe(aec.agent_selection)
+    assert obs["observation"].shape == (INFO_SET_SIZE,)
+    assert aec.observation_space(aec.agent_selection).contains(obs)
+
+
+def test_base_mode_exposes_unpaid_actions_and_pays_on_step(decks):
+    aec = FFTCGAECEnv(
+        [decks["2016_FFVII"], decks["2016_FFX"]], seed=4, action_mode="base"
+    )
+    aec.reset(seed=4)
+    assert aec.legal_actions == aec.game.legal_actions()
+    steps = 0
+    rng = random.Random(0)
+    while not aec.game.over and steps < 3000:
+        actions = aec.legal_actions
+        assert 0 < len(actions) <= MAX_ACTIONS
+        aec.step(rng.randrange(len(actions)))
+        steps += 1
+    assert aec.game.over
+
+
+def test_first_player_option():
+    aec = FFTCGAECEnv([make_deck("A"), make_deck("B")], seed=1, first_player=1)
+    aec.reset(seed=1)
+    assert aec.agent_selection == "player_1"
+    assert first_player_of(aec.game) == 1
+
+
+def test_sequential_hand_limit_discard_collapses_combinations():
+    aec = FFTCGAECEnv([make_deck("A"), make_deck("B")], seed=1, action_mode="base")
+    aec.reset(seed=1)
+    hand = aec.game.state.players[0].hand
+    hand.extend(aec.game.state.players[0].deck[:12])
+    del aec.game.state.players[0].deck[:12]
+    end = next(i for i, a in enumerate(aec.legal_actions) if isinstance(a, EndTurn))
+    aec.step(end)
+    assert aec.game.state.hand_discard_pending
+    # 18 cards, 13 to discard: C(18, 13) = 8568 > MAX_ACTIONS combinations.
+    assert len(aec.legal_actions) == 18
+    assert all(isinstance(a, DiscardOne) for a in aec.legal_actions)
+    picked = []
+    while aec.game.state.hand_discard_pending:
+        action = aec.legal_actions[-1]
+        picked.append(hand[action.hand_index])
+        aec.step(len(aec.legal_actions) - 1)
+    assert len(picked) == 13
+    assert aec.game.state.turn == 2
+    assert all(card in aec.game.state.players[0].break_zone for card in picked)
+
+
+def test_payment_mode_keeps_combinatorial_discard_when_disabled():
+    aec = FFTCGAECEnv(
+        [make_deck("A"), make_deck("B")], seed=1, sequential_discards=False
+    )
+    aec.reset(seed=1)
+    aec.game.state.players[0].hand.append(aec.game.state.players[0].deck.pop())
+    end = next(i for i, a in enumerate(aec.legal_actions) if isinstance(a, EndTurn))
+    aec.step(end)
+    assert all(isinstance(a, DiscardToHandLimit) for a in aec.legal_actions)
+
+
+def test_random_policy_matches_random_agent_choice_rule(decks):
+    game_decks = {"a": decks["2016_FFVII"], "b": decks["2016_FFX"]}
+    result = play_game(game_decks, ("a", "b"), [RandomPolicy(1), RandomPolicy(2)], 3)
+    again = play_game(game_decks, ("a", "b"), [RandomPolicy(1), RandomPolicy(2)], 3)
+    assert result == again
+    assert result.winner in (0, 1, None)
+
+
+def test_action_features_are_finite_and_sized(decks):
+    aec = FFTCGAECEnv(
+        [decks["2016_FFVII"], decks["2016_FFX"]], seed=4, action_mode="base"
+    )
+    aec.reset(seed=4)
+    for action in aec.legal_actions:
+        phi = action_features(aec.game, 0, action)
+        assert phi.shape == (FEATURE_SIZE,) and np.all(np.isfinite(phi))
+
+
+def test_linear_q_learns_and_logs(decks, tmp_path):
+    learner = LinearQAgent(seed=0)
+    logger = TrajectoryLogger(tmp_path, games_per_file=1)
+    game_decks = {"a": decks["2016_FFVII"], "b": decks["2016_FFX"]}
+    for seed in range(2):
+        play_game(
+            game_decks,
+            ("a", "b"),
+            [learner, RandomPolicy(seed)],
+            seed,
+            logger=logger,
+            game_id=f"g{seed}",
+        )
+    logger.close()
+    assert np.any(learner.w != 0) and np.all(np.isfinite(learner.w))
+    assert len(logger.paths) == 2  # rotated every game
+    entries = read_entries(logger.paths[0], 10)
+    assert len(entries) == 10
+    assert set(entries[0]) == set(DECISION_FIELDS)
+    games = [e for e in read_entries(logger.paths[0]) if e["kind"] == "game"]
+    assert len(games) == 1 and games[0]["game_length"] > 0
+
+    path = tmp_path / "w.json"
+    learner.save(path)
+    assert np.array_equal(LinearQAgent.load(path).w, learner.w)
+
+
+def test_evaluate_reports_seat_split(decks):
+    report = evaluate(LinearQAgent(seed=0), decks, 1, opponent_seeds=(0, 1))
+    summary = report.summary()
+    assert summary["games"] == 4
+    assert set(summary["seat_split"]) == {"first", "second"}
+    assert set(summary["by_opponent_seed"]) == {"0", "1"}
+
+
+def test_wilson_interval():
+    rate, low, high = wilson(768, 1000)
+    assert rate == 0.768 and 0.74 < low < 0.742 and 0.792 < high < 0.794
+    assert wilson(0, 0) == (0.0, 0.0, 1.0)
+
+
+def test_random_opus1_deck_is_legal():
+    database = load_card_database()
+    elements, deck = random_opus1_deck(random.Random(3), database)
+    assert len(deck) == DECK_SIZE
+    assert all(card.code.startswith("1-") for card in deck)
+    assert all(set(card.elements) <= set(elements) for card in deck)
+    counts = {}
+    for card in deck:
+        counts[card.code] = counts.get(card.code, 0) + 1
+    assert max(counts.values()) <= MAX_COPIES
+
+
+def test_random_agent_payment_is_delegated_in_base_mode(decks):
+    aec = FFTCGAECEnv(
+        [decks["2016_FFVII"], decks["2016_FFX"]],
+        seed=4,
+        action_mode="base",
+        payment_agent=RandomAgent(0),
+    )
+    aec.reset(seed=4)
+    assert isinstance(aec.payment_agent, RandomAgent)
