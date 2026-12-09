@@ -183,3 +183,29 @@ def test_sequential_party_actions_have_party_features():
     assert phis["start"][margin] == pytest.approx(0.6)
     assert phis["add"][margin] == pytest.approx(0.4)
     assert phis["declare"][margin] == pytest.approx(0.3)
+
+
+def test_random_policy_keeps_random_agent_party_odds():
+    """RandomPolicy picks each party as often as RandomAgent would from the
+    engine's full list (one PartyAttack per party)."""
+    from collections import Counter
+
+    from crystalvision.simulation.learning.policies import RandomPolicy
+
+    policy = RandomPolicy(7)
+    counts = Counter()
+    trials = 3000
+    for _ in range(trials):
+        aec = env_with_forwards(["Fire"] * 4)
+        engine_total = len(aec.game.legal_actions())  # 11 parties + others
+        while True:
+            action = aec.legal_actions[policy.choose_index(aec, 0)]
+            if isinstance(action, (PartyStart, PartyAdd)):
+                aec.step(aec.legal_actions.index(action))
+                continue
+            break
+        counts[action] += 1
+    parties = {k: v for k, v in counts.items() if isinstance(k, PartyDeclare)}
+    assert len(parties) == 11
+    expected = trials / engine_total
+    assert all(0.6 * expected < v < 1.4 * expected for v in counts.values()), counts

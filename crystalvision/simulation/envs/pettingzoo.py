@@ -586,6 +586,16 @@ class FFTCGAECEnv(AECEnv):
             )
         return actions
 
+    @property
+    def party_options(self) -> list[tuple[int, ...]]:
+        """Legal parties behind the current PartyStart (sorted indices)."""
+        return list(self._party_options)
+
+    @property
+    def party_picked(self) -> tuple[int, ...] | None:
+        """Members picked so far, or None when no party is being formed."""
+        return None if self._party_pick is None else tuple(self._party_pick)
+
     def _bundle_parties(self, legal: list) -> list:
         """Replace every PartyAttack with one PartyStart at the first's slot."""
         parties = [a for a in legal if isinstance(a, PartyAttack)]
