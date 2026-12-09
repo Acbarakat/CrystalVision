@@ -31,6 +31,7 @@ from .actions import (
     Action,
     Attack,
     Block,
+    DiscardToHandLimit,
     EndTurn,
     PartyAttack,
     Pass,
@@ -1688,6 +1689,14 @@ class Game:
             return []
 
         state = self.state
+        if state.hand_discard_pending:
+            # 9.5.1.2: the turn player chooses exactly the excess cards.
+            hand = state.players[state.turn_player].hand
+            excess = len(hand) - self.rules.hand_limit
+            return [
+                DiscardToHandLimit(indices)
+                for indices in itertools.combinations(range(len(hand)), excess)
+            ]
         seat = self.decision_player
         is_turn = seat == state.turn_player
         stack_empty = not state.stack
@@ -1975,6 +1984,8 @@ class Game:
                     self._declare_block(action)
                 case Pass():
                     self._pass(seat)
+                case DiscardToHandLimit():
+                    self._discard_to_hand_limit(action)
                 case EndTurn():
                     # Pass priority through the rest of the turn; the
                     # opponent still gets each window it can use (11.1.6).
@@ -2467,11 +2478,30 @@ class Game:
         if self.over:
             return
 
-        # End phase: discard down to the hand limit, then remove damage from
-        # all field cards (9.5.1). The controller chooses discards; this basic
-        # engine discards the last cards in hand.
-        while len(player.hand) > self.rules.hand_limit:
-            player.hand.pop()
+        # 9.5.1.2: a hand above the limit waits for the turn player to choose
+        # the discards (a special action, no stack); cleanup resumes after.
+        if len(player.hand) > self.rules.hand_limit:
+            state.hand_discard_pending = True
+            state.record(
+                f"{player.name} must discard "
+                f"{len(player.hand) - self.rules.hand_limit} card(s) to the hand limit"
+            )
+            return
+        self._finish_end_turn()
+
+    def _discard_to_hand_limit(self, action: DiscardToHandLimit) -> None:
+        state = self.state
+        player = self.active_player()
+        state.hand_discard_pending = False
+        for index in sorted(action.hand_indices, reverse=True):
+            card = player.hand.pop(index)
+            player.break_zone.append(card)
+            state.record(f"{player.name} discards {card.code} {card.name}")
+        self._finish_end_turn()
+
+    def _finish_end_turn(self) -> None:
+        """Cleanup (9.5.1.3): remove damage/effects, then start the next turn."""
+        state = self.state
         for game_player in state.players:
             self._revert_end_of_turn_forwards(game_player)
             for permanent in self._all_permanents(game_player):

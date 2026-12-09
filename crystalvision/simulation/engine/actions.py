@@ -90,4 +90,15 @@ class EndTurn:
     """Move to the next player's turn."""
 
 
-Action = PlayCard | Attack | PartyAttack | Block | Pass | EndTurn
+@dataclass(frozen=True)
+class DiscardToHandLimit:
+    """End Phase hand-size discard (CR 9.5.1.2), chosen by the turn player.
+
+    ``hand_indices`` (sorted, distinct) names exactly the cards above the hand
+    limit that are put into the Break Zone. A special action: no stack.
+    """
+
+    hand_indices: tuple[int, ...]
+
+
+Action = PlayCard | Attack | PartyAttack | Block | Pass | EndTurn | DiscardToHandLimit

@@ -154,6 +154,7 @@ def test_chocobo_party_bonus_expires_at_end_of_turn():
     partner = put(game, "1-069C")
     declare(game, 0, 1)
     assert chocobo.power_bonus == 2000
+    game.active_player().hand = []  # at or under the hand limit
     game._end_turn()
     assert chocobo.power_bonus == 0 and partner.power_bonus == 0
 

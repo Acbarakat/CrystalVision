@@ -24,6 +24,7 @@ from .actions import (
     Action,
     Attack,
     Block,
+    DiscardToHandLimit,
     EndTurn,
     PartyAttack,
     Pass,
@@ -155,6 +156,8 @@ def window_title(game: Game) -> str:
         return f"Damage step - after {side} by {_attacker_text(game)}"
     if state.step is Step.ATTACK_DECLARATION:
         return "Attack declaration - declare another attack or end the Attack Phase"
+    if state.hand_discard_pending:
+        return "End Phase - discard down to your hand limit"
     names = {
         Phase.ATTACK: "Attack Phase (preparation)",
         Phase.MAIN_1: "Main Phase 1",
@@ -228,6 +231,12 @@ def action_label(game: Game, action: Action) -> str:
             return "Pass"
         case EndTurn():
             return "End turn"
+        case DiscardToHandLimit():
+            hand = game.state.players[game.state.turn_player].hand
+            return "Discard " + ", ".join(
+                f"{hand[index].code} {hand[index].name}"
+                for index in action.hand_indices
+            )
         case ActivateAbility():
             card, info = _activation_info(game, action)
             if card is None:
@@ -1520,6 +1529,8 @@ class PygameUI:
                 return callback(self.game, action)
             return action
 
+        if actions and all(isinstance(a, DiscardToHandLimit) for a in actions):
+            return self._choose_hand_discards(actions)
         pygame = self.renderer.pygame
         # Show and navigate legal actions grouped by type; nothing is dropped.
         actions = ordered_actions(self.game, actions)
@@ -1537,6 +1548,111 @@ class PygameUI:
                         continue
                     return replace(choice, payment=payment)
                 return choice
+
+    def _draw_hand_discard_panel(
+        self, hand: Sequence, marked: Sequence[int], selected: int, count: int
+    ) -> list:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        width, height = screen.get_size()
+        panel_width = min(860, width - 80)
+        panel_height = min(height - 80, (len(hand) + 1) * ROW_HEIGHT + 100)
+        x = (width - panel_width) // 2
+        y = (height - panel_height) // 2
+        panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+        panel.fill((0, 0, 0, 220))
+        screen.blit(panel, (x, y))
+        blit = self.renderer.inner.blit_text
+        blit("End Phase - hand limit", x + 16, y + 10, size=22)
+        blit(
+            f"Mark exactly {count} card(s) to discard to the Break Zone "
+            f"({len(marked)} marked); Enter/click toggles, D confirms.",
+            x + 16,
+            y + 38,
+            size=15,
+            color=(220, 220, 215),
+        )
+        rows: list = []
+        row_start = y + 64
+        for index, card in enumerate(hand):
+            row = pygame.Rect(
+                x + 10, row_start + index * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+            )
+            rows.append(row)
+            if index == selected:
+                pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+            mark = "[x] " if index in marked else "[ ] "
+            blit(
+                f"{mark}{card.code} {card.name} - {card.card_type} - cost {card.cost}"[
+                    :110
+                ],
+                row.x + 8,
+                row.y + 5,
+                size=17,
+            )
+        row = pygame.Rect(
+            x + 10, row_start + len(hand) * ROW_HEIGHT, panel_width - 20, ROW_HEIGHT
+        )
+        rows.append(row)
+        if selected == len(hand):
+            pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
+        blit(f"Confirm discard ({len(marked)}/{count})", row.x + 8, row.y + 5, size=17)
+        return rows
+
+    def _choose_hand_discards(
+        self, actions: Sequence[DiscardToHandLimit]
+    ) -> DiscardToHandLimit | None:
+        """Mark cards to discard, adjust freely, and confirm exactly the excess.
+
+        Confirming is only possible with exactly the required count marked, so
+        only an offered legal action can be returned. Escape/quit returns None.
+        """
+        pygame = self.renderer.pygame
+        hand = self.game.state.players[self.game.state.turn_player].hand
+        count = len(actions[0].hand_indices)
+        legal = {action.hand_indices: action for action in actions}
+        marked: list[int] = []
+        selected = 0
+        confirm_index = len(hand)
+
+        def activate(index: int) -> DiscardToHandLimit | None:
+            if index == confirm_index:
+                return legal.get(tuple(sorted(marked)))
+            if index in marked:
+                marked.remove(index)
+            elif len(marked) < count:
+                marked.append(index)
+            return None
+
+        while True:
+            self._draw()
+            rows = self._draw_hand_discard_panel(hand, marked, selected, count)
+            pygame.display.flip()
+            event = pygame.event.wait()
+            result = None
+            if event.type == pygame.QUIT:
+                return None
+            if event.type == pygame.KEYDOWN:
+                if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    return None
+                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    selected = (selected + 1) % (confirm_index + 1)
+                elif event.key in (pygame.K_UP, pygame.K_w):
+                    selected = (selected - 1) % (confirm_index + 1)
+                elif event.key == pygame.K_d:
+                    result = activate(confirm_index)
+                elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
+                    result = activate(selected)
+            if event.type == pygame.MOUSEMOTION:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        selected = index
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                for index, rect in enumerate(rows):
+                    if rect.collidepoint(event.pos):
+                        result = activate(index)
+            if result is not None:
+                return result
 
     def _wait(self, milliseconds: int) -> bool:
         """Keep the window responsive for a short delay; False on quit."""

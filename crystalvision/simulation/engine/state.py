@@ -274,6 +274,9 @@ class GameState:
     # Turn player's pass-through shortcut: ("attack", action), ("end_turn",)
     # or ("no_attack",); cleared whenever any Summon/ability is used.
     intent: tuple | None = None
+    # End Phase hand-size discard (CR 9.5.1.2) awaiting the turn player's
+    # choice; turn cleanup resumes once it is made.
+    hand_discard_pending: bool = False
     winner: int | None = None
     draw: bool = False
     log: list[str] = field(default_factory=list)
