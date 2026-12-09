@@ -749,3 +749,88 @@ def test_permanent_chooser_done_row_ends_up_to_choice(monkeypatch):
         assert "Done - choose no more" in rendered
     finally:
         ui.renderer.pygame.quit()
+
+
+def test_hand_limit_discard_picker_allows_changing_selection_before_confirm(
+    monkeypatch,
+):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.actions import DiscardToHandLimit, EndTurn
+    from crystalvision.simulation.engine.ui import PygameUI, action_label, window_title
+
+    game = make_game()
+    player = game.active_player()
+    player.hand = [make_card(f"H{index}") for index in range(7)]
+    game.apply(EndTurn())
+    actions = game.legal_actions()
+    assert game.decision_player == 0 and len(actions) == 21
+    assert window_title(game) == "End Phase - discard down to your hand limit"
+    assert (
+        action_label(game, DiscardToHandLimit((0, 6)))
+        == "Discard H0 Card H0, H6 Card H6"
+    )
+
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+
+        def key(code):
+            return pygame.event.Event(pygame.KEYDOWN, key=code)
+
+        down, enter, confirm = pygame.K_DOWN, pygame.K_RETURN, pygame.K_d
+        events = [
+            key(enter),  # mark H0
+            key(confirm),  # only 1 of 2 marked: must not confirm
+            key(down),
+            key(enter),  # mark H1
+            key(enter),  # (still on H1) unmark H1
+            key(down),
+            key(enter),  # mark H2 -> {0, 2}
+            key(enter),  # unmark H2
+            key(down),
+            key(down),
+            key(down),
+            key(down),
+            key(enter),  # mark H6 -> {0, 6}
+            key(down),
+            key(enter),  # Confirm row with exactly {0, 6} marked
+        ]
+        monkeypatch.setattr(ui, "_draw", lambda *_a, **_k: None)
+        monkeypatch.setattr(ui, "_draw_hand_discard_panel", lambda *_a, **_k: [])
+        monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+        monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+        choice = ui._choose(actions)
+        assert choice == DiscardToHandLimit((0, 6))
+        assert choice in actions
+        assert len(events) == 0
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_hand_limit_discard_offered_to_turn_player_only_in_full_ui(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.actions import DiscardToHandLimit, EndTurn
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    game.active_player().hand = [make_card(f"H{index}") for index in range(7)]
+    seen: list[tuple[int, int]] = []
+
+    class Recorder:
+        def choose(self, g, actions):
+            if all(isinstance(a, DiscardToHandLimit) for a in actions):
+                seen.append((g.decision_player, len(actions)))
+            return actions[0] if not isinstance(actions[0], EndTurn) else actions[-1]
+
+    ui = PygameUI(game, choice_agent=Recorder(), ai_delay_ms=0, end_delay_ms=0)
+    try:
+        game.apply(EndTurn())
+        choice = ui._choose(game.legal_actions())
+        seen.append((game.decision_player, 21))
+        game.apply(choice, player_index=game.decision_player)
+        assert game.state.turn == 2 and len(game.state.players[0].hand) == 5
+        assert all(seat == 0 for seat, _ in seen)
+        assert not any(isinstance(a, DiscardToHandLimit) for a in game.legal_actions())
+    finally:
+        ui.renderer.pygame.quit()
