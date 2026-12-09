@@ -7,6 +7,7 @@ from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.actions import (
     Attack,
     Block,
+    DiscardToHandLimit,
     EndTurn,
     Pass,
     PartyAttack,
@@ -132,6 +133,8 @@ def test_second_player_draws_two():
     game = make_game()
 
     game.apply(EndTurn())
+    # The first player drew 1 (6 cards) and must discard down to 5 (9.5.1.2).
+    game.apply(game.legal_actions()[0])
 
     assert len(game.state.players[1].hand) == 7
 
@@ -601,7 +604,15 @@ def test_seven_damage_wins():
     assert game.state.winner == 0
 
 
-def test_end_phase_discards_and_clears_damage():
+def _end_turn_with_hand(count: int, seed: int = 1):
+    game = make_game(seed)
+    player = game.active_player()
+    player.hand = [make_card(f"H{index}") for index in range(count)]
+    game.apply(EndTurn())
+    return game, player
+
+
+def test_end_phase_discard_is_the_turn_players_choice_and_clears_damage():
     game = make_game()
     player = game.active_player()
     forward = Permanent(make_card("SURVIVOR", power=5000), damage=1000)
@@ -610,8 +621,74 @@ def test_end_phase_discards_and_clears_damage():
 
     game.apply(EndTurn())
 
-    assert len(player.hand) == 5
+    # 9.5.1.2: paused in the End Phase; nothing discarded yet, turn not over.
+    assert game.state.turn == 1 and game.state.phase is Phase.END
+    assert len(player.hand) == 7 and forward.damage == 1000
+    actions = game.legal_actions()
+    assert game.decision_player == 0
+    assert len(actions) == 21  # C(7, 2)
+    assert all(isinstance(a, DiscardToHandLimit) for a in actions)
+    assert {len(a.hand_indices) for a in actions} == {2}
+
+    game.apply(DiscardToHandLimit((1, 4)), player_index=0)
+
+    assert [c.code for c in player.hand] == ["H0", "H2", "H3", "H5", "H6"]
+    assert sorted(c.code for c in player.break_zone) == ["H1", "H4"]
     assert forward.damage == 0
+    assert game.state.turn == 2 and not game.state.hand_discard_pending
+
+
+@pytest.mark.parametrize("count", [0, 3, 5])
+def test_no_discard_choice_at_or_under_the_hand_limit(count):
+    game, player = _end_turn_with_hand(count)
+    assert game.state.turn == 2
+    assert len(player.hand) == count
+    assert not player.break_zone
+    assert not any(isinstance(a, DiscardToHandLimit) for a in game.legal_actions())
+
+
+def test_discard_choice_rejects_wrong_sizes_and_other_player():
+    game, player = _end_turn_with_hand(7)
+    for bad in [(), (0,), (0, 1, 2), (0, 0), (0, 9)]:
+        with pytest.raises(IllegalAction):
+            game.apply(DiscardToHandLimit(bad))
+    with pytest.raises(IllegalAction):
+        game.apply(DiscardToHandLimit((0, 1)), player_index=1)
+    with pytest.raises(IllegalAction):
+        game.apply(EndTurn())
+    assert len(player.hand) == 7 and game.state.turn == 1
+    game.apply(DiscardToHandLimit((5, 6)))
+    # Cleanup ran once: no re-offer, next turn belongs to the opponent.
+    assert game.state.turn == 2 and game.state.turn_player == 1
+    assert not any(isinstance(a, DiscardToHandLimit) for a in game.legal_actions())
+
+
+def test_discard_choice_respects_the_configured_hand_limit():
+    game = Game([make_deck("A"), make_deck("B")], seed=1, rules=GameRules(hand_limit=3))
+    game.active_player().hand = [make_card(f"H{index}") for index in range(5)]
+    game.apply(EndTurn())
+    assert {len(a.hand_indices) for a in game.legal_actions()} == {2}
+
+
+def test_random_agent_discards_seeded_valid_subset_and_game_continues():
+    results = []
+    for _ in range(2):
+        game, player = _end_turn_with_hand(8)
+        agent = RandomAgent(seed=7)
+        game.apply(agent.choose(game, game.legal_actions()))
+        results.append(sorted(c.code for c in player.break_zone))
+        assert len(player.hand) == 5 and len(results[-1]) == 3
+        assert game.state.turn == 2
+    assert results[0] == results[1]
+
+
+def test_random_self_play_with_oversized_hands_terminates():
+    game = make_game(3)
+    for player in game.state.players:
+        player.hand = [make_card(f"X{index}") for index in range(9)]
+    game.play_out(RandomAgent(seed=3), max_steps=400)
+    assert game.state.turn > 1
+    assert all(len(p.hand) <= 12 for p in game.state.players)
 
 
 def test_backup_limit_breaks_extra():
@@ -736,6 +813,7 @@ def test_deck_out_loses_on_draw():
     opponent.deck.clear()
 
     game.apply(EndTurn())
+    game.apply(game.legal_actions()[0])  # hand-limit discard (9.5.1.2)
 
     assert game.state.winner == 0
 

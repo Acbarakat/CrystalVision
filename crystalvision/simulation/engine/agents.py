@@ -7,7 +7,7 @@ from typing import Sequence
 
 from dataclasses import replace
 
-from .actions import Action, Block, PlayCard
+from .actions import Action, Block, DiscardToHandLimit, PlayCard
 from .abilities import ActivateAbility
 from .state import Phase, Step
 
@@ -94,6 +94,8 @@ class HumanAgent:
 
     def choose(self, game, actions: Sequence[Action]) -> Action:
         print(game.render())
+        if actions and all(isinstance(a, DiscardToHandLimit) for a in actions):
+            return self.choose_discards(game, actions)
         for index, action in enumerate(actions):
             print(f"  [{index}] {action}")
 
@@ -106,6 +108,27 @@ class HumanAgent:
                 return action
             except (ValueError, IndexError):
                 print("Invalid choice, try again.")
+
+    def choose_discards(self, game, actions) -> DiscardToHandLimit:
+        """Prompt for exactly the excess hand cards to discard (End Phase)."""
+        hand = game.state.players[game.state.turn_player].hand
+        count = len(actions[0].hand_indices)
+        legal = {action.hand_indices: action for action in actions}
+        for index, card in enumerate(hand):
+            print(f"  [{index}] {card.code} {card.name}")
+        while True:
+            try:
+                picked = tuple(
+                    sorted(
+                        int(part)
+                        for part in input(
+                            f"Discard {count} card(s), indices separated by spaces: "
+                        ).split()
+                    )
+                )
+                return legal[picked]
+            except (ValueError, KeyError):
+                print(f"Invalid discard; choose exactly {count} distinct cards.")
 
     def choose_payment(self, game, action):
         options = game.payment_options_for_action(action)
