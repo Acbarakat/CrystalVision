@@ -1,6 +1,7 @@
 """Phase 0 harness: info-set observation, selectors, base actions, learner."""
 
 import random
+from collections import Counter
 
 import numpy as np
 import pytest
@@ -24,6 +25,7 @@ from crystalvision.simulation.envs.pettingzoo import (
 from crystalvision.simulation.learning.decks import (
     DECK_SIZE,
     MAX_COPIES,
+    random_mono_deck,
     random_opus1_deck,
     starter_decks,
 )
@@ -256,6 +258,23 @@ def test_random_opus1_deck_is_legal():
     assert max(counts.values()) <= MAX_COPIES
 
 
+@pytest.mark.parametrize(
+    "element", ["Fire", "Ice", "Wind", "Earth", "Lightning", "Water"]
+)
+def test_random_mono_deck_is_starter_shaped(element):
+    database = load_card_database()
+    rng = random.Random(7)
+    for _ in range(5):
+        got, deck = random_mono_deck(rng, element, database)
+        assert got == element and len(deck) == DECK_SIZE
+        assert all(card.code.startswith("1-") for card in deck)
+        assert all(tuple(card.elements) == (element,) for card in deck)
+        types = Counter(card.card_type for card in deck)
+        assert 18 <= types["Backup"] <= 20
+        assert 4 <= types["Summon"] <= 7
+        assert max(Counter(card.code for card in deck).values()) <= MAX_COPIES
+
+
 def test_random_agent_payment_is_delegated_in_base_mode(decks):
     aec = FFTCGAECEnv(
         [decks["2016_FFVII"], decks["2016_FFX"]],
@@ -265,3 +284,30 @@ def test_random_agent_payment_is_delegated_in_base_mode(decks):
     )
     aec.reset(seed=4)
     assert isinstance(aec.payment_agent, RandomAgent)
+
+
+@pytest.mark.parametrize("condition", ["same_FFX", "random_mono"])
+def test_extended_job_reports_trend_blocks(condition):
+    from crystalvision.simulation.learning.extended import job
+
+    res = job(condition, 1, 4, 2, 1, 4, (0,), None)
+    assert [b["games"] for b in res["train_blocks"]] == ["1-2", "3-4"]
+    assert [c["after_games"] for c in res["checkpoints"]] == [0, 2, 4]
+    assert len(res["control_blocks"]) == 2
+    assert res["final_eval"]["games"] == 4
+    assert set(res["final_eval"]["seat_split"]) == {"first", "second"}
+
+
+def test_extended_overflow_aborts_only_that_game(monkeypatch):
+    from crystalvision.simulation.learning import extended
+
+    def boom(*_args, **_kwargs):
+        raise extended.ActionOverflow({"error": "too many", "action_types": {}})
+
+    monkeypatch.setattr(extended, "_play_game", boom)
+    extended.OVERFLOWS.clear()
+    learner = extended.LinearQAgent(seed=1)
+    results = extended.run_schedule(learner, "same_FFX", 2, 1, 0)
+    assert all(r["aborted"] for r in results)
+    assert len(extended.OVERFLOWS) == 2
+    assert extended.blocks(results, 2)[0]["completed"] == 0
