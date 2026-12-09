@@ -1369,7 +1369,7 @@ class LuaEffectContext:
         removed = self._take_search_card(candidates, " ".join(requirement_parts))
         if removed is None:
             return False
-        player.hand.append(removed)
+        self._put_searched_in_hand(player, removed)
         self.game.state.record(f"{removed.code} is added to {player.name}'s hand")
         return True
 
@@ -1463,7 +1463,7 @@ class LuaEffectContext:
         removed = self._take_search_card(candidates, f"Card Name ({wanted})")
         if removed is None:
             return False
-        player.hand.append(removed)
+        self._put_searched_in_hand(player, removed)
         self.game.state.record(f"{removed.code} is added to {player.name}'s hand")
         return True
 
@@ -1483,7 +1483,7 @@ class LuaEffectContext:
         )
         if removed is None:
             return False
-        player.hand.append(removed)
+        self._put_searched_in_hand(player, removed)
         self.game.state.record(f"{removed.code} is added to {player.name}'s hand")
         return True
 
@@ -1619,6 +1619,34 @@ class LuaEffectContext:
                     for index in range(len(getattr(player, zone)))
                 )
         return self._choose(tuple(refs))
+
+    def _put_searched_in_hand(self, player, card: Card) -> None:
+        """Add a searched card to hand; it was revealed (CR 15.1.1.8.1).
+
+        Searching reveals the found card to every player, so each seat
+        knows it in hand until it leaves (issue #19 persist mode).
+        """
+        player.hand.append(card)
+        self.game.reveal_cards(
+            self.game.state.players.index(player),
+            "hand",
+            range(len(self.game.state.players)),
+            [card],
+        )
+
+    def look_at_hand(self, scope: str = "opponent") -> int:
+        """The controller looks at the scoped players' hands.
+
+        Generic primitive for "look at your opponent's hand" effects: the
+        cards become known to the controller only (issue #19 persist mode)
+        while they stay in that hand. Returns the number of cards seen.
+        """
+        seen = 0
+        for player_index in self._scope_players(scope):
+            if player_index == self.controller:
+                continue
+            seen += self.game.look_at_hand(self.controller, player_index)
+        return seen
 
     def discard_opponent_card(self) -> bool:
         """The opponent discards 1 card of their choice from their hand."""
@@ -2161,7 +2189,7 @@ class LuaEffectContext:
         removed = self._take_search_card(candidates, f"Job ({job})")
         if removed is None:
             return False
-        player.hand.append(removed)
+        self._put_searched_in_hand(player, removed)
         self.game.state.record(f"{removed.code} is added to {player.name}'s hand")
         return True
 

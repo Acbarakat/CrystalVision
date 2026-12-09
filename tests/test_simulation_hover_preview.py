@@ -40,8 +40,10 @@ def renderer(pg):
     from crystalvision.simulation.engine.render import PygameRenderer
 
     game = board_game()
+    # Explicit reveal_all=True: these tests cover hover mechanics on both
+    # players' hands; visibility itself is covered by the issue #19 tests.
     instance = PygameRenderer(
-        game, render_mode="rgb_array", screen_height=SCREEN_HEIGHT
+        game, render_mode="rgb_array", screen_height=SCREEN_HEIGHT, reveal_all=True
     )
     yield instance
     instance.close()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from argparse import ArgumentParser
 from dataclasses import replace
 
@@ -19,7 +20,15 @@ def build_parser() -> ArgumentParser:
         metavar="DECK",
         help="Two deck names from crystalvision/simulation/decks (without .csv)",
     )
-    parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help=(
+            "Random seed for a reproducible game (e.g. 42). Omitted: a fresh "
+            "random seed each run, printed so the game can be replayed"
+        ),
+    )
     parser.add_argument(
         "--showdown",
         action="store_true",
@@ -44,7 +53,47 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help="Show the board in a pygame window (requires the simulation group)",
     )
+    parser.add_argument(
+        "--reveal",
+        choices=("forget", "persist", "all"),
+        default="forget",
+        help=(
+            "What the --pygame board shows (FFTCG CR 3.3 7.6-7.13): 'forget' "
+            "(default) only what the viewer may see now; 'persist' also hand "
+            "cards the viewer legally saw while they stay in that hand; 'all' "
+            "both hands and the deck top (debug/hotseat only: leaks private "
+            "information)"
+        ),
+    )
+    parser.add_argument(
+        "--viewer",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        help=(
+            "Player whose forget/persist view the --pygame board draws "
+            "(default 1; --human is player 1). Ignored with --reveal=all"
+        ),
+    )
     return parser
+
+
+def _viewer_seat(parser: ArgumentParser, args) -> int | None:
+    """Validate the visibility flags; return the 0-based viewer seat.
+
+    ``None`` under ``--reveal=all``, where ``--viewer`` is ignored.
+    """
+    if args.reveal == "all":
+        return None
+    seat = (args.viewer or 1) - 1
+    if args.human and seat != 0:
+        parser.error("--human plays player 1, so --viewer must be 1")
+    return seat
+
+
+def resolve_seed(seed: int | None) -> int:
+    """``seed`` itself, or a fresh OS-entropy seed when it is omitted."""
+    return secrets.randbits(32) if seed is None else seed
 
 
 def _deal_showdown_damage(game: Game) -> None:
@@ -66,6 +115,10 @@ def _start_showdown(game: Game) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    viewer = _viewer_seat(parser, args)
+    if args.seed is None:
+        args.seed = resolve_seed(None)
+        print(f"Seed: {args.seed} (pass --seed {args.seed} to replay)")
 
     database = load_card_database()
     decks = []
@@ -108,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
             human_player=0,
             ai_delay_ms=300,
             max_steps=args.max_steps,
+            reveal_mode=args.reveal,
         )
         ui.start_with_mulligan()  # dialogue; game.start() inside
         ui.play()
@@ -118,7 +172,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.pygame:
         from crystalvision.simulation.engine.render import PygameRenderer
 
-        renderer = PygameRenderer(game, render_mode="human")
+        renderer = PygameRenderer(
+            game,
+            render_mode="human",
+            reveal_mode=args.reveal,
+            viewer=0 if viewer is None else viewer,
+        )
 
     try:
         steps = 0

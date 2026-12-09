@@ -216,17 +216,118 @@ class Permanent:
         return f"<{self.card.code} {self.card.name} ({state})>"
 
 
+class HiddenZone(list):
+    """A hidden Zone (Hand or Main Deck) that remembers who saw which cards.
+
+    Issue #19 "persist" mode: ``reveal_to(viewer, cards)`` records that seat
+    ``viewer`` legally saw those card *instances* in this zone. Knowledge
+    lapses for a card as soon as it leaves the zone by any list operation
+    (CR 7.4: a card that moves is a new card), so a card that later comes
+    back, or a newly drawn copy of the same card, is unknown. Adding cards
+    or reordering (CR 7.11.2) never erases what survivors are known.
+
+    Knowledge is per instance and per viewer; it says nothing about slot
+    positions. Replacing the whole list (``player.hand = [...]``) starts a
+    new zone with no knowledge.
+    """
+
+    __slots__ = ("_known",)
+
+    def __init__(self, iterable=()):
+        super().__init__(iterable)
+        self._known: dict[int, dict[int, Card]] = {}
+
+    def _holds(self, card) -> bool:
+        return any(entry is card for entry in self)
+
+    def reveal_to(self, viewer: int, cards) -> None:
+        """Seat ``viewer`` now knows these cards while they stay here."""
+        known = self._known.setdefault(int(viewer), {})
+        for card in cards:
+            if self._holds(card):
+                known[id(card)] = card
+
+    def known_to(self, viewer) -> frozenset[int]:
+        """Ids of the cards in this zone that ``viewer`` knows."""
+        known = self._known.get(viewer, {})
+        return frozenset(key for key, card in known.items() if self._holds(card))
+
+    def knows(self, viewer, card) -> bool:
+        return self._known.get(viewer, {}).get(id(card)) is card
+
+    def _forget(self, cards) -> None:
+        for card in cards:
+            if self._holds(card):
+                continue  # still here (the instance is listed twice)
+            for known in self._known.values():
+                if known.get(id(card)) is card:
+                    del known[id(card)]
+
+    def pop(self, index=-1):
+        card = super().pop(index)
+        self._forget([card])
+        return card
+
+    def remove(self, value) -> None:
+        index = next(
+            (i for i, card in enumerate(self) if card is value),
+            None,
+        )
+        if index is None:
+            super().remove(value)  # equality fallback; raises if absent
+            self._forget([value])
+            return
+        self.pop(index)
+
+    def clear(self) -> None:
+        removed = list(self)
+        super().clear()
+        self._forget(removed)
+
+    def __delitem__(self, index) -> None:
+        removed = self[index] if isinstance(index, slice) else [self[index]]
+        super().__delitem__(index)
+        self._forget(removed)
+
+    def __setitem__(self, index, value) -> None:
+        removed = self[index] if isinstance(index, slice) else [self[index]]
+        super().__setitem__(index, value)
+        self._forget(removed)
+
+    def __reduce_ex__(self, protocol):
+        return (type(self), (list(self),), {"_known": self._known})
+
+    def __setstate__(self, state) -> None:
+        self._known = state.get("_known", {})
+
+
+_HIDDEN_ZONES = ("deck", "hand")
+
+
 @dataclass
 class PlayerState:
     name: str
-    deck: list[Card] = field(default_factory=list)
-    hand: list[Card] = field(default_factory=list)
+    deck: list[Card] = field(default_factory=HiddenZone)
+    hand: list[Card] = field(default_factory=HiddenZone)
     forwards: list[Permanent] = field(default_factory=list)
     backups: list[Permanent] = field(default_factory=list)
     monsters: list[Permanent] = field(default_factory=list)
     break_zone: list[Card] = field(default_factory=list)
     damage_zone: list[Card] = field(default_factory=list)
     removed_from_game: list[Card] = field(default_factory=list)
+
+    def __setattr__(self, name, value) -> None:
+        # Hand and deck always track per-viewer knowledge (issue #19).
+        if name in _HIDDEN_ZONES and not isinstance(value, HiddenZone):
+            value = HiddenZone(value)
+        super().__setattr__(name, value)
+
+    def reveal(self, zone: str, viewers, cards=None) -> None:
+        """Seats ``viewers`` legally see ``cards`` (default: all) in ``zone``."""
+        hidden = getattr(self, zone)
+        cards = list(hidden) if cards is None else list(cards)
+        for viewer in viewers:
+            hidden.reveal_to(viewer, cards)
 
     def draw(self, amount: int = 1) -> list[Card]:
         drawn = []
