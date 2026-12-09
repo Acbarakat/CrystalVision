@@ -6,17 +6,19 @@ the action space is a padded Discrete space over the legal actions.
 Rendering is no-reveal by default (issue #19, FFTCG CR ver.3.3): each frame
 shows only what the currently selected agent's seat may see, or a fixed
 seat when ``viewer`` (a seat index or agent name) is given.
-``reveal_all=True`` is the explicit debug/spectator opt-in that shows both
-hands. ``reveal_all`` may instead name the seats whose views reveal
-everything (a set/tuple of seats or agent names, or a seat/name -> bool
-mapping): a frame drawn for a listed seat is reveal-all, any other seat
-gets the rules-accurate no-reveal view, from the shared policy in
-``crystalvision.simulation.render``.
+Every seat uses the "forget" reveal mode unless ``reveal_all`` says
+otherwise: ``True`` puts every seat in "all" (debug/spectator), a set/tuple
+of seats or agent names puts those seats in "all", and a mapping of seat or
+agent name -> mode ("forget", "persist", "all"; or a bool for "all"/
+"forget") sets each listed seat. A frame drawn for a seat uses that seat's
+mode through the shared policy in ``crystalvision.simulation.render``;
+"persist" shows the Hand cards that seat legally saw (engine
+``Game.reveal_cards``).
 
 This only changes rendered frames. Observations, action masks, legal
 actions and the ``(game, actions)`` an agent chooses from are unaffected;
-an information-set observation for learning agents (including cards a
-seat has seen revealed, CR 7.6.1) is future work.
+an information-set observation for learning agents (consuming the
+engine's per-viewer knowledge) is future work.
 """
 
 from __future__ import annotations
@@ -36,6 +38,11 @@ from ..engine.abilities import ActivateAbility
 from ..engine.actions import PlayCard
 from ..engine.rules import Game, GameRules
 
+# Mirrors ``crystalvision.simulation.render`` (not imported: it needs pygame,
+# and observations must work headlessly without it).
+REVEAL_MODES = ("forget", "persist", "all")
+DEFAULT_REVEAL_MODE = "forget"
+
 MAX_ACTIONS = 1024
 OBS_SIZE = 12
 PLAYERS = ("player_0", "player_1")
@@ -54,29 +61,47 @@ def _seat(value, label: str) -> int:
     return value
 
 
-def reveal_seats(reveal_all) -> frozenset[int]:
-    """Seats whose rendered views reveal everything.
+def reveal_modes(reveal_all) -> dict[int, str]:
+    """The reveal mode of every seat (the single validation path).
 
-    ``reveal_all`` is a bool (every seat or none), an iterable of seats /
-    agent names, or a mapping of seat / agent name -> bool.
+    ``reveal_all`` is a bool (every seat "all" / "forget"), an iterable of
+    seats / agent names (those seats "all", others "forget"), or a mapping
+    of seat / agent name -> mode or bool (unlisted seats "forget").
     """
+    modes = {seat: DEFAULT_REVEAL_MODE for seat in range(len(PLAYERS))}
     if isinstance(reveal_all, bool):
-        return frozenset(range(len(PLAYERS))) if reveal_all else frozenset()
+        return {seat: "all" if reveal_all else "forget" for seat in modes}
     if isinstance(reveal_all, Mapping):
-        seats = {}
+        given: dict[int, str] = {}
         for key, value in reveal_all.items():
-            if not isinstance(value, bool):
-                raise ValueError(f"reveal_all values must be bool, got {value!r}")
+            if isinstance(value, bool):
+                mode = "all" if value else "forget"
+            elif isinstance(value, str) and value in REVEAL_MODES:
+                mode = value
+            else:
+                raise ValueError(
+                    f"reveal_all values must be a bool or one of {REVEAL_MODES}, "
+                    f"got {value!r}"
+                )
             seat = _seat(key, "reveal_all seat")
-            if seat in seats and seats[seat] != value:
+            if seat in given and given[seat] != mode:
                 raise ValueError(f"reveal_all gives seat {seat} conflicting values")
-            seats[seat] = value
-        return frozenset(seat for seat, value in seats.items() if value)
+            given[seat] = mode
+        return modes | given
     if isinstance(reveal_all, Iterable) and not isinstance(reveal_all, (str, bytes)):
-        return frozenset(_seat(value, "reveal_all seat") for value in reveal_all)
+        for value in reveal_all:
+            modes[_seat(value, "reveal_all seat")] = "all"
+        return modes
     raise ValueError(
         "reveal_all must be a bool, an iterable of seats/agent names or a "
-        f"seat->bool mapping, got {reveal_all!r}"
+        f"seat->mode mapping, got {reveal_all!r}"
+    )
+
+
+def reveal_seats(reveal_all) -> frozenset[int]:
+    """Seats whose rendered views reveal everything (mode "all")."""
+    return frozenset(
+        seat for seat, mode in reveal_modes(reveal_all).items() if mode == "all"
     )
 
 
@@ -107,8 +132,10 @@ class FFTCGAECEnv(AECEnv):
         if viewer is not None:
             viewer = _seat(viewer, "viewer")
         self.reveal_all = reveal_all
-        # Seats whose views are reveal-all (AI full-information training or
-        # debugging); every other seat sees the CR v3.3 no-reveal view.
+        # Per-seat reveal mode: "all" for full-information AI training or
+        # debugging, "persist" for a remembered-reveals view, "forget" (the
+        # default) for the CR v3.3 view of what the seat may see now.
+        self.reveal_modes = reveal_modes(reveal_all)
         self.reveal_seats = reveal_seats(reveal_all)
         self.viewer = viewer
 
@@ -275,17 +302,17 @@ class FFTCGAECEnv(AECEnv):
         if viewer is None:
             # Default: render for the agent whose turn it is to act.
             viewer = self.possible_agents.index(self.agent_selection)
-        reveal = viewer in self.reveal_seats
+        mode = self.reveal_modes[viewer]
         if self.renderer is None:
             from ..engine.render import PygameRenderer
 
             self.renderer = PygameRenderer(
                 self.game,
                 render_mode=self.render_mode,
-                reveal_all=reveal,
+                reveal_mode=mode,
                 viewer=viewer,
             )
-        self.renderer.inner.set_visibility(reveal, viewer)
+        self.renderer.inner.set_visibility(viewer=viewer, reveal_mode=mode)
         return self.renderer.render()
 
     def close(self) -> None:

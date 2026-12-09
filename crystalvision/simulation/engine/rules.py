@@ -20,6 +20,7 @@ to (9.3.1.5, 11.4.1). EX Bursts resolve immediately and cannot be answered
 
 from __future__ import annotations
 
+import copy
 import itertools
 import random
 import re
@@ -202,6 +203,24 @@ def _member_matches_party_scope(member: Permanent, kind: str, value: str) -> boo
     return False
 
 
+def _distinct_cards(deck) -> list[Card]:
+    """The deck with one object per physical copy.
+
+    ``deck_cards`` returns the database's shared ``Card`` for every copy of a
+    code; per-viewer knowledge (issue #19, CR 7.4) is tracked per instance,
+    so repeated objects are shallow-copied. First occurrences keep their
+    identity.
+    """
+    seen: set[int] = set()
+    cards = []
+    for card in deck:
+        if id(card) in seen:
+            card = copy.copy(card)
+        seen.add(id(card))
+        cards.append(card)
+    return cards
+
+
 class Game:
     """A two-player basic FFTCG game."""
 
@@ -265,7 +284,7 @@ class Game:
         self.rng = random.Random(seed)
         self.state = GameState(
             players=[
-                PlayerState(name=names[index], deck=list(deck))
+                PlayerState(name=names[index], deck=_distinct_cards(deck))
                 for index, deck in enumerate(decks)
             ],
             turn_player=first_player,
@@ -2585,6 +2604,31 @@ class Game:
         if drawn:
             self.state.record(f"{player.name} draws {len(drawn)} card(s)")
         return drawn
+
+    # ------------------------------------------------------------------
+    # Per-viewer knowledge of hidden cards (issue #19 persist mode)
+    # ------------------------------------------------------------------
+    def reveal_cards(self, owner: int, zone: str, viewers, cards=None) -> None:
+        """Seats ``viewers`` legally see ``cards`` (default: all) in a hidden zone.
+
+        The single entry point for recording knowledge: the cards stay known
+        to those viewers only, until each one leaves the zone (CR 7.4). The
+        Hand and Main Deck remain hidden Zones (CR 7.6.1); renderers in
+        "persist" mode show known cards to their viewer only.
+        """
+        if zone not in ("hand", "deck"):
+            raise ValueError(f"Not a hidden zone: {zone!r}")
+        self.state.players[owner].reveal(zone, list(viewers), cards)
+
+    def look_at_hand(self, viewer: int, owner: int) -> int:
+        """``viewer`` looks at ``owner``'s whole hand; returns its size."""
+        hand = self.state.players[owner].hand
+        self.reveal_cards(owner, "hand", (viewer,))
+        self.state.record(
+            f"{self.state.players[viewer].name} looks at "
+            f"{self.state.players[owner].name}'s hand"
+        )
+        return len(hand)
 
     def discard_from_hand(self, player_index: int, amount: int = 1) -> int:
         """``player_index`` discards ``amount`` cards they choose from hand.

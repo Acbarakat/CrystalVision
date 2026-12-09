@@ -45,12 +45,15 @@ def build_parser() -> ArgumentParser:
         help="Show the board in a pygame window (requires the simulation group)",
     )
     parser.add_argument(
-        "--reveal-all",
-        action="store_true",
+        "--reveal",
+        choices=("forget", "persist", "all"),
+        default="forget",
         help=(
-            "With --pygame, show both hands and the deck top (debug/hotseat "
-            "only: leaks private information). By default the board shows "
-            "only what one player may see (FFTCG CR 3.3 7.6-7.13)"
+            "What the --pygame board shows (FFTCG CR 3.3 7.6-7.13): 'forget' "
+            "(default) only what the viewer may see now; 'persist' also hand "
+            "cards the viewer legally saw while they stay in that hand; 'all' "
+            "both hands and the deck top (debug/hotseat only: leaks private "
+            "information)"
         ),
     )
     parser.add_argument(
@@ -59,8 +62,8 @@ def build_parser() -> ArgumentParser:
         choices=(1, 2),
         default=None,
         help=(
-            "Player whose view the --pygame board draws (default 1; --human "
-            "is player 1). Ignored with --reveal-all"
+            "Player whose forget/persist view the --pygame board draws "
+            "(default 1; --human is player 1). Ignored with --reveal=all"
         ),
     )
     return parser
@@ -69,9 +72,9 @@ def build_parser() -> ArgumentParser:
 def _viewer_seat(parser: ArgumentParser, args) -> int | None:
     """Validate the visibility flags; return the 0-based viewer seat.
 
-    ``None`` under ``--reveal-all``, where ``--viewer`` is ignored.
+    ``None`` under ``--reveal=all``, where ``--viewer`` is ignored.
     """
-    if args.reveal_all:
+    if args.reveal == "all":
         return None
     seat = (args.viewer or 1) - 1
     if args.human and seat != 0:
@@ -141,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             human_player=0,
             ai_delay_ms=300,
             max_steps=args.max_steps,
-            reveal_all=args.reveal_all,
+            reveal_mode=args.reveal,
         )
         ui.start_with_mulligan()  # dialogue; game.start() inside
         ui.play()
@@ -155,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         renderer = PygameRenderer(
             game,
             render_mode="human",
-            reveal_all=args.reveal_all,
+            reveal_mode=args.reveal,
             viewer=0 if viewer is None else viewer,
         )
 

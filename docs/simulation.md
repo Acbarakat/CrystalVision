@@ -124,8 +124,8 @@ independent of it.
   fallbacks. Full printed card text is preserved for rendering; unknown
   printed tokens render safe text.
 - Optional pygame board view (`--pygame`) showing both players' zones,
-  permanents, power/damage and dull state (no-reveal by default; see
-  "Visibility" below for `--reveal-all`). Revealed hand + field cards render
+  permanents, power/damage and dull state (`--reveal=forget` by default;
+  see "Visibility" below for `persist` and `all`). Revealed hand + field cards render
   actual artwork when local images are available, placeholder artwork
   otherwise. `render_card_cost_icons` overlays printed numeric cost + printed
   element icons. Source FFTCG markup PNGs live in
@@ -214,104 +214,153 @@ and optional removal hooks, and a complete player-choice interface remain
 outside the engine's current scope; scripts with clauses requiring those systems
 are explicitly incomplete.
 
-### Visibility: reveal-all vs no-reveal (issue #19)
+### Visibility: reveal modes forget / persist / all (issue #19)
 
-**No-reveal is the default on every surface**; reveal-all is an explicit
-opt-in (`reveal_all=True`, CLI `--reveal-all`) for debugging, hotseat or a
-trusted spectator. This deliberately departs from issue #19 acceptance
-items 1-2, which kept reveal-all as the compatible default: the owner
-overrode that on PR #73. The two modes and the CR v3.3 matrix below are
-unchanged. Every board surface takes the same two settings: `reveal_all`
-(default `False`) and `viewer` (a seat index; an invalid seat raises
-`ValueError` under no-reveal). The policy lives in one place,
-`crystalvision/simulation/render.py` (`card_visible`, `PUBLIC_ZONES`,
-`HIDDEN_ZONES`, `visible_log_entries`); `FFTCGRender.card_identity_visible`
-and `hover_identity_visible` apply it for drawing, hover and applied-effect
-source names, so later zone displays (issue #29) can reuse it.
+Every board surface draws for one `viewer` (a seat index) in one reveal
+mode. The mode is per viewer:
 
-- **Reveal-all** (`reveal_all=True`, opt-in): the historical board. Both
-  hands and the Main Deck top are drawn face up, the full game log and
-  action details are shown. Use it only for debugging, hotseat or a trusted
-  spectator: it leaks private information.
-- **No-reveal** (default, `viewer=i`): only what seat `i` may see under
-  FFTCG Comprehensive Rules ver.3.3:
+1. **forget** (default everywhere): only what the viewer may see right now
+   under FFTCG CR v3.3. A hidden card shown during an effect is masked again
+   afterwards, even to the player who legally saw it; the rules do not
+   require anyone to remember it.
+2. **persist**: forget, plus the Hand cards this viewer legally saw, shown
+   to this viewer only while each card stays in that Hand (see "Known
+   cards" below).
+3. **all**: everything, including both hands and the Main Deck top. Only
+   for debugging, hotseat or a trusted spectator: it leaks private
+   information.
 
-  | Zone | CR v3.3 | No-reveal drawing |
-  | --- | --- | --- |
-  | Own Hand | 7.11.2 (owner sees own) | Face up, hoverable |
-  | Opponent Hand | 7.11.2, 7.6.1 | Card backs only (the count stays visible) |
-  | Main Deck (both) | 7.9.2, 7.6.1 | Card back + `Deck (N)` count |
-  | Field | 7.7.2 | Face up for both players, with power/damage/dull |
-  | Damage Zone | 7.8.3 | Face up, order kept |
-  | Break Zone | 7.10.2 | Face up (top card drawn, count shown) |
-  | Stack | 7.12.2 | Public (the board shows its size only) |
-  | Removed from Play | 7.13.2 | Public, except face-down cards (7.13.3) |
+Making no-reveal (forget) the default deliberately departs from issue #19
+acceptance items 1-2, which kept reveal-all as the compatible default. The
+owner overrode that on PR #73 and asked for all three modes. The CR v3.3
+matrix below is unchanged.
 
-  Public zones show everything except face-down cards (CR 7.6.2); a card
-  object with `face_down=True` in any public zone is drawn as a card back.
-  Hand and Deck stay hidden Zones even when their cards are revealed
-  (CR 7.6.1). LB Decks (7.14) are not modelled and fail closed.
-- **Card backs**: hidden cards use `FFTCGRender.get_card_back(height)`, a
-  surface cached by height only, drawn with no text, code, name, type,
-  cost, power, element or artwork. Hidden card codes never reach
-  `get_card_image`, `get_scaled_card_image`, `get_card_source`,
-  `get_placeholder_image` (which prints the code), cost icons or text
-  rendering, so they cannot appear in image-cache keys or pixels, and they
-  never get hover hit rects.
-- **Game log**: `visible_log_entries` rewrites the entries whose wording
-  depends on hidden cards ("chooses not to find" vs "finds no matching
-  card", CR 15.1.1.8.2; "chooses not to play" vs "no legal card to play from
-  hand") to one neutral phrase. Every other engine log entry names only cards
-  that are searched and so revealed (CR 15.1.1.8.1), played, or moved to or
-  from a public zone. Draws are logged as counts.
-- **PygameUI** (no-reveal by default): the viewer is always `human_player`. The
-  action panel and selected-card detail are drawn only while the human seat
-  decides, so an opponent's legal actions and hand cards are never shown.
-- Defaults per surface: `FFTCGRender(..., reveal_all=False, viewer=0)` and
-  `PygameRenderer(..., reveal_all=False, viewer=0)` (seat 0 is "Player 1",
-  drawn at the bottom); `render_game(..., reveal_all=None, viewer=None)`
-  keeps the renderer's current setting for an omitted argument;
-  `PygameUI(..., reveal_all=False)` views as `human_player`; the PettingZoo
-  env (`env(..., reveal_all=False, viewer=None)`) renders each frame for the
-  seat of the agent currently selected to act, or a fixed `viewer` (seat
-  index or agent name). AEC observations and action masks are unchanged.
-- Per-seat AI toggle (PettingZoo): `reveal_all` also accepts the seats whose
-  views see everything, as a set/tuple of seats or agent names
-  (`reveal_all={"player_0"}`) or a seat/name -> bool mapping
-  (`{"player_0": True, "player_1": False}`). A frame drawn for a toggled seat
-  is reveal-all; any other seat gets the CR v3.3 no-reveal view from the
-  same shared policy. Plain `True`/`False` still mean every seat / no seat,
-  and the default is no seat. Use it to compare a full-information
-  (training/debug) view against the rules information-set view for an AI
-  seat. The human viewer in `PygameUI` and the CLI is unaffected (no-reveal
-  for the human seat unless `--reveal-all`). The CLI's global `--reveal-all`
-  is unchanged: its pygame board is a single view, so a per-seat toggle
-  belongs to the env.
-- **Boundary:** the toggle changes rendered frames only. Agent decision
-  inputs are not filtered yet: AEC observations, action masks, legal actions
-  and the `(game, actions)` that `Agent.choose` receives are the same in
-  every mode, and agents can still read the full `Game`. A real
-  information-set observation for learning agents is future work, including
-  known-vs-unknown tracking. One example: a Hand stays a hidden Zone when a
-  card in it is revealed (CR 7.6.1), but a player who saw that card knows it
-  while it stays there. The policy is built to take that later as a
-  per-viewer known-card set consulted by `card_visible`, alongside the
-  per-seat toggle.
-- CLI: `python -m crystalvision.simulate DECK DECK --pygame [--viewer 1|2]`
-  draws player 1's view by default (`--human` plays and always views as
-  player 1, so `--human --viewer 2` is an error). `--reveal-all` opts into
-  the debug board; `--viewer` is ignored with it. The old `--no-reveal` flag
-  is gone (no-reveal is the default).
+The policy lives in one place, `crystalvision/simulation/render.py`
+(`card_visible`, `REVEAL_MODES`, `resolve_reveal_mode`, `known_card_ids`,
+`PUBLIC_ZONES`, `HIDDEN_ZONES`, `visible_log_entries`).
+`FFTCGRender.card_identity_visible` and `hover_identity_visible` apply it to
+drawing, hover and applied-effect source names, so later zone displays
+(issue #29) can reuse it. Every surface takes `reveal_mode=` plus the older
+boolean `reveal_all=`, which maps `True` to "all" and `False` to "forget";
+conflicting values raise `ValueError`. Under forget or persist an invalid
+viewer seat raises `ValueError`.
 
-Safe to show seat `i` (and anyone allowed to see seat `i`'s hand):
-no-reveal frames for `viewer=i` (`human` window or `rgb_array`) and the
-filtered log. There is no spectator mode that hides both hands: no-reveal
-always shows the viewer's own hand. The CLI text output (`Game.render()`)
-prints counts only. Not safe: anything under reveal-all and `GameState.log`
-read raw. AEC observations and action masks are agent policy and out of
-scope here. The engine keeps no per-viewer reveal state
-for card-specific reveal effects, so no-reveal never shows a hidden-zone
-card because of such an effect.
+| Zone | CR v3.3 | forget | persist |
+| --- | --- | --- | --- |
+| Own Hand | 7.11.2 (owner sees own) | Face up, hoverable | Same |
+| Opponent Hand | 7.11.2, 7.6.1 | Card backs (count visible) | Backs, except cards this viewer knows |
+| Main Deck (both) | 7.9.2, 7.6.1 | Card back + `Deck (N)` | Same, even for known cards |
+| Field | 7.7.2 | Face up for both players, with power/damage/dull | Same |
+| Damage Zone | 7.8.3 | Face up, order kept | Same |
+| Break Zone | 7.10.2 | Face up (top card drawn, count shown) | Same |
+| Stack | 7.12.2 | Public (the board shows its size only) | Same |
+| Removed from Play | 7.13.2 | Public, except face-down cards (7.13.3) | Same |
+
+Public zones show everything except face-down cards (CR 7.6.2). A card
+object with `face_down=True` is drawn as a card back in forget and persist,
+even if the viewer saw it before. Hand and Deck stay hidden Zones even when
+their cards are revealed (CR 7.6.1). LB Decks (7.14) are not modelled and
+fail closed.
+
+**Known cards (persist).** The engine records knowledge per viewer and per
+card instance:
+
+- **Store:** `PlayerState.hand` and `.deck` are `HiddenZone` lists.
+- **Recording:** `Game.reveal_cards(owner, zone, viewers, cards)` is the
+  single entry point. Two paths use it today:
+  - `Game.look_at_hand(viewer, owner)` (Lua `ctx:look_at_hand(scope)`): the
+    looker learns that whole hand; the log records the look, not the cards.
+  - Searches that put the found card into a hand
+    (`search_card_type/name/names/job`): CR 15.1.1.8.1 reveals a searched
+    card, so every seat learns it.
+- **Isolation:** one seat's reveal never adds to another seat's knowledge.
+- **Lapse (CR 7.4):** knowledge for a card lapses as soon as it leaves the
+  zone by any list operation (pop, remove, del, slice or item assignment,
+  clear), so a card that comes back later is unknown:
+  - played to the field, then returned to hand
+  - discarded to the Break Zone, then returned
+  - put into the deck, then drawn
+  - mulligan
+- **Not lapsing:** newly drawn or added cards start unknown and do not
+  erase what is known about survivors, and reordering keeps knowledge.
+  Replacing the list (`player.hand = [...]`) starts with no knowledge.
+- **Copies:** `Game` gives every physical copy its own `Card` object
+  (`deck_cards` repeats the database object), so a newly drawn copy of a
+  known card is still unknown.
+- **Position:** membership is per instance, not per slot. Persist draws a
+  known card in its current slot even after the owner reorders the hand
+  (CR 7.11.2) or draws cards, so the exact position it shows can overstate
+  what a real player would remember. Only the identities are faithful.
+- **Not tracked:** public-to-hidden moves (a Forward returned to hand, a
+  card returned from the Break Zone to hand) add no knowledge even though
+  both players saw the card move. Only explicit reveals record knowledge.
+  Searched cards that go to the field or Removed from Play are public
+  anyway. No Opus I script looks at a hand yet; `ctx:look_at_hand` is the
+  primitive future scripts should use.
+
+**Card backs.** Hidden cards use `FFTCGRender.get_card_back(height)`, a
+surface cached by height only, drawn with no text, code, name, type, cost,
+power, element or artwork. Hidden card codes never reach `get_card_image`,
+`get_scaled_card_image`, `get_card_source`, `get_placeholder_image` (which
+prints the code), cost icons or text rendering, so they cannot appear in
+image-cache keys or pixels, and they never get hover hit rects. Under
+persist only the viewer's known cards get images, text and hover.
+
+**Game log.** In forget and persist, `visible_log_entries` rewrites the
+entries whose wording depends on hidden cards to one neutral phrase each:
+"chooses not to find" vs "finds no matching card" (CR 15.1.1.8.2), and
+"chooses not to play" vs "no legal card to play from hand". Every other
+engine log entry names only cards that are searched and so revealed
+(CR 15.1.1.8.1), played, or moved to or from a public zone; draws and looks
+at a hand are logged without card names. The filtered log is the same for
+every viewer.
+
+**Surfaces and defaults:**
+- `FFTCGRender(..., reveal_all=None, viewer=0, *, reveal_mode=None)` and
+  `PygameRenderer(..., reveal_all=None, viewer=0, reveal_mode=None)`:
+  forget for seat 0 ("Player 1", drawn at the bottom).
+  `FFTCGRender.reveal_all` is a compatibility property over `reveal_mode`.
+- `render_game(..., reveal_all=None, viewer=None, reveal_mode=None)`: an
+  omitted argument keeps the renderer's current value.
+- `PygameUI(..., reveal_all=None, reveal_mode=None)`: forget, with the
+  viewer always `human_player`. The action panel and selected-card detail
+  are drawn only while the human seat decides.
+- PettingZoo `env(..., reveal_all=False, viewer=None)`: each frame is drawn
+  for the seat of the agent selected to act, or a fixed `viewer` (seat
+  index or agent name), in that seat's mode. Every seat defaults to forget.
+  `reveal_all` accepts:
+  - a bool: `True` puts every seat in "all", `False` every seat in forget
+  - a set or tuple of seats or agent names: those seats in "all"
+  - a mapping of seat or agent name to a mode or bool, e.g.
+    `{"player_0": "persist", "player_1": "all"}`; unlisted seats use forget
+
+  `reveal_modes()` is the single validation path. It rejects unknown seats
+  or names, values that are not a mode or bool, conflicting entries for one
+  seat, a bare string and `None`. Use per-seat modes to compare
+  full-information (all), remembered-reveals (persist) and rules (forget)
+  views for AI seats in training or testing.
+- CLI: `python -m crystalvision.simulate DECK DECK --pygame
+  [--reveal={forget,persist,all}] [--viewer 1|2]`. The default is
+  `--reveal=forget`; argparse rejects any other value. `--viewer` picks
+  whose forget/persist view is drawn (default player 1) and is ignored with
+  `--reveal=all`. `--human` plays and always views as player 1, so
+  `--human --viewer 2` is an error unless `--reveal=all`. The VS Code tasks
+  include `Play: 2016_FF7 vs 2016_FF10` (`--reveal=all`) and
+  `... (Persist)` (`--reveal=persist`).
+
+**Boundary.** Reveal modes change rendered frames only, using the knowledge
+the engine now tracks. Agent decision inputs are not filtered: AEC
+observations, action masks, legal actions and the `(game, actions)` that
+`Agent.choose` receives are the same in every mode, and agents can still
+read the full `Game`. An information-set observation for learning agents
+that consumes `HiddenZone.known_to` is future work.
+
+**Safe outputs.** Forget and persist frames for `viewer=i` (`human` window
+or `rgb_array`) and the filtered log are safe to show seat `i`, and anyone
+allowed to see seat `i`'s hand. There is no spectator mode that hides both
+hands: the viewer's own hand is always shown. The CLI text output
+(`Game.render()`) prints counts only. Not safe: anything in "all", and
+`GameState.log` read raw.
 
 ### Test coverage
 

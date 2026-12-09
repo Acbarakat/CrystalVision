@@ -216,7 +216,7 @@ def test_defaults_are_no_reveal_for_seat_0(pg, monkeypatch):
         assert card.code in codes
     renderer.close()
 
-    # Pixel equality on the default call; explicit reveal-all differs.
+    # Pixel equality on the default call; explicit reveal_all=True differs.
     other = board_game()
     swap_hidden(other, 0)
     assert np.array_equal(
@@ -242,7 +242,7 @@ def test_render_game_viewer_keyword_switches_seat(pg):
 
 
 # ----------------------------------------------------------------------
-# Explicit reveal-all + pixel equality
+# Explicit reveal_all=True + pixel equality
 # ----------------------------------------------------------------------
 @pytest.mark.parametrize("viewer", [0, 1])
 def test_hidden_cards_cannot_change_no_reveal_pixels(pg, viewer):
@@ -518,7 +518,7 @@ def test_ui_defaults_to_no_reveal_for_the_human_seat(pg, monkeypatch, human):
     assert_no_leak(hidden_cards(game, human), codes, cards, texts)
     ui.renderer.pygame.quit()
 
-    # Explicit reveal-all (hotseat) draws both hands.
+    # Explicit reveal_all=True (hotseat) draws both hands.
     ui = make_ui(board_game(), human, reveal_all=True)
     codes, _cards, _texts = install_spies(ui.renderer.inner, monkeypatch)
     ui._draw()
@@ -625,15 +625,19 @@ def test_pettingzoo_no_reveal_wiring(pg):
 
 def test_cli_visibility_flags(pg, monkeypatch):
     import crystalvision.simulation.engine.render as engine_render
+    import crystalvision.simulation.engine.ui as engine_ui
     from crystalvision.simulate import build_parser, main
 
-    import crystalvision.simulation.engine.ui as engine_ui
-
     args = build_parser().parse_args(["A", "B", "--pygame"])
-    assert args.reveal_all is False and args.viewer is None
+    assert args.reveal == "forget" and args.viewer is None
+    for mode in ("forget", "persist", "all"):
+        assert build_parser().parse_args(["A", "B", f"--reveal={mode}"]).reveal == mode
     for bad in (
         ["--no-reveal"],  # removed: no-reveal is the default
+        ["--reveal-all"],  # removed: replaced by --reveal=all
+        ["--reveal=everything"],  # not a mode
         ["--pygame", "--human", "--viewer", "2"],  # --human is player 1
+        ["--pygame", "--human", "--reveal=persist", "--viewer", "2"],
         ["--pygame", "--viewer", "3"],
     ):
         with pytest.raises(SystemExit):
@@ -652,21 +656,12 @@ def test_cli_visibility_flags(pg, monkeypatch):
             pass
 
     monkeypatch.setattr(engine_ui, "PygameUI", FakeUI)
-    main(["2016_FFVII", "2016_FFX", "--pygame", "--human"])
-    main(["2016_FFVII", "2016_FFX", "--pygame", "--human", "--reveal-all"])
-    # --viewer is ignored under --reveal-all.
-    main(
-        [
-            "2016_FFVII",
-            "2016_FFX",
-            "--pygame",
-            "--human",
-            "--reveal-all",
-            "--viewer",
-            "2",
-        ]
-    )
-    assert [ui["reveal_all"] for ui in uis] == [False, True, True]
+    decks = ["2016_FFVII", "2016_FFX", "--pygame", "--human"]
+    main(decks)
+    main([*decks, "--reveal=persist"])
+    main([*decks, "--reveal=all"])
+    main([*decks, "--reveal=all", "--viewer", "2"])  # ignored under all
+    assert [ui["reveal_mode"] for ui in uis] == ["forget", "persist", "all", "all"]
     assert all(ui["human_player"] == 0 for ui in uis)
 
     seen = []
@@ -690,10 +685,14 @@ def test_cli_visibility_flags(pg, monkeypatch):
     monkeypatch.setattr(engine_render, "PygameRenderer", FakeRenderer)
     main(["2016_FFVII", "2016_FFX", "--pygame"])
     main(["2016_FFVII", "2016_FFX", "--pygame", "--viewer", "2"])
-    main(["2016_FFVII", "2016_FFX", "--pygame", "--reveal-all"])
-    assert seen[0]["reveal_all"] is False and seen[0]["viewer"] == 0
-    assert seen[1]["reveal_all"] is False and seen[1]["viewer"] == 1
-    assert seen[2]["reveal_all"] is True
+    main(["2016_FFVII", "2016_FFX", "--pygame", "--reveal=persist", "--viewer", "2"])
+    main(["2016_FFVII", "2016_FFX", "--pygame", "--reveal=all"])
+    assert [(r["reveal_mode"], r["viewer"]) for r in seen] == [
+        ("forget", 0),
+        ("forget", 1),
+        ("persist", 1),
+        ("all", 0),
+    ]
 
 
 # ----------------------------------------------------------------------

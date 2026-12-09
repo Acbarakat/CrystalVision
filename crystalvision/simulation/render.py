@@ -144,9 +144,18 @@ def applied_effect_lines(
 #   and Removed from Play (7.13.2; face-down removed cards carry no card
 #   information, 7.13.3).
 # * LB Decks (7.14) are not modelled by the engine, so they are absent.
-# * Card-specific reveal effects are not modelled per viewer by the engine
-#   (no reveal state exists), so a hidden-Zone card is never shown here.
-# Unknown zones fail closed (hidden).
+# * Reveal modes (per viewer):
+#   - "forget" (default): hidden-Zone cards are never shown after the
+#     effect that revealed them; the rules do not require remembering them.
+#   - "persist": Hand cards the viewer legally saw (engine
+#     ``Game.reveal_cards``: look at a hand, a searched card revealed under
+#     CR 15.1.1.8.1) stay shown to that viewer only, while each card stays in
+#     that Hand (CR 7.4: a card that moves is a new card). Knowledge is per
+#     card instance, not per slot. The Main Deck stays hidden even if known.
+#   - "all": everything, debug/hotseat/spectator only (leaks private info).
+#   The boolean ``reveal_all`` maps True -> "all", False -> "forget".
+# Face-down cards never show identity in forget/persist. Unknown zones fail
+# closed (hidden).
 PUBLIC_ZONES = frozenset(
     {
         "backups",
@@ -159,6 +168,39 @@ PUBLIC_ZONES = frozenset(
     }
 )
 HIDDEN_ZONES = frozenset({"hand", "deck"})
+REVEAL_MODES = ("forget", "persist", "all")
+DEFAULT_REVEAL_MODE = "forget"
+
+
+def resolve_reveal_mode(reveal_all=None, reveal_mode=None) -> str:
+    """One reveal mode from the boolean and/or mode arguments.
+
+    ``reveal_all=True`` means "all" and ``False`` means "forget"; a
+    ``reveal_mode`` must be one of ``REVEAL_MODES``. Neither given yields
+    the default ("forget"); conflicting values raise ``ValueError``.
+    """
+    if reveal_all is not None and not isinstance(reveal_all, bool):
+        raise ValueError(f"reveal_all must be a bool, got {reveal_all!r}")
+    if reveal_mode is not None and reveal_mode not in REVEAL_MODES:
+        raise ValueError(
+            f"reveal_mode must be one of {REVEAL_MODES}, got {reveal_mode!r}"
+        )
+    from_bool = None if reveal_all is None else ("all" if reveal_all else "forget")
+    if from_bool and reveal_mode and (reveal_mode == "all") != reveal_all:
+        raise ValueError(
+            f"reveal_all={reveal_all!r} conflicts with reveal_mode={reveal_mode!r}"
+        )
+    return reveal_mode or from_bool or DEFAULT_REVEAL_MODE
+
+
+def known_card_ids(player, zone: str, viewer) -> frozenset[int]:
+    """Ids of ``player``'s ``zone`` cards that ``viewer`` knows (persist).
+
+    Reads the engine's per-viewer knowledge (``HiddenZone.known_to``); any
+    other zone or container knows nothing.
+    """
+    known_to = getattr(getattr(player, zone, None), "known_to", None)
+    return known_to(viewer) if known_to is not None else frozenset()
 
 
 def validate_viewer(viewer, player_count: int = 2) -> int:
@@ -171,20 +213,39 @@ def validate_viewer(viewer, player_count: int = 2) -> int:
 
 
 def card_visible(
-    owner: int, zone: str, *, reveal_all: bool, viewer: int | None, card=None
+    owner: int,
+    zone: str,
+    *,
+    reveal_all: bool | None = None,
+    viewer: int | None,
+    card=None,
+    reveal_mode: str | None = None,
+    known=frozenset(),
 ) -> bool:
     """Whether ``viewer`` may see the identity of a card in ``owner``'s ``zone``.
 
-    ``reveal_all`` shows everything (debug/hotseat only: it leaks private
-    information). Otherwise public Zones show face-up cards, a Hand is shown
-    only to its owner, and every other zone (Main Deck, unknown) is hidden.
+    Mode "all" (``reveal_all=True``) shows everything (debug/hotseat only:
+    it leaks private information). Otherwise public Zones show face-up
+    cards, a Hand is shown to its owner, and every other zone (Main Deck,
+    unknown) is hidden. In "persist" mode a Hand card whose id is in
+    ``known`` (the viewer's knowledge, see :func:`known_card_ids`) is shown
+    too, unless it is face down.
     """
-    if reveal_all:
+    mode = resolve_reveal_mode(reveal_all, reveal_mode)
+    if mode == "all":
         return True
+    face_down = getattr(card, "face_down", False)
     if zone in PUBLIC_ZONES:
-        return not getattr(card, "face_down", False)  # CR 7.6.2, 7.13.3
+        return not face_down  # CR 7.6.2, 7.13.3
     if zone == "hand":
-        return viewer == owner  # CR 7.11.2
+        if viewer == owner:
+            return True  # CR 7.11.2
+        return (
+            mode == "persist"
+            and card is not None
+            and not face_down
+            and id(card) in known
+        )
     return False  # CR 7.9.2 Main Deck; unknown zones fail closed
 
 
@@ -202,14 +263,18 @@ _HIDDEN_LOG_PHRASES = (
 )
 
 
-def visible_log_entries(entries, *, reveal_all: bool) -> list[str]:
-    """Game-log entries safe to show when ``reveal_all`` is off.
+def visible_log_entries(
+    entries, *, reveal_all: bool | None = None, reveal_mode: str | None = None
+) -> list[str]:
+    """Game-log entries safe to show in "forget" or "persist" mode.
 
     The same text is produced for every viewer, so it is also safe for a
-    spectator. Reveal-all returns the entries unchanged.
+    spectator: the engine log never names a card that only one seat saw
+    (``Game.look_at_hand`` logs the look, not the cards). Mode "all" returns
+    the entries unchanged.
     """
     entries = [str(entry) for entry in entries]
-    if reveal_all:
+    if resolve_reveal_mode(reveal_all, reveal_mode) == "all":
         return entries
     safe = []
     for entry in entries:
@@ -226,21 +291,26 @@ class FFTCGRender:
     any engine or environment internals. Cached surfaces are treated as
     immutable: callers always receive scaled copies.
 
-    Visibility (issue #19): no-reveal is the default. ``reveal_all=False``
-    with ``viewer=i`` (default seat 0, "Player 1", drawn at the bottom)
-    draws only what seat ``i`` may see under CR ver.3.3 (see
-    :func:`card_visible`): hidden cards become a generic card back that
-    carries no card information. ``reveal_all=True`` is the explicit opt-in
-    that draws every card, including both hands and the Main Deck top; it is
-    for debugging/hotseat only and leaks private information.
+    Visibility (issue #19): ``reveal_mode`` is "forget" (default),
+    "persist" or "all", drawn for ``viewer`` (default seat 0, "Player 1",
+    drawn at the bottom); see :func:`card_visible`. Forget draws only what
+    seat ``i`` may see under CR ver.3.3; hidden cards become a generic card
+    back that carries no card information. Persist also draws Hand cards
+    the viewer legally saw while they stay in that Hand. "all" (the
+    explicit opt-in) draws every card, including both hands and the Main
+    Deck top; it is for debugging/hotseat only and leaks private
+    information. The boolean ``reveal_all`` maps True -> "all" and False ->
+    "forget".
     """
 
     def __init__(
         self,
         screen_height: int,
         render_mode: str,
-        reveal_all: bool = False,
+        reveal_all: bool | None = None,
         viewer: int | None = 0,
+        *,
+        reveal_mode: str | None = None,
     ) -> None:
         self.screen_height = screen_height
         self.render_mode = render_mode
@@ -262,13 +332,14 @@ class FFTCGRender:
         self.hover_preview = True
         self.preview_height: int | None = None
         self.last_preview_rect: pygame.Rect | None = None
-        # Visibility (issue #19). No-reveal (default) draws only what
-        # ``viewer`` may see; ``reveal_all`` (explicit opt-in) draws both
-        # hands and the deck top. The deck is never recorded for hover in
-        # either mode. Checked again by every ``render_game``.
-        self.reveal_all = False
+        # Visibility (issue #19). "forget" (default) draws only what
+        # ``viewer`` may see; "persist" adds Hand cards the viewer saw;
+        # "all" (explicit opt-in) draws both hands and the deck top. The
+        # deck is never recorded for hover in any mode. Checked again by
+        # every ``render_game``.
+        self.reveal_mode = DEFAULT_REVEAL_MODE
         self.viewer: int | None = 0
-        self.set_visibility(reveal_all, viewer)
+        self.set_visibility(reveal_all, viewer, reveal_mode=reveal_mode)
         # Fonts are needed for placeholders and labels; this does not
         # create a display, so rgb_array stays headless.
         pygame.font.init()
@@ -279,11 +350,27 @@ class FFTCGRender:
             f"render_mode: {self.render_mode})>"
         )
 
-    def set_visibility(self, reveal_all: bool = False, viewer: int | None = 0):
-        """Select no-reveal for ``viewer`` (validated) or reveal-all."""
-        if not reveal_all or viewer is not None:
+    @property
+    def reveal_all(self) -> bool:
+        """Whether the mode is "all" (setting True/False picks "all"/"forget")."""
+        return self.reveal_mode == "all"
+
+    @reveal_all.setter
+    def reveal_all(self, value: bool) -> None:
+        self.reveal_mode = resolve_reveal_mode(bool(value))
+
+    def set_visibility(
+        self,
+        reveal_all: bool | None = None,
+        viewer: int | None = 0,
+        *,
+        reveal_mode: str | None = None,
+    ):
+        """Select the reveal mode for ``viewer`` (validated unless "all")."""
+        mode = resolve_reveal_mode(reveal_all, reveal_mode)
+        if mode != "all" or viewer is not None:
             viewer = validate_viewer(viewer, len(self.possible_agents))
-        self.reveal_all = bool(reveal_all)
+        self.reveal_mode = mode
         self.viewer = viewer
 
     @cached_property
@@ -767,22 +854,30 @@ class FFTCGRender:
         """Whether a card in ``zone`` of ``player_index`` is drawn face up.
 
         Applies the shared :func:`card_visible` policy for the current
-        ``reveal_all`` / ``viewer``.
+        ``reveal_mode`` / ``viewer``; persist reads the viewer's knowledge
+        from the rendered state.
         """
+        known = frozenset()
+        if self.reveal_mode == "persist" and zone in HIDDEN_ZONES:
+            players = getattr(self._state, "players", None) or ()
+            if 0 <= player_index < len(players):
+                known = known_card_ids(players[player_index], zone, self.viewer)
         return card_visible(
             player_index,
             zone,
-            reveal_all=self.reveal_all,
             viewer=self.viewer,
             card=card,
+            reveal_mode=self.reveal_mode,
+            known=known,
         )
 
     def hover_identity_visible(self, player_index: int, zone: str, card=None) -> bool:
         """Whether cards in ``zone`` of ``player_index`` may be inspected.
 
         Face-up cards in public zones are always inspectable. Hands are
-        inspectable under reveal-all, or for the viewer's own hand. The deck
-        never records an identity (even under reveal-all), so hover cannot
+        inspectable in mode "all", for the viewer's own hand, or (persist)
+        for cards the viewer knows. The deck
+        never records an identity (even in mode "all"), so hover cannot
         leak it.
         """
         if zone not in PUBLIC_ZONES and zone != "hand":
@@ -1388,6 +1483,7 @@ class FFTCGRender:
         *,
         reveal_all: bool | None = None,
         viewer: int | None = None,
+        reveal_mode: str | None = None,
     ) -> None:
         """Render a ``GameState`` from the basic engine.
 
@@ -1404,16 +1500,20 @@ class FFTCGRender:
         hover preview list each field permanent's applied effects; it never
         changes the board drawing itself.
 
-        ``reveal_all`` / ``viewer``, when given, switch the renderer's
-        visibility mode (see :meth:`set_visibility`); an omitted one keeps
-        its current value. No-reveal raises ``ValueError`` for an invalid
-        seat.
+        ``reveal_all`` / ``reveal_mode`` / ``viewer``, when given, switch the
+        renderer's visibility (see :meth:`set_visibility`); an omitted one
+        keeps its current value. Forget/persist raise ``ValueError`` for an
+        invalid seat.
         """
-        if reveal_all is not None:
-            self.set_visibility(reveal_all, self.viewer if viewer is None else viewer)
+        if reveal_all is not None or reveal_mode is not None:
+            self.set_visibility(
+                reveal_all,
+                self.viewer if viewer is None else viewer,
+                reveal_mode=reveal_mode,
+            )
         elif viewer is not None:
-            self.set_visibility(self.reveal_all, viewer)
-        if not self.reveal_all:
+            self.set_visibility(viewer=viewer, reveal_mode=self.reveal_mode)
+        if self.reveal_mode != "all":
             validate_viewer(self.viewer, len(state.players))
         self.clear_hover()
         self._state = state
@@ -1463,16 +1563,16 @@ class FFTCGRender:
         # Hand
         y = self._row_y(i, 42, 84)
         x = 20
-        hand_visible = self.card_identity_visible(i, "hand")
-        hand_hover = self.hover_identity_visible(i, "hand")
         for card in player.hand:
             x += 36
             card_x = x
-            if not hand_visible:
-                # CR 7.11.2: another player's Hand shows card backs only.
+            if not self.card_identity_visible(i, "hand", card):
+                # CR 7.11.2: another player's Hand shows card backs only
+                # (persist: except cards this viewer legally saw).
                 self.blit_card_back(card_x, y, 84)
                 continue
-            self.blit_card(card.code, card_x, y, 84, card if hand_hover else None)
+            hover = self.hover_identity_visible(i, "hand", card)
+            self.blit_card(card.code, card_x, y, 84, card if hover else None)
             self.render_card_cost_icons(card, card_x + 2, y + 2, 84)
 
         # Field

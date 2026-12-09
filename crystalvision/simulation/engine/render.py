@@ -7,10 +7,11 @@ rows). It supports the PettingZoo-style render modes ``"human"`` (a window)
 and ``"rgb_array"`` (an off-screen surface returned as a numpy array), which
 makes it usable headlessly and in the AEC environment.
 
-No-reveal is the default: ``viewer=i`` (seat 0 unless given) sees only
-what seat ``i`` may see (FFTCG CR ver.3.3 §§7.6-7.13; see
-``crystalvision.simulation.render.card_visible``), so its frames are safe
-to show that player. ``reveal_all=True`` is the explicit debug/hotseat
+``reveal_mode`` picks what ``viewer=i`` (seat 0 unless given) sees (FFTCG
+CR ver.3.3 §§7.6-7.13; see ``crystalvision.simulation.render.card_visible``):
+"forget" (default) shows only what seat ``i`` may see now, "persist" also
+keeps showing Hand cards seat ``i`` legally saw, and both are safe to show
+that player. "all" (``reveal_all=True``) is the explicit debug/hotseat
 opt-in that shows both hands and leaks private information.
 """
 
@@ -35,8 +36,9 @@ class PygameRenderer:
         caption: str = "FFTCG 1v1",
         hover_preview: bool = True,
         preview_height: int | None = None,
-        reveal_all: bool = False,
+        reveal_all: bool | None = None,
         viewer: int | None = 0,
+        reveal_mode: str | None = None,
     ) -> None:
         if render_mode not in RENDER_MODES:
             raise ValueError(f"render_mode must be one of {RENDER_MODES}")
@@ -63,6 +65,7 @@ class PygameRenderer:
             render_mode=render_mode,
             reveal_all=reveal_all,
             viewer=viewer,
+            reveal_mode=reveal_mode,
         )
         self.inner.hover_preview = hover_preview
         self.inner.preview_height = preview_height

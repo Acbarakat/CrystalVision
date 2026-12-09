@@ -272,15 +272,18 @@ class PygameUI:
         end_delay_ms: int = 1500,
         hover_preview: bool = True,
         preview_height: int | None = None,
-        reveal_all: bool = False,
+        reveal_all: bool | None = None,
+        reveal_mode: str | None = None,
     ) -> None:
+        from ..render import resolve_reveal_mode
+
         self.game = game
         self.human_player = human_player
-        # Issue #19: no-reveal by default, so the board, log and panels are
-        # drawn for the human seat only (the viewer is always
-        # ``human_player``). ``reveal_all=True`` is the explicit
-        # debug/hotseat opt-in that shows both hands.
-        self.reveal_all = reveal_all
+        # Issue #19: the board, log and panels are drawn for the human seat
+        # (the viewer is always ``human_player``) in ``reveal_mode``
+        # "forget" (default) or "persist". "all" (``reveal_all=True``) is
+        # the explicit debug/hotseat opt-in that shows both hands.
+        self.reveal_mode = resolve_reveal_mode(reveal_all, reveal_mode)
         self.fps = fps
         self.ai_delay_ms = ai_delay_ms
         self.max_steps = max_steps
@@ -295,7 +298,7 @@ class PygameUI:
             screen_height=screen_height,
             hover_preview=hover_preview,
             preview_height=preview_height,
-            reveal_all=reveal_all,
+            reveal_mode=self.reveal_mode,
             viewer=human_player,
         )
         # Hover inspection (issue #20): read-only, never touches selection.
@@ -691,6 +694,15 @@ class PygameUI:
             return None
         return None
 
+    @property
+    def reveal_all(self) -> bool:
+        """Whether the mode is "all" (setting True/False picks "all"/"forget")."""
+        return self.reveal_mode == "all"
+
+    @reveal_all.setter
+    def reveal_all(self, value: bool) -> None:
+        self.reveal_mode = "all" if value else "forget"
+
     def _may_show_actions(self) -> bool:
         """Legal actions (and their card details) belong to the deciding
         seat: under no-reveal they are drawn only for the human viewer."""
@@ -700,7 +712,7 @@ class PygameUI:
         """Game-log entries this UI may draw (filtered under no-reveal)."""
         from ..render import visible_log_entries
 
-        return visible_log_entries(self.game.state.log, reveal_all=self.reveal_all)
+        return visible_log_entries(self.game.state.log, reveal_mode=self.reveal_mode)
 
     def _draw_log(self) -> None:
         """Show the most recent game events near the center line."""
