@@ -1621,7 +1621,9 @@ class Game:
                                     )
                                 else:
                                     spend_sizes = (required_total,)
-                                spent_options = {
+                                # First-seen order: a set's iteration order
+                                # follows the per-process str hash seed.
+                                spent_options = dict.fromkeys(
                                     tuple(
                                         sorted(generated[token] for token in token_ids)
                                     )
@@ -1629,7 +1631,7 @@ class Game:
                                     for token_ids in itertools.combinations(
                                         range(len(generated)), size
                                     )
-                                }
+                                )
                                 for spent_cp in spent_options:
                                     covered = covers.get(spent_cp)
                                     if covered is None:

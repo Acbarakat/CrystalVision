@@ -3,9 +3,9 @@
 Game.payment_options_for_spec prunes source combinations that cannot
 produce a legal payment and skips re-validating the payments it builds.
 These tests pin its output, order included (agents pick payments by
-index), to the original algorithm kept verbatim below, on randomized
-hands, Backups and payment specs, and check every listed payment against
-the full validator.
+index), to the original algorithm kept below, on randomized hands,
+Backups and payment specs, and check every listed payment against the
+full validator.
 """
 
 import itertools
@@ -40,7 +40,11 @@ def _reference_payment_options(
     limit: int | None = None,
     player_index: int | None = None,
 ) -> list[Payment]:
-    """Game.payment_options_for_spec as it was before the pruning (8a0bd0d)."""
+    """Game.payment_options_for_spec as it was before the pruning (8a0bd0d).
+
+    One change since: spent CP is iterated in first-seen order, as the
+    engine now does, instead of hash-seed-dependent set order.
+    """
     player = (
         self.active_player()
         if player_index is None
@@ -138,13 +142,13 @@ def _reference_payment_options(
                                 )
                             else:
                                 spend_sizes = (spec.required_total,)
-                            spent_options = {
+                            spent_options = dict.fromkeys(
                                 tuple(sorted(generated[token] for token in token_ids))
                                 for size in spend_sizes
                                 for token_ids in itertools.combinations(
                                     range(len(generated)), size
                                 )
-                            }
+                            )
                             for spent_cp in spent_options:
                                 if not self._covers_requirements(
                                     spent_cp, spec.required_elements
