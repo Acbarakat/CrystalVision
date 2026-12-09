@@ -243,14 +243,17 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
 
 def blocks(results, size):
     out = []
+    # Running totals for the cumulative columns (rescanning the prefix for
+    # every block was quadratic in the number of games).
+    cum_done = cum_wins = 0
     for start in range(0, len(results), size):
         chunk = results[start : start + size]
         done = [r for r in chunk if not r.get("aborted")]
         w = sum(r["won"] for r in done)
         rate, lo, hi = wilson(w, len(done))
-        cum = [r for r in results[: start + len(chunk)] if not r.get("aborted")]
-        cw = sum(r["won"] for r in cum)
-        crate, clo, chi = wilson(cw, len(cum))
+        cum_done += len(done)
+        cum_wins += w
+        crate, clo, chi = wilson(cum_wins, cum_done)
         out.append(
             {
                 "games": f"{start + 1}-{start + len(chunk)}",
