@@ -521,16 +521,61 @@ class FFTCGRender:
             (int(self.tile_size * (142 / 197)), int(self.tile_size)),
         )
 
+    @property
+    def card_back_path(self) -> str:
+        return os.path.join(
+            os.path.dirname(__file__), "assets", "card_back", "card-back.jpg"
+        )
+
+    @cache
+    def get_card_back_source(self) -> pygame.Surface | None:
+        """Load the bundled card back artwork once; ``None`` if unavailable.
+
+        Takes no card identity. The returned surface is shared and immutable.
+        """
+        if not os.path.exists(self.card_back_path):
+            return None
+        try:
+            return pygame.image.load(self.card_back_path)
+        except (OSError, pygame.error):
+            return None
+
     @cache
     def get_card_back(self, height: int) -> pygame.Surface:
         """Generic card back for hidden cards, ``height`` pixels tall.
 
-        Cached by height only and drawn without any text, so it carries no
-        card code, name, type, cost, power, element or artwork. The width
-        matches a board card of the same height. Shared: copy before drawing.
+        Cached by height only. Uses the bundled artwork (center-cropped to
+        the board card aspect, then smooth-scaled) or, if it cannot be
+        loaded, a generated text-free back. Either way it carries no card
+        code, name, type, cost, power, element or artwork. The width matches
+        a board card of the same height. Shared: copy before drawing.
         """
         height = max(1, int(height))
         width = max(1, int(height * 142 / 197))
+        source = self.get_card_back_source()
+        if source is not None:
+            try:
+                return self._scale_card_back(source, width, height)
+            except (ValueError, pygame.error):
+                pass
+        return self._generated_card_back(width, height)
+
+    @staticmethod
+    def _scale_card_back(
+        source: pygame.Surface, width: int, height: int
+    ) -> pygame.Surface:
+        """Center-crop ``source`` to the target aspect, then scale (no distortion)."""
+        sw, sh = source.get_size()
+        if sw * height > sh * width:  # source wider than target
+            cw, ch = max(1, sh * width // height), sh
+        else:
+            cw, ch = sw, max(1, sw * height // width)
+        crop = source.subsurface(((sw - cw) // 2, (sh - ch) // 2, cw, ch))
+        return pygame.transform.smoothscale(crop, (width, height))
+
+    @staticmethod
+    def _generated_card_back(width: int, height: int) -> pygame.Surface:
+        """Text-free generated back, used when the artwork is unavailable."""
         surface = pygame.Surface((width, height))
         surface.fill((28, 36, 72))
         inset = max(1, height // 14)

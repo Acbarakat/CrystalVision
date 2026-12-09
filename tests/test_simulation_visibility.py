@@ -823,3 +823,82 @@ def test_per_seat_toggle_leaves_observations_unchanged(pg):
         assert np.array_equal(a["action_mask"], b["action_mask"])
     hidden.close()
     full.close()
+
+
+def _asset_back(pg, width, height):
+    from crystalvision.simulation.render import FFTCGRender
+
+    path = FFTCGRender.card_back_path.fget(None)
+    source = pg.image.load(path)
+    return FFTCGRender._scale_card_back(source, width, height)
+
+
+def test_card_back_uses_bundled_asset(pg):
+    from crystalvision.simulation.render import FFTCGRender
+
+    inner = FFTCGRender(400, "rgb_array")
+    back = inner.get_card_back(84)
+    assert back.get_size() == (int(84 * 142 / 197), 84)
+    assert np.array_equal(
+        pg.surfarray.array3d(back),
+        pg.surfarray.array3d(_asset_back(pg, *back.get_size())),
+    )
+    generated = FFTCGRender._generated_card_back(*back.get_size())
+    assert not np.array_equal(
+        pg.surfarray.array3d(back), pg.surfarray.array3d(generated)
+    )
+    # Identity-free loader and cache: size is the only key.
+    assert list(inspect_params(FFTCGRender.get_card_back_source)) == ["self"]
+    assert inner.get_card_back(84) is back
+    assert inner.get_card_back(54) is not back
+    assert inner.get_card_back_source() is inner.get_card_back_source()
+
+
+def inspect_params(fn):
+    import inspect
+
+    return inspect.signature(fn).parameters
+
+
+def test_card_back_aspect_crop_does_not_distort(pg):
+    from crystalvision.simulation.render import FFTCGRender
+
+    source = pg.Surface((100, 100))
+    source.fill((10, 10, 10))
+    source.fill((200, 0, 0), (0, 0, 10, 100))  # outer strips get cropped away
+    source.fill((200, 0, 0), (90, 0, 10, 100))
+    out = FFTCGRender._scale_card_back(source, 20, 40)
+    assert out.get_size() == (20, 40)
+    assert out.get_at((0, 20)).r < 20  # no red strip leaked in
+
+
+def test_card_back_falls_back_when_asset_missing(pg, monkeypatch):
+    from crystalvision.simulation.render import FFTCGRender
+
+    monkeypatch.setattr(
+        FFTCGRender, "card_back_path", property(lambda self: "/nonexistent/x.jpg")
+    )
+    inner = FFTCGRender(400, "rgb_array")
+    assert inner.get_card_back_source() is None
+    back = inner.get_card_back(84)
+    assert back.get_size() == (int(84 * 142 / 197), 84)
+    generated = FFTCGRender._generated_card_back(*back.get_size())
+    assert np.array_equal(pg.surfarray.array3d(back), pg.surfarray.array3d(generated))
+    game = board_game()
+    renderer = make_renderer(game, reveal_all=False, viewer=0)
+    monkeypatch.setattr(
+        type(renderer.inner), "card_back_path", property(lambda self: "/nope.jpg")
+    )
+    assert frame(renderer).size > 0
+    renderer.close()
+
+
+def test_hidden_identities_render_identical_frames_with_asset_back(pg):
+    game_a, game_b = board_game(), board_game()
+    opp = game_b.state.players[1]
+    opp.hand = [secret(c, "B") for c in opp.hand]
+    a = make_renderer(game_a, reveal_all=False, viewer=0)
+    b = make_renderer(game_b, reveal_all=False, viewer=0)
+    assert np.array_equal(frame(a), frame(b))
+    a.close()
+    b.close()
