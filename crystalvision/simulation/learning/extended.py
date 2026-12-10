@@ -26,7 +26,10 @@ from argparse import ArgumentParser
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
+import numpy as np
+
 from .decks import random_mono_deck, random_opus1_deck, starter_decks
+from .features import FEATURE_NAMES
 from .harness import deck_pairs, wilson
 from .harness import play_game as _play_game
 from .linear_q import LinearQAgent
@@ -241,6 +244,24 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
     return out
 
 
+def _eval_weights(learner) -> np.ndarray:
+    """The weights the learner's greedy choices score with (``w_avg`` when
+    weight averaging is on, else ``w``), copied."""
+    return (learner.w_avg if learner.w_avg is not None else learner.w).copy()
+
+
+def _frozen(weights, seed) -> LinearQAgent:
+    """Greedy agent with fixed ``weights``.  Its tie-break RNG is fresh on
+    every call, so its eval does not depend on what was evaluated before."""
+    agent = LinearQAgent(seed=seed, weights=weights)
+    agent.training = False
+    return agent
+
+
+def _named(weights) -> dict[str, float]:
+    return {name: float(v) for name, v in zip(FEATURE_NAMES, weights)}
+
+
 def blocks(results, size):
     out = []
     # Running totals for the cumulative columns (rescanning the prefix for
@@ -268,14 +289,42 @@ def blocks(results, size):
     return out
 
 
-def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_dir,
-        alpha_decay=None, weight_average=False, avg_beta=0.001):
+def job(
+    condition,
+    seed,
+    games,
+    block,
+    check_games,
+    eval_games,
+    opp_seeds,
+    traj_dir,
+    alpha_decay=None,
+    weight_average=False,
+    avg_beta=0.001,
+    checkpoint_select=False,
+    checkpoint_ema=None,
+):
+    """One learner run.  Every checkpoint keeps the weights its greedy eval
+    used (``eval_weights``).  Two opt-in post-training remedies reuse them;
+    neither touches training, the checkpoints, the control or ``final_eval``:
+
+    * ``checkpoint_select``: the trained checkpoint with the best checkpoint
+      eval (latest on ties), re-evaluated on the held-out final-eval games.
+    * ``checkpoint_ema``: an EMA across the trained checkpoints' weights,
+      ``ema = (1 - rate) * ema + rate * checkpoint``, evaluated after each
+      checkpoint on the checkpoint games and at the end on the held-out
+      final-eval games.
+    """
     _setup()
     start = time.perf_counter()
     OVERFLOWS.clear()
     CRASHES.clear()
-    learner = LinearQAgent(seed=seed, alpha_decay=alpha_decay,
-                           weight_average=weight_average, avg_beta=avg_beta)
+    learner = LinearQAgent(
+        seed=seed,
+        alpha_decay=alpha_decay,
+        weight_average=weight_average,
+        avg_beta=avg_beta,
+    )
     logger = (
         TrajectoryLogger(Path(traj_dir) / condition, games_per_file=100)
         if traj_dir
@@ -288,6 +337,7 @@ def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_
             **greedy_eval(learner, condition, check_games, (0,), CHECK_SPACE),
         }
     )
+    snapshots = [_eval_weights(learner)]
     for b in range(0, games, block):
         chunk = run_schedule(
             learner,
@@ -300,16 +350,20 @@ def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_
         train_results.extend(chunk)
         ev = greedy_eval(learner, condition, check_games, (0,), CHECK_SPACE)
         checkpoints.append({"after_games": b + len(chunk), **ev})
+        snapshots.append(_eval_weights(learner))
     if logger:
         logger.close()
-    control_agent = LinearQAgent(seed=seed, alpha_decay=alpha_decay,
-                                  weight_average=weight_average, avg_beta=avg_beta)
+    control_agent = LinearQAgent(
+        seed=seed,
+        alpha_decay=alpha_decay,
+        weight_average=weight_average,
+        avg_beta=avg_beta,
+    )
     control_agent.training = False
     control = run_schedule(control_agent, condition, games, seed, TRAIN_SPACE)
-    final = greedy_eval(
-        learner, condition, eval_games // (2 * len(opp_seeds)), opp_seeds, FINAL_SPACE
-    )
-    return {
+    per_order = eval_games // (2 * len(opp_seeds))
+    final = greedy_eval(learner, condition, per_order, opp_seeds, FINAL_SPACE)
+    result = {
         "condition": condition,
         "seed": seed,
         "seconds": time.perf_counter() - start,
@@ -336,8 +390,9 @@ def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_
                 "win_rate": c["win_rate"],
                 "ci95": c["ci95"],
                 "games": c["games"],
+                "eval_weights": _named(w),
             }
-            for c in checkpoints
+            for c, w in zip(checkpoints, snapshots)
         ],
         "control_blocks": blocks(control, block),
         "control_win_rate": wilson(
@@ -353,6 +408,56 @@ def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_
         "weights_avg": learner.weights_avg_dict(),
         "trajectories": [str(p) for p in logger.paths] if logger else [],
     }
+    if len(snapshots) < 2 or not (checkpoint_select or checkpoint_ema is not None):
+        return result
+    remedy_start = time.perf_counter()
+    aborted_before = len(OVERFLOWS) + len(CRASHES)
+
+    def holdout(weights):
+        return greedy_eval(
+            _frozen(weights, seed), condition, per_order, opp_seeds, FINAL_SPACE
+        )
+
+    if checkpoint_select:
+        # Selected on the checkpoint games, scored on the held-out games.
+        k = max(
+            range(1, len(checkpoints)), key=lambda i: (checkpoints[i]["win_rate"], i)
+        )
+        result["checkpoint_select"] = {
+            "after_games": checkpoints[k]["after_games"],
+            "selection_win_rate": checkpoints[k]["win_rate"],
+            "final_eval": holdout(snapshots[k]),
+            "weights": _named(snapshots[k]),
+        }
+    if checkpoint_ema is not None:
+        ema, curve = None, []
+        for c, w in zip(checkpoints[1:], snapshots[1:]):
+            ema = (
+                w.copy()
+                if ema is None
+                else (1.0 - checkpoint_ema) * ema + checkpoint_ema * w
+            )
+            ev = greedy_eval(
+                _frozen(ema, seed), condition, check_games, (0,), CHECK_SPACE
+            )
+            curve.append(
+                {
+                    "after_games": c["after_games"],
+                    "win_rate": ev["win_rate"],
+                    "ci95": ev["ci95"],
+                    "games": ev["games"],
+                }
+            )
+        result["checkpoint_ema"] = {
+            "rate": checkpoint_ema,
+            "checkpoints": curve,
+            "final_eval": holdout(ema),
+            "weights": _named(ema),
+        }
+    # Kept out of the main counters above, which describe the training run.
+    result["remedy_aborted_games"] = len(OVERFLOWS) + len(CRASHES) - aborted_before
+    result["remedy_seconds"] = time.perf_counter() - remedy_start
+    return result
 
 
 def main(argv=None) -> int:
@@ -372,12 +477,32 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--resume", action="store_true", help="skip jobs whose result file exists"
     )
-    parser.add_argument("--alpha_decay", type=float, default=None,
-                        help="alpha decay rate (1/update_count scaling)")
-    parser.add_argument("--weight_average", action="store_true",
-                        help="enable weight averaging for evaluation")
-    parser.add_argument("--avg_beta", type=float, default=0.001,
-                        help="EMA beta for weight averaging")
+    parser.add_argument(
+        "--alpha_decay",
+        type=float,
+        default=None,
+        help="alpha decay rate (1/update_count scaling)",
+    )
+    parser.add_argument(
+        "--weight_average",
+        action="store_true",
+        help="enable weight averaging for evaluation",
+    )
+    parser.add_argument(
+        "--avg_beta", type=float, default=0.001, help="EMA beta for weight averaging"
+    )
+    parser.add_argument(
+        "--checkpoint_select",
+        action="store_true",
+        help="also score the best checkpoint (by checkpoint eval) on the "
+        "held-out final-eval games",
+    )
+    parser.add_argument(
+        "--checkpoint_ema",
+        type=float,
+        default=None,
+        help="also score an EMA across checkpoint weights with this rate",
+    )
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     opp_seeds = tuple(range(args.opponent_seeds))
@@ -397,6 +522,8 @@ def main(argv=None) -> int:
                 args.alpha_decay,
                 args.weight_average,
                 args.avg_beta,
+                args.checkpoint_select,
+                args.checkpoint_ema,
             ): (cond, seed)
             for cond in args.conditions
             for seed in args.seeds

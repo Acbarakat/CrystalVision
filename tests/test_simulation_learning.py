@@ -30,7 +30,11 @@ from crystalvision.simulation.learning.decks import (
     random_opus1_deck,
     starter_decks,
 )
-from crystalvision.simulation.learning.features import FEATURE_NAMES, FEATURE_SIZE, action_features
+from crystalvision.simulation.learning.features import (
+    FEATURE_NAMES,
+    FEATURE_SIZE,
+    action_features,
+)
 from crystalvision.simulation.learning.harness import evaluate, play_game, wilson
 from crystalvision.simulation.learning.linear_q import LinearQAgent
 from crystalvision.simulation.learning.policies import RandomPolicy
@@ -430,3 +434,37 @@ def test_extended_job_reports_weights_avg():
     assert set(res["weights"]) == set(res["weights_avg"]) == set(FEATURE_NAMES)
     assert all(np.isfinite(v) for v in res["weights_avg"].values())
     assert res["weights_avg"] != res["weights"]
+
+
+def test_extended_checkpoint_remedies_leave_the_training_run_unchanged():
+    from crystalvision.simulation.learning.extended import job
+
+    args = ("same_FFX", 1, 4, 2, 1, 4, (0,), None)
+    kwargs = {"weight_average": True, "avg_beta": 0.5}
+    plain = job(*args, **kwargs)
+    res = job(*args, **kwargs, checkpoint_select=True, checkpoint_ema=0.25)
+    assert "checkpoint_select" not in plain and "checkpoint_ema" not in plain
+    remedy_keys = {"checkpoint_select", "checkpoint_ema", "remedy_aborted_games"}
+    remedy_keys |= {"remedy_seconds", "seconds"}
+    assert {k: v for k, v in res.items() if k not in remedy_keys} == {
+        k: v for k, v in plain.items() if k != "seconds"
+    }
+
+    cps = res["checkpoints"]
+    assert all(set(c["eval_weights"]) == set(FEATURE_NAMES) for c in cps)
+    assert not any(cps[0]["eval_weights"].values())
+    assert cps[-1]["eval_weights"] == res["weights_avg"]
+
+    sel = res["checkpoint_select"]
+    best = max(cps[1:], key=lambda c: (c["win_rate"], c["after_games"]))
+    assert sel["after_games"] == best["after_games"]
+    assert sel["selection_win_rate"] == best["win_rate"]
+    assert sel["weights"] == best["eval_weights"]
+    assert sel["final_eval"]["games"] == 4
+
+    ema = res["checkpoint_ema"]
+    assert [c["after_games"] for c in ema["checkpoints"]] == [2, 4]
+    w1, w2 = (np.array([c["eval_weights"][n] for n in FEATURE_NAMES]) for c in cps[1:])
+    expected = 0.75 * w1 + 0.25 * w2
+    assert np.allclose([ema["weights"][n] for n in FEATURE_NAMES], expected)
+    assert ema["final_eval"]["games"] == 4
