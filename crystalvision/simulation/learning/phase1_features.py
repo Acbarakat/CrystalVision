@@ -14,8 +14,10 @@ Layout (240 entries):
   (cards left / 50) and ``opp_hand_summons_x_attack``: the number of
   Summons in the opponent's Hand that the seat may know under its reveal
   mode (``opponent_hand_known``), / 5, set only on attack and party-attack
-  actions. Under "forget" it is always 0; under "all" it is the full
-  opponent Hand, which is where reveal_all knowledge reaches the policy.
+  actions. Under "forget" it is always 0; under "persist" it counts the
+  Summons the engine records as legally seen and still in that Hand
+  (CR 7.4); under "all" it reads the full opponent Hand. It is the only
+  feature through which opponent-Hand knowledge reaches the policy.
 
 A linear Q ranks actions only by features that differ between actions,
 so pure state features (deck fractions, non-play hand counts) shape the
@@ -69,7 +71,8 @@ def _code_index() -> dict[str, int]:
 
 PHASE1_FEATURE_SIZE = DECK_START + len(DECK_FEATURES)
 
-_ATTACKS = (Attack, PartyAttack, PartyStart, PartyAdd, PartyDeclare)
+# Actions that carry ``opp_hand_summons_x_attack``.
+ATTACK_ACTIONS = (Attack, PartyAttack, PartyStart, PartyAdd, PartyDeclare)
 
 
 class Phase1Featurizer:
@@ -107,6 +110,6 @@ class Phase1Featurizer:
             if slot is not None:
                 out[HAND_START + slot] -= 1.0 / 3.0
         out[DECK_START:] = self.deck
-        if isinstance(action, _ATTACKS):
+        if isinstance(action, ATTACK_ACTIONS):
             out[DECK_START + 2] = self.summons
         return out
