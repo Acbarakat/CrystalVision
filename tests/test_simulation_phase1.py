@@ -329,3 +329,20 @@ def test_cards_arm_starts_as_the_phase0_policy(tmp_path, init_w):
     base = phase1.job("same_FFVII", "base21", 3, init_w, args)
     assert cards["initial_final_eval"] == base["initial_final_eval"]
     assert cards["final_eval"] == base["final_eval"]
+
+
+def test_committed_phase1_checkpoint_loads_both_weight_sets():
+    """weights/phase1_cards_random_opus1_select.json restores w and the scored
+    w_avg, with its provenance."""
+    path = phase1.DEFAULT_INIT.with_name("phase1_cards_random_opus1_select.json")
+    data = json.loads(path.read_text())
+    assert data["features"] == list(phase1_feature_names())
+    assert data["checkpoint"] == "select" and data["scored_with"] == "weights_avg"
+    assert data["reveal"] == "forget" and data["condition"] == "random_opus1"
+    assert data["init"]["vector"] == "weights_avg"
+    assert {"source", "commit", "after_games", "final_eval"} <= set(data)
+    agent = phase1.Phase1LinearQAgent.load(path)
+    assert agent.weight_average
+    assert agent.weights_avg_dict() == data["weights_avg"]
+    assert agent.weights_dict() == data["weights"]
+    assert not np.array_equal(agent.w, agent.w_avg)
