@@ -142,14 +142,20 @@ class LinearQAgent:
         return float(np.mean(errors))
 
     # ------------------------------------------------------------------
+    @classmethod
+    def feature_names(cls) -> tuple[str, ...]:
+        """Names of phi's entries; a learner with other features overrides
+        this, and save / load follow it."""
+        return FEATURE_NAMES
+
     def weights_dict(self) -> dict[str, float]:
-        return {name: float(v) for name, v in zip(FEATURE_NAMES, self.w)}
+        return {name: float(v) for name, v in zip(self.feature_names(), self.w)}
 
     def weights_avg_dict(self) -> dict[str, float] | None:
         """EMA weights by feature name, or None when averaging is off."""
         if self.w_avg is None:
             return None
-        return {name: float(v) for name, v in zip(FEATURE_NAMES, self.w_avg)}
+        return {name: float(v) for name, v in zip(self.feature_names(), self.w_avg)}
 
     def save(self, path: Path | str) -> None:
         """Write raw ``weights`` and the evaluation ``weights_avg``.
@@ -161,7 +167,7 @@ class LinearQAgent:
         Path(path).write_text(
             json.dumps(
                 {
-                    "features": list(FEATURE_NAMES),
+                    "features": list(self.feature_names()),
                     "weights": self.weights_dict(),
                     "weights_avg": self.weights_avg_dict(),
                     "alpha": self.alpha,
@@ -178,9 +184,10 @@ class LinearQAgent:
     @classmethod
     def load(cls, path: Path | str, **kwargs) -> "LinearQAgent":
         data = json.loads(Path(path).read_text())
-        if tuple(data["features"]) != FEATURE_NAMES:
+        names = cls.feature_names()
+        if tuple(data["features"]) != names:
             raise ValueError("Saved weights use a different feature schema")
-        weights = np.array([data["weights"][n] for n in FEATURE_NAMES])
+        weights = np.array([data["weights"][n] for n in names])
         # Pop stabilization kwargs with defaults
         kwargs.setdefault("alpha_decay", data.get("alpha_decay"))
         kwargs.setdefault("weight_average", data.get("weight_average", False))
@@ -192,7 +199,5 @@ class LinearQAgent:
         # turns ``weight_average`` on.
         saved_avg = data.get("weights_avg")
         if agent.weight_average and saved_avg is not None:
-            agent.w_avg = np.array(
-                [saved_avg[n] for n in FEATURE_NAMES], dtype=np.float64
-            )
+            agent.w_avg = np.array([saved_avg[n] for n in names], dtype=np.float64)
         return agent

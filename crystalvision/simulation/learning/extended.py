@@ -412,34 +412,61 @@ def job(
         return result
     remedy_start = time.perf_counter()
     aborted_before = len(OVERFLOWS) + len(CRASHES)
-
-    def holdout(weights):
-        return greedy_eval(
-            _frozen(weights, seed), condition, per_order, opp_seeds, FINAL_SPACE
+    result.update(
+        checkpoint_remedies(
+            checkpoints,
+            snapshots,
+            check_eval=lambda w: greedy_eval(
+                _frozen(w, seed), condition, check_games, (0,), CHECK_SPACE
+            ),
+            holdout_eval=lambda w: greedy_eval(
+                _frozen(w, seed), condition, per_order, opp_seeds, FINAL_SPACE
+            ),
+            select=checkpoint_select,
+            ema_rate=checkpoint_ema,
         )
+    )
+    # Kept out of the main counters above, which describe the training run.
+    result["remedy_aborted_games"] = len(OVERFLOWS) + len(CRASHES) - aborted_before
+    result["remedy_seconds"] = time.perf_counter() - remedy_start
+    return result
 
-    if checkpoint_select:
+
+def checkpoint_remedies(
+    checkpoints,
+    snapshots,
+    check_eval,
+    holdout_eval,
+    select=False,
+    ema_rate=None,
+    named=_named,
+):
+    """The opt-in post-training remedies over checkpoint snapshots.
+
+    ``checkpoints[i]`` is a checkpoint eval (``after_games``, ``win_rate``)
+    and ``snapshots[i]`` the weights it scored with; index 0 is the
+    untrained start and is skipped. ``check_eval(weights)`` scores frozen
+    weights on the checkpoint games and ``holdout_eval(weights)`` on the
+    held-out final-eval games. Returns ``checkpoint_select`` and/or
+    ``checkpoint_ema`` entries (see :func:`job`); training is not touched.
+    """
+    out = {}
+    if select:
         # Selected on the checkpoint games, scored on the held-out games.
         k = max(
             range(1, len(checkpoints)), key=lambda i: (checkpoints[i]["win_rate"], i)
         )
-        result["checkpoint_select"] = {
+        out["checkpoint_select"] = {
             "after_games": checkpoints[k]["after_games"],
             "selection_win_rate": checkpoints[k]["win_rate"],
-            "final_eval": holdout(snapshots[k]),
-            "weights": _named(snapshots[k]),
+            "final_eval": holdout_eval(snapshots[k]),
+            "weights": named(snapshots[k]),
         }
-    if checkpoint_ema is not None:
+    if ema_rate is not None:
         ema, curve = None, []
         for c, w in zip(checkpoints[1:], snapshots[1:]):
-            ema = (
-                w.copy()
-                if ema is None
-                else (1.0 - checkpoint_ema) * ema + checkpoint_ema * w
-            )
-            ev = greedy_eval(
-                _frozen(ema, seed), condition, check_games, (0,), CHECK_SPACE
-            )
+            ema = w.copy() if ema is None else (1.0 - ema_rate) * ema + ema_rate * w
+            ev = check_eval(ema)
             curve.append(
                 {
                     "after_games": c["after_games"],
@@ -448,16 +475,13 @@ def job(
                     "games": ev["games"],
                 }
             )
-        result["checkpoint_ema"] = {
-            "rate": checkpoint_ema,
+        out["checkpoint_ema"] = {
+            "rate": ema_rate,
             "checkpoints": curve,
-            "final_eval": holdout(ema),
-            "weights": _named(ema),
+            "final_eval": holdout_eval(ema),
+            "weights": named(ema),
         }
-    # Kept out of the main counters above, which describe the training run.
-    result["remedy_aborted_games"] = len(OVERFLOWS) + len(CRASHES) - aborted_before
-    result["remedy_seconds"] = time.perf_counter() - remedy_start
-    return result
+    return out
 
 
 def main(argv=None) -> int:
