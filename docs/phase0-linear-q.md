@@ -3,15 +3,22 @@
 Phase 0 checks that a simple learner can beat `RandomAgent` on the engine
 before any bigger learning layer is built.
 
-**Status (2026-12-09).**
+**Status (2026-12-09, item 46).** The Phase 0 protocol is now the `extended`
+runner's defaults: weight averaging with `avg_beta=0.0001`, `alpha=0.01`, and
+checkpoint selection as the delivered policy. Details, the pre-registration and all
+runs: [phase0-convergence.md](phase0-convergence.md).
 
-* **Pass gate (CI low > 50%): met**, in the original run and in every job of the
-  final verification (18 / 18 jobs, 6 / 6 conditions pooled).
-* **Original 76.8% bar** (CI low above the original run's win rate): 16 / 18 jobs
-  for the last policy. `starter_mix` seed 1 and `random_opus1` seed 3 miss it.
-* **Training-curve convergence: PARTIAL, not solved.** 2 / 18 jobs still dip to 30%
-  or below after game 100, and 10 / 18 reach the plateau band. See
-  [Convergence](#convergence-final-verification-item-42).
+* **Pass gate (CI low > 50%): met** in every job of every protocol run.
+* **Original 76.8% bar: met** by the last policy and the selected policy in 54 / 54
+  jobs (seeds 1–9, 6 conditions).
+* **Training-curve convergence: STRICT targets met** on the screening seeds 1–3 and
+  the fresh confirmation seeds 7–9 (and on seeds 4–6): 0 dips to 30% or below after
+  game 100, plateau in every job. Two caveats: one plateau sits exactly on the 0.15
+  limit, and the stage-2 trigger was decided after a first candidate missed its
+  confirmation (see the verdict there).
+* The item 42 learner (`alpha=0.05`, `avg_beta=0.001`, below) stays PARTIAL: 2 / 18
+  dips and 10 / 18 plateaus on seeds 1–3; on seeds 4–6, 10 / 18 plateaus and 10 / 18
+  last policies over the 76.8% bar.
 
 Reproduce the original run (200 games, one core; the engine is now several times
 faster than when the 9-minute figure was first measured, so it takes less):
@@ -20,12 +27,22 @@ faster than when the 9-minute figure was first measured, so it takes less):
 PYTHONPATH=. SDL_VIDEODRIVER=dummy python -m crystalvision.simulation.learning.phase0 --out runs/phase0
 ```
 
-Reproduce the final 500-game verification (18 jobs, about 8 minutes at 12 workers):
+Run the adopted protocol (18 jobs, about 10 minutes at 12 workers; the defaults are
+the protocol, and each job's delivered policy is saved under `<out>/weights/`):
+
+```sh
+PYTHONHASHSEED=0 PYTHONPATH=. SDL_VIDEODRIVER=dummy python -m crystalvision.simulation.learning.extended \
+  --out ../phase0-runs/protocol500 --games 500 --seeds 1 2 3 --workers 12
+```
+
+Reproduce the item 42 500-game verification, which used the old learner. Since item 46
+the `alpha` default is 0.01, so pass `--alpha 0.05`. Add `--no-checkpoint_select` for
+the old plain output; the main-path fields are identical either way.
 
 ```sh
 PYTHONPATH=. SDL_VIDEODRIVER=dummy python -m crystalvision.simulation.learning.extended \
   --out ../phase0-runs/phase0-final500 --games 500 --seeds 1 2 3 \
-  --weight_average --avg_beta 0.001 \
+  --weight_average --avg_beta 0.001 --alpha 0.05 \
   --conditions same_FFVII same_FFXIII same_FFX starter_mix random_opus1 random_mono --workers 12
 ```
 
@@ -59,10 +76,12 @@ PYTHONPATH=. SDL_VIDEODRIVER=dummy python -m crystalvision.simulation.learning.e
   RandomAgent-equivalent policy, train/eval/benchmark harness, trajectory logger,
   Opus I deck tools, the `phase0` runner (original 200-game protocol) and the
   `extended` runner (500-game runs over 6 deck conditions, see below).
-* **Learner options (all opt-in, defaults unchanged).** `LinearQAgent` takes
-  `weight_average` and `avg_beta` (an EMA of the weights, `w_avg`, that greedy play
-  scores with) and `alpha_decay`. `alpha_decay` was measured harmful and stays
-  `None`.
+* **Learner options (all opt-in in `LinearQAgent`, whose defaults are unchanged).**
+  It takes `weight_average` and `avg_beta` (an EMA of the weights, `w_avg`, that
+  greedy play scores with), `alpha_decay`, and (item 46) `epsilon_final` with
+  `epsilon_decay_games`, a linear epsilon schedule. `alpha_decay` and the epsilon
+  schedule were both measured harmful; leave them off. The `extended` command line
+  turns on the item 46 protocol (`weight_average`, `avg_beta=0.0001`, `alpha=0.01`).
 * **Engine fixes found along the way** (details in the item 38 and 39 notes, not
   repeated here):
   * `payment_options_for_spec` listed payments in set order, so seeded games
@@ -175,8 +194,13 @@ Selection's checkpoint score beats its held-out score by 1.1 points on average. 
 EMA is below the last policy in 6 jobs, by at most 3.2 points. Cost: about 2,000
 extra eval games per job (+50% job time).
 
-**Not adopted as the Phase 0 protocol.** Which remedy, if any, becomes the
-protocol is the owner's call; the defaults are unchanged. The checkpoint EMA meets
+**Item 46 update.** The owner chose to adopt checkpoint selection. It is now on by
+default (`--no-checkpoint_select` turns it off), and the item 46 learner made training
+itself converge (see [phase0-convergence.md](phase0-convergence.md)). The rest of
+this section describes the item 42 state.
+
+**Not adopted as the Phase 0 protocol (item 42).** At that point, which remedy, if
+any, would become the protocol was the owner's call, and the defaults were unchanged. The checkpoint EMA meets
 the dip target but one plateau miss keeps it short of STRICT on every criterion, and
 the raw training curve stays PARTIAL by design. These remedies change which weights
 are delivered, not how the learner trains, so they do **not** make training itself
@@ -224,6 +248,7 @@ Both live in `crystalvision/simulation/learning/weights/` and load with
 | --- | --- | --- |
 | `phase0_linear_q.json` | The **original** run (200 games, 2026-12-08), raw weights only | Raw `w` (no averaging was used) |
 | `phase0_linear_q_w_avg.json` | The `starter_mix` seed 1 job of the 500-game final verification, `5bca246` | `weights_avg` (the EMA), which is what its `final_eval` scored |
+| `phase0_linear_q_select.json` | **Item 46 protocol** delivered policy: `starter_mix` seed 2 of the BD seeds 1–3 run (`314a39a`), the starter job with the best checkpoint score | `weights_avg` at the selected checkpoint (game 500); held-out 452 / 500 = 0.904; replays exactly |
 
 `phase0_linear_q.json` is kept unchanged for back-compat. It was saved before
 `weights_avg` existed, and it was a raw-weights run, so there is no averaged copy of
@@ -259,9 +284,10 @@ not tracked. Their reports are the source for the numbers above:
 
 | Directory | Contents | Status |
 | --- | --- | --- |
-| `phase0-final500/` | 18 job JSONs, `raw.json`, `REPORT.md`, `run.log`, `weights/`, `checks/`, `tools/`; commit `5bca246` | **Current** verification run |
-| `phase0-final500-remedy/` | Rerun of the same jobs with `--checkpoint_select --checkpoint_ema 0.25`, `PYTHONHASHSEED=0`, per-game records, `weights/<job>-select.json` and `-ema.json`; commit `dd35f54` | Current remedy results |
-| `phase0-final500-repro/` | Hash-seed 1, 2 and unset spot checks | Current reproducibility evidence |
+| `convergence/` | Item 46: every candidate run, confirmations, replays, hash-seed checks, `REPORT.md` | **Current** protocol evidence |
+| `phase0-final500/` | 18 job JSONs, `raw.json`, `REPORT.md`, `run.log`, `weights/`, `checks/`, `tools/`; commit `5bca246` | Item 42 verification run (old learner) |
+| `phase0-final500-remedy/` | Rerun of the same jobs with `--checkpoint_select --checkpoint_ema 0.25`, `PYTHONHASHSEED=0`, per-game records, `weights/<job>-select.json` and `-ema.json`; commit `dd35f54` | Item 42 remedy results (old learner) |
+| `phase0-final500-repro/` | Hash-seed 1, 2 and unset spot checks | Item 42 reproducibility evidence |
 | `run3/stabilized500_wa/`, `run3/REPORT.md` | Earlier stabilized run on `8a0bd0d`, hash seed unset | **Stale**: superseded by `phase0-final500`; its random-deck jobs cannot be regenerated |
 
 ## Trajectory log
@@ -291,8 +317,9 @@ The 200 training games came to 5.5 MB in two files. To read the first entries:
 
 ## Limits and next steps
 
-* Training-curve convergence is PARTIAL (see above). The remedies fix the
-  delivered policy, not the learner, and are not the default.
+* Training-curve convergence meets the strict targets under the item 46 learner,
+  with the caveats in [phase0-convergence.md](phase0-convergence.md). Phase 1 has
+  not been re-run with that learner.
 * RandomAgent is a weak baseline. The gate shows the pipeline learns, not that the
   policy is strong. Mirror self-play or a heuristic opponent is the natural next
   benchmark.
