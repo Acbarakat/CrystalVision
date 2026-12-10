@@ -1,0 +1,198 @@
+"""Linear Q(s, a) = w . phi(s, a) with an every-visit Monte Carlo update.
+
+The learner scores the env's base actions (payment is delegated to the
+env's seeded RandomAgent payment choice). Decisions with a single legal
+action are not learned from. After a game, each recorded decision's
+target is ``gamma ** (steps to end) * reward`` with reward +1 win, -1 loss,
+0 draw; weights move by a normalised LMS step toward it.
+
+STABILIZATION:
+- Weight averaging: maintain running average of weights for evaluation
+- Alpha decay: learning rate decreases over time to stabilize convergence
+- Every-visit MC update with gamma-discounted returns
+"""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+
+import numpy as np
+
+from .features import FEATURE_NAMES, FEATURE_SIZE, action_features, state_features
+
+
+class LinearQAgent:
+    name = "linear_q"
+
+    def __init__(
+        self,
+        seed: int | None = None,
+        alpha: float = 0.05,
+        gamma: float = 0.995,
+        epsilon: float = 0.1,
+        weights: np.ndarray | None = None,
+        init: str = "zero",
+        alpha_decay: float | None = None,
+        weight_average: bool = False,
+        avg_beta: float = 0.001,
+    ) -> None:
+        self.rng = random.Random(seed)
+        self.alpha = alpha
+        self.gamma = gamma
+        self.epsilon = epsilon
+        self.training = True
+        self.alpha_decay = alpha_decay
+        self.weight_average = weight_average
+        self.avg_beta = avg_beta  # EMA beta for weight averaging
+        # Weight averaging: maintain running average of weights
+        if weight_average:
+            self.w_avg = np.zeros(FEATURE_SIZE, dtype=np.float64)
+        else:
+            self.w_avg = None
+        if weights is not None:
+            self.w = np.asarray(weights, dtype=np.float64).copy()
+            if self.w_avg is not None:
+                self.w_avg = self.w.copy()
+        elif init == "random":
+            self.w = np.random.default_rng(seed).normal(0, 0.01, FEATURE_SIZE)
+            if self.w_avg is not None:
+                self.w_avg = self.w.copy()
+        else:
+            self.w = np.zeros(FEATURE_SIZE, dtype=np.float64)
+            if self.w_avg is not None:
+                self.w_avg = self.w.copy()
+        self.update_count = 0  # Total MC update count for alpha decay
+        self._episode: list[np.ndarray] = []
+        self.last_features: np.ndarray | None = None
+        self.last_q: float | None = None
+
+    # ------------------------------------------------------------------
+    def q_values(
+        self, env, seat: int, avg_weights: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Compute Q-values using either actual or averaged weights."""
+        base = state_features(env.game, seat)
+        phis = np.stack(
+            [action_features(env.game, seat, a, base) for a in env.legal_actions]
+        )
+        weights = avg_weights if avg_weights is not None else self.w
+        return phis, phis @ weights
+
+    def _average_weights(self) -> None:
+        """Update exponential moving average of weights after each MC update."""
+        if self.w_avg is not None:
+            self.w_avg = self.avg_beta * self.w + (1.0 - self.avg_beta) * self.w_avg
+
+    # ------------------------------------------------------------------
+    def choose_index(self, env, seat: int) -> int:
+        actions = env.legal_actions
+        if len(actions) == 1:
+            self.last_features = action_features(env.game, seat, actions[0])
+            self.last_q = float(self.last_features @ self.w)
+            return 0
+        phis, q = self.q_values(env, seat)
+        if not np.all(np.isfinite(q)):
+            raise FloatingPointError(f"Non-finite Q-values: {q}")
+        if self.training and self.rng.random() < self.epsilon:
+            index = self.rng.randrange(len(actions))
+        else:
+            # Use averaged weights for evaluation if enabled
+            if self.weight_average and self.w_avg is not None:
+                # Same features (the state has not changed), averaged weights.
+                q_avg = phis @ self.w_avg
+                best = np.flatnonzero(q_avg >= q_avg.max() - 1e-12)
+            else:
+                best = np.flatnonzero(q >= q.max() - 1e-12)
+            index = int(best[self.rng.randrange(len(best))])
+        self.last_features = phis[index]
+        self.last_q = float(q[index])
+        if self.training:
+            self._episode.append(phis[index])
+            # Apply weight averaging after each decision when training
+            if self.weight_average:
+                self._average_weights()
+        return index
+
+    def observe_outcome(self, reward: float) -> float:
+        """Monte Carlo update at game end; returns the mean |TD error|."""
+        if not self.training or not self._episode:
+            self._episode = []
+            return 0.0
+        self.update_count += 1
+        # Apply alpha decay based on total update count
+        current_alpha = self.alpha
+        if self.alpha_decay is not None:
+            # Decay: alpha / (1 + beta * update_count)
+            current_alpha = self.alpha / (1.0 + self.avg_beta * self.update_count)
+        steps = len(self._episode)
+        errors = []
+        for k, phi in enumerate(self._episode):
+            target = (self.gamma ** (steps - 1 - k)) * reward
+            error = target - float(phi @ self.w)
+            self.w += current_alpha * error * phi / max(1.0, float(phi @ phi))
+            # Update weight averaging after each weight update
+            if self.weight_average:
+                self._average_weights()
+            errors.append(abs(error))
+        self._episode = []
+        if not np.all(np.isfinite(self.w)):
+            raise FloatingPointError("Non-finite weights after update")
+        return float(np.mean(errors))
+
+    # ------------------------------------------------------------------
+    def weights_dict(self) -> dict[str, float]:
+        return {name: float(v) for name, v in zip(FEATURE_NAMES, self.w)}
+
+    def weights_avg_dict(self) -> dict[str, float] | None:
+        """EMA weights by feature name, or None when averaging is off."""
+        if self.w_avg is None:
+            return None
+        return {name: float(v) for name, v in zip(FEATURE_NAMES, self.w_avg)}
+
+    def save(self, path: Path | str) -> None:
+        """Write raw ``weights`` and the evaluation ``weights_avg``.
+
+        With ``weight_average`` on, evaluation uses ``w_avg``, so a
+        checkpoint that kept only the raw ``w`` cannot reproduce its win
+        rate.  ``weights_avg`` is ``null`` when averaging is off.
+        """
+        Path(path).write_text(
+            json.dumps(
+                {
+                    "features": list(FEATURE_NAMES),
+                    "weights": self.weights_dict(),
+                    "weights_avg": self.weights_avg_dict(),
+                    "alpha": self.alpha,
+                    "gamma": self.gamma,
+                    "epsilon": self.epsilon,
+                    "alpha_decay": self.alpha_decay,
+                    "weight_average": self.weight_average,
+                    "avg_beta": self.avg_beta,
+                },
+                indent=2,
+            )
+        )
+
+    @classmethod
+    def load(cls, path: Path | str, **kwargs) -> "LinearQAgent":
+        data = json.loads(Path(path).read_text())
+        if tuple(data["features"]) != FEATURE_NAMES:
+            raise ValueError("Saved weights use a different feature schema")
+        weights = np.array([data["weights"][n] for n in FEATURE_NAMES])
+        # Pop stabilization kwargs with defaults
+        kwargs.setdefault("alpha_decay", data.get("alpha_decay"))
+        kwargs.setdefault("weight_average", data.get("weight_average", False))
+        kwargs.setdefault("avg_beta", data.get("avg_beta", 0.001))
+        agent = cls(weights=weights, **kwargs)
+        # Restore the saved EMA.  Without one (a file from before
+        # ``weights_avg`` existed, or ``null`` because averaging was off)
+        # ``w_avg`` stays as built: None, or the raw ``w`` if the caller
+        # turns ``weight_average`` on.
+        saved_avg = data.get("weights_avg")
+        if agent.weight_average and saved_avg is not None:
+            agent.w_avg = np.array(
+                [saved_avg[n] for n in FEATURE_NAMES], dtype=np.float64
+            )
+        return agent

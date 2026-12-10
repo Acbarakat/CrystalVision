@@ -25,15 +25,15 @@ class FFTCGPlayer:
             [self.hand, cards], ignore_index=True
         )  # .drop("index", axis=1)
         self.hand.attrs["player"] = f"player_{self.player_id}"
-        self.hand.sort_values("code", inplace=True, ascending=True, ignore_index=True)
+        self.hand = self.hand.sort_values("code", ascending=True, ignore_index=True)
 
     def add_to_break_zone(self, card: pd.Series):
         self.break_zone = pd.concat(
             [self.break_zone, card.to_frame().T], ignore_index=True
         )  # .drop("index", axis=1)
         self.break_zone.attrs["player"] = f"player_{self.player_id}"
-        self.break_zone.sort_values(
-            "code", inplace=True, ascending=True, ignore_index=True
+        self.break_zone = self.break_zone.sort_values(
+            "code", ascending=True, ignore_index=True
         )
 
     def add_to_damage_zone(self, card: pd.Series):
@@ -41,8 +41,8 @@ class FFTCGPlayer:
             [self.damage_zone, card.to_frame().T], ignore_index=True
         )  # .drop("index", axis=1)
         self.damage_zone.attrs["player"] = f"player_{self.player_id}"
-        self.damage_zone.sort_values(
-            "code", inplace=True, ascending=True, ignore_index=True
+        self.damage_zone = self.damage_zone.sort_values(
+            "code", ascending=True, ignore_index=True
         )
 
     def get_player_id(self):

@@ -16,9 +16,33 @@ mode through the shared policy in ``crystalvision.simulation.render``;
 ``Game.reveal_cards``).
 
 This only changes rendered frames. Observations, action masks, legal
-actions and the ``(game, actions)`` an agent chooses from are unaffected;
-an information-set observation for learning agents (consuming the
-engine's per-viewer knowledge) is future work.
+actions and the ``(game, actions)`` an agent chooses from are unaffected.
+
+Learning-agent harness (opt-in; defaults keep the original behaviour):
+
+* ``observation="info_set"`` swaps the 12-value summary for
+  :func:`info_set_observation`, a pure function of what one seat may know
+  (its own hand, public zones, and, under the seat's reveal mode, the
+  opponent's Hand cards it legally saw via the engine's ``HiddenZone``).
+* ``selectors`` (a :class:`SeededSelectors`) supplies explicit, seeded
+  choices for in-resolution decisions: targets, EX Burst, optional "you
+  may" effects and effect discards. The default ``"deterministic"`` mode
+  reproduces the engine's own defaults exactly.
+* ``action_mode="base"`` exposes ``Game.legal_actions()`` without payment
+  variants; the env pays for a chosen PlayCard/ActivateAbility with a
+  seeded :class:`RandomAgent` payment choice (``payment_agent``).
+* ``sequential_discards`` (default on) replaces the End Phase hand-limit
+  discard's combinatorial action list with one :class:`DiscardOne` choice
+  per excess card, so the action list stays within ``MAX_ACTIONS``.
+* ``sequential_parties`` (default on) replaces the engine's one
+  ``PartyAttack`` per legal party (2^N - N - 1 of them for N same-Element
+  Forwards, which overflows ``MAX_ACTIONS`` at N = 10) with one
+  :class:`PartyStart` action; choosing it lists one :class:`PartyAdd` per
+  Forward that still extends some legal party, plus :class:`PartyDeclare`
+  once the picked members form a legal party. The env then applies the
+  engine's ``PartyAttack``. A party attack has no cost, so no payment
+  choice is involved.
+* ``first_player`` picks the seat that takes the first turn.
 """
 
 from __future__ import annotations
@@ -33,10 +57,15 @@ from gymnasium import spaces
 from pettingzoo import AECEnv
 from pettingzoo.utils.agent_selector import AgentSelector
 
+import random
+from dataclasses import dataclass
+
+from ..engine.agents import RandomAgent
 from ..engine.cards import Card
 from ..engine.abilities import ActivateAbility
-from ..engine.actions import PlayCard
+from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
 from ..engine.rules import Game, GameRules
+from ..engine.state import Phase
 
 # Mirrors ``crystalvision.simulation.render`` (not imported: it needs pygame,
 # and observations must work headlessly without it).
@@ -46,6 +75,226 @@ DEFAULT_REVEAL_MODE = "forget"
 MAX_ACTIONS = 1024
 OBS_SIZE = 12
 PLAYERS = ("player_0", "player_1")
+
+
+ACTION_MODES = ("payment", "base")
+OBSERVATION_TYPES = ("summary", "info_set")
+SELECTOR_MODES = ("deterministic", "random")
+
+
+@dataclass(frozen=True)
+class DiscardOne:
+    """One End Phase hand-limit discard (CR 9.5.1.2), chosen card by card.
+
+    The env collects these until the excess is reached, then applies a
+    single ``DiscardToHandLimit`` with the chosen hand indices.
+    """
+
+    hand_index: int
+
+
+@dataclass(frozen=True)
+class PartyStart:
+    """Begin choosing party members one at a time (``sequential_parties``).
+
+    ``forward_indices`` lists every Forward that is in at least one legal
+    party (informational, e.g. for action features).
+    """
+
+    forward_indices: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class PartyAdd:
+    """Add the Forward at ``forward_index`` to the party being formed.
+
+    ``forward_indices`` is the party after adding it (informational).
+    """
+
+    forward_index: int
+    forward_indices: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class PartyDeclare:
+    """Declare the picked members (a legal party) as a party attack."""
+
+    forward_indices: tuple[int, ...]
+
+
+class SeededSelectors:
+    """Explicit seeded choices for decisions made while effects resolve.
+
+    ``mode="deterministic"`` mirrors the engine defaults (first legal
+    target, always use EX Burst, always accept optional effects, discard
+    the first hand card), so games are reproducible from the game seed
+    alone. ``mode="random"`` draws every choice from ``random.Random(seed)``.
+    Both seats share one instance; each call is a pure function of the
+    game state and this selector's RNG.
+    """
+
+    def __init__(self, seed: int | None = None, mode: str = "deterministic"):
+        if mode not in SELECTOR_MODES:
+            raise ValueError(f"mode must be one of {SELECTOR_MODES}, got {mode!r}")
+        self.mode = mode
+        self.seed = seed
+        self.rng = random.Random(seed)
+
+    def reseed(self, seed: int | None) -> None:
+        self.seed = seed
+        self.rng = random.Random(seed)
+
+    def target(self, _game, _controller, _source, targets):
+        if not targets:
+            return None
+        if self.mode == "deterministic":
+            return targets[0]
+        return self.rng.choice(targets)
+
+    def ex_burst(self, _game, _player, _card) -> bool:
+        return True if self.mode == "deterministic" else self.rng.random() < 0.5
+
+    def optional(self, _game, _player, _source) -> bool:
+        return True if self.mode == "deterministic" else self.rng.random() < 0.5
+
+    def discard(self, _game, _player, hand) -> int | None:
+        if not hand:
+            return None
+        if self.mode == "deterministic":
+            return 0
+        return self.rng.randrange(len(hand))
+
+    def game_kwargs(self) -> dict:
+        """Keyword arguments wiring these selectors into ``Game``."""
+        return {
+            "target_selector": self.target,
+            "ex_burst_selector": self.ex_burst,
+            "optional_selector": self.optional,
+            "discard_selector": self.discard,
+        }
+
+
+_PHASES = tuple(Phase)
+INFO_SET_FEATURES = (
+    "my_hand",
+    "my_hand_forwards",
+    "my_hand_backups",
+    "my_hand_summons",
+    "my_hand_monsters",
+    "my_hand_mean_cost",
+    "my_deck",
+    "my_damage",
+    "my_break_zone",
+    "my_forwards",
+    "my_active_forwards",
+    "my_forward_power",
+    "my_backups",
+    "my_active_backups",
+    "my_monsters",
+    "opp_hand",
+    "opp_hand_known",
+    "opp_hand_known_forwards",
+    "opp_deck",
+    "opp_damage",
+    "opp_break_zone",
+    "opp_forwards",
+    "opp_active_forwards",
+    "opp_forward_power",
+    "opp_backups",
+    "opp_active_backups",
+    "opp_monsters",
+    "turn",
+    "is_my_turn",
+    "went_first",
+    "stack_size",
+    "in_attack_step",
+    *(f"phase_{phase.value}" for phase in _PHASES),
+)
+INFO_SET_SIZE = len(INFO_SET_FEATURES)
+
+
+def first_player_of(game: Game) -> int:
+    """The seat that took turn 1 (turns alternate, starting at 1)."""
+    state = game.state
+    return state.turn_player if state.turn % 2 == 1 else 1 - state.turn_player
+
+
+def opponent_hand_known(game: Game, seat: int, reveal_mode: str) -> list[Card]:
+    """Opponent Hand cards ``seat`` may use under ``reveal_mode``.
+
+    "forget": none (only the current public view). "persist": the cards the
+    engine records as legally seen and still in that hand (CR 7.4).
+    "all": the whole hand (full-information debugging/training).
+    """
+    if reveal_mode not in REVEAL_MODES:
+        raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
+    hand = game.state.players[1 - seat].hand
+    if reveal_mode == "all":
+        return list(hand)
+    if reveal_mode == "persist":
+        known = hand.known_to(seat) if hasattr(hand, "known_to") else frozenset()
+        return [card for card in hand if id(card) in known]
+    return []
+
+
+def info_set_observation(
+    game: Game, seat: int, reveal_mode: str = DEFAULT_REVEAL_MODE
+) -> np.ndarray:
+    """Information-set features for ``seat`` (names: ``INFO_SET_FEATURES``).
+
+    A pure function of the game state: it reads only the seat's own hand,
+    public zones and counts, and the opponent hand knowledge allowed by
+    ``reveal_mode``. It never reads deck order or unseen opponent cards.
+    """
+    state = game.state
+    mine = state.players[seat]
+    theirs = state.players[1 - seat]
+    hand = list(mine.hand)
+    known = opponent_hand_known(game, seat, reveal_mode)
+
+    def count(cards, card_type):
+        return float(sum(1 for card in cards if card.card_type == card_type))
+
+    def power(player):
+        return float(sum(game.power_of(forward) for forward in player.forwards))
+
+    phase = [float(state.phase is value) for value in _PHASES]
+    values = [
+        float(len(hand)),
+        count(hand, "Forward"),
+        count(hand, "Backup"),
+        count(hand, "Summon"),
+        count(hand, "Monster"),
+        float(np.mean([card.cost for card in hand])) if hand else 0.0,
+        float(len(mine.deck)),
+        float(mine.damage),
+        float(len(mine.break_zone)),
+        float(len(mine.forwards)),
+        float(len(mine.active_forwards())),
+        power(mine),
+        float(len(mine.backups)),
+        float(len(mine.active_backups())),
+        float(len(mine.monsters)),
+        float(len(theirs.hand)),
+        float(len(known)),
+        count(known, "Forward"),
+        float(len(theirs.deck)),
+        float(theirs.damage),
+        float(len(theirs.break_zone)),
+        float(len(theirs.forwards)),
+        float(len(theirs.active_forwards())),
+        power(theirs),
+        float(len(theirs.backups)),
+        float(len(theirs.active_backups())),
+        float(len(theirs.monsters)),
+        float(state.turn),
+        float(state.turn_player == seat),
+        float(first_player_of(game) == seat),
+        float(len(state.stack)),
+        float(state.step is not None),
+        *phase,
+    ]
+    return np.asarray(values, dtype=np.float32)
 
 
 def _seat(value, label: str) -> int:
@@ -123,8 +372,40 @@ class FFTCGAECEnv(AECEnv):
         rules: GameRules | None = None,
         reveal_all: bool | Iterable | Mapping = False,
         viewer: int | str | None = None,
+        *,
+        action_mode: str = "payment",
+        observation: str = "summary",
+        selectors: SeededSelectors | None = None,
+        sequential_discards: bool = True,
+        sequential_parties: bool = True,
+        first_player: int = 0,
+        payment_agent: RandomAgent | None = None,
     ) -> None:
         super().__init__()
+        if action_mode not in ACTION_MODES:
+            raise ValueError(f"action_mode must be one of {ACTION_MODES}")
+        if observation not in OBSERVATION_TYPES:
+            raise ValueError(f"observation must be one of {OBSERVATION_TYPES}")
+        self.action_mode = action_mode
+        self.observation_type = observation
+        self.selectors = selectors
+        self.sequential_discards = sequential_discards
+        self.sequential_parties = sequential_parties
+        self.first_player = _seat(first_player, "first_player")
+        # Pays for base-mode PlayCard/ActivateAbility choices; reseeded from
+        # the game seed on reset unless the caller supplied one.
+        self._own_payment_agent = payment_agent is None
+        self.payment_agent = payment_agent or RandomAgent(seed)
+        self._picked_discards: list[int] = []
+        # Party being formed under ``sequential_parties``: None when not
+        # forming one, else the picked Forward indices; the legal parties
+        # are snapshotted when PartyStart is offered (the game cannot
+        # change while members are picked).
+        self._party_pick: list[int] | None = None
+        self._party_options: list[tuple[int, ...]] = []
+        # ``Game.legal_actions()`` as ``Game.apply`` settled it, taken right
+        # after ``apply`` returns and used by the next ``_decision_actions``.
+        self._settled: list | None = None
         self.decks = decks
         self.rules = rules
         self.seed = seed
@@ -148,7 +429,12 @@ class FFTCGAECEnv(AECEnv):
             agent: spaces.Dict(
                 {
                     "observation": spaces.Box(
-                        low=-1e6, high=1e6, shape=(OBS_SIZE,), dtype=np.float32
+                        low=-1e6,
+                        high=1e6,
+                        shape=(
+                            INFO_SET_SIZE if observation == "info_set" else OBS_SIZE,
+                        ),
+                        dtype=np.float32,
                     ),
                     "action_mask": spaces.Box(
                         low=0, high=1, shape=(MAX_ACTIONS,), dtype=np.int8
@@ -183,6 +469,14 @@ class FFTCGAECEnv(AECEnv):
         mine = state.players[me]
         theirs = state.players[1 - me]
 
+        mask = np.zeros(MAX_ACTIONS, dtype=np.int8)
+        if agent == self.agent_selection:
+            mask[: len(self._actions)] = 1
+
+        if self.observation_type == "info_set":
+            observation = info_set_observation(self.game, me, self.reveal_modes[me])
+            return {"observation": observation, "action_mask": mask}
+
         observation = np.array(
             [
                 float(len(mine.hand)),
@@ -201,23 +495,36 @@ class FFTCGAECEnv(AECEnv):
             dtype=np.float32,
         )
 
-        mask = np.zeros(MAX_ACTIONS, dtype=np.int8)
-        if agent == self.agent_selection:
-            for index in range(len(self._actions)):
-                mask[index] = 1
-
         return {"observation": observation, "action_mask": mask}
+
+    @property
+    def legal_actions(self) -> list:
+        """The actions behind the current action mask, in index order."""
+        return list(self._actions)
 
     # ------------------------------------------------------------------
     def reset(self, seed=None, options=None) -> None:
         if seed is not None:
             self.seed = seed
 
+        selector_kwargs = {}
+        if self.selectors is not None:
+            if self.selectors.mode == "random":
+                self.selectors.reseed(self.seed)
+            selector_kwargs = self.selectors.game_kwargs()
+        if self._own_payment_agent:
+            self.payment_agent = RandomAgent(self.seed)
+        self._picked_discards = []
+        self._party_pick = None
+        self._party_options = []
+        self._settled = None
         self.game = Game(
             self.decks,
             names=self.possible_agents,
             seed=self.seed,
             rules=self.rules,
+            first_player=self.first_player,
+            **selector_kwargs,
         )
         self.agents = self.possible_agents[:]
         self.rewards = {agent: 0 for agent in self.agents}
@@ -232,10 +539,35 @@ class FFTCGAECEnv(AECEnv):
         self._actions = self._decision_actions()
 
     def _decision_actions(self):
-        """Expose each explicit payment choice as a distinct discrete action."""
+        """The current discrete actions.
+
+        Payment mode exposes each explicit payment choice as a distinct
+        action; base mode exposes ``Game.legal_actions()`` and pays later.
+        A pending hand-limit discard becomes one ``DiscardOne`` per card
+        still in hand and not yet picked (``sequential_discards``).
+        """
         assert self.game is not None
+        settled, self._settled = self._settled, None
+        if self.sequential_discards and self.game.state.hand_discard_pending:
+            hand = self.game.state.players[self.game.state.turn_player].hand
+            return [
+                DiscardOne(index)
+                for index in range(len(hand))
+                if index not in self._picked_discards
+            ]
+        if self._party_pick is not None:
+            return self._party_build_actions()
+        legal = settled if settled is not None else self.game.legal_actions()
+        if self.sequential_parties:
+            legal = self._bundle_parties(legal)
+        if self.action_mode == "base":
+            if len(legal) > MAX_ACTIONS:
+                raise RuntimeError(
+                    f"Legal actions exceed the AEC action space ({len(legal)} > {MAX_ACTIONS})"
+                )
+            return legal
         actions = []
-        for action in self.game.legal_actions():
+        for action in legal:
             if isinstance(action, (PlayCard, ActivateAbility)):
                 payer = (
                     action.source.player
@@ -259,6 +591,47 @@ class FFTCGAECEnv(AECEnv):
             )
         return actions
 
+    @property
+    def party_options(self) -> list[tuple[int, ...]]:
+        """Legal parties behind the current PartyStart (sorted indices)."""
+        return list(self._party_options)
+
+    @property
+    def party_picked(self) -> tuple[int, ...] | None:
+        """Members picked so far, or None when no party is being formed."""
+        return None if self._party_pick is None else tuple(self._party_pick)
+
+    def _bundle_parties(self, legal: list) -> list:
+        """Replace every PartyAttack with one PartyStart at the first's slot."""
+        parties = [a for a in legal if isinstance(a, PartyAttack)]
+        self._party_options = [tuple(sorted(a.forward_indices)) for a in parties]
+        if not parties:
+            return legal
+        out = []
+        for action in legal:
+            if not isinstance(action, PartyAttack):
+                out.append(action)
+            elif action is parties[0]:
+                members = sorted({i for option in self._party_options for i in option})
+                out.append(PartyStart(tuple(members)))
+        return out
+
+    def _party_build_actions(self) -> list:
+        """PartyAdd for each Forward that keeps a legal party reachable, and
+        PartyDeclare when the picked members already form a legal party."""
+        picked = set(self._party_pick or ())
+        reachable = [
+            option for option in self._party_options if picked.issubset(option)
+        ]
+        additions = sorted({i for option in reachable for i in option} - picked)
+        actions: list = [
+            PartyAdd(index, tuple(sorted(picked | {index}))) for index in additions
+        ]
+        current = tuple(sorted(picked))
+        if current in self._party_options:
+            actions.append(PartyDeclare(current))
+        return actions
+
     def step(self, action: int) -> None:
         if (
             self.terminations[self.agent_selection]
@@ -271,7 +644,32 @@ class FFTCGAECEnv(AECEnv):
             raise ValueError(f"Illegal action index: {action}")
 
         player_index = self.possible_agents.index(self.agent_selection)
-        self.game.apply(self._actions[action], player_index=player_index)
+        chosen = self._actions[action]
+        if isinstance(chosen, (PartyStart, PartyAdd)):
+            if isinstance(chosen, PartyStart):
+                self._party_pick = []
+            else:
+                self._party_pick.append(chosen.forward_index)
+            self._actions = self._decision_actions()
+            self._accumulate_rewards()
+            return
+        if isinstance(chosen, PartyDeclare):
+            chosen = PartyAttack(chosen.forward_indices)
+            self._party_pick = None
+            self._party_options = []
+        elif isinstance(chosen, DiscardOne):
+            self._picked_discards.append(chosen.hand_index)
+            hand = self.game.state.players[self.game.state.turn_player].hand
+            excess = len(hand) - self.game.rules.hand_limit
+            if len(self._picked_discards) < excess:
+                self._actions = self._decision_actions()
+                self._accumulate_rewards()
+                return
+            chosen = DiscardToHandLimit(tuple(sorted(self._picked_discards)))
+            self._picked_discards = []
+        elif isinstance(chosen, (PlayCard, ActivateAbility)) and chosen.payment is None:
+            chosen = self.payment_agent.choose_payment(self.game, chosen)
+        self.game.apply(chosen, player_index=player_index)
 
         if self.game.over:
             rewards = {agent: 0 for agent in self.agents}
@@ -283,6 +681,9 @@ class FFTCGAECEnv(AECEnv):
             self.terminations = {agent: True for agent in self.agents}
         else:
             self.agent_selection = self.possible_agents[self.game.decision_player]
+            # Nothing has touched the game since apply() settled priority, so
+            # its legal-action list is still current.
+            self._settled = self.game.take_settled_actions()
             self._actions = self._decision_actions()
 
         self._accumulate_rewards()
@@ -328,7 +729,9 @@ def env(
     rules: GameRules | None = None,
     reveal_all: bool | Iterable | Mapping = False,
     viewer: int | str | None = None,
+    **options,
 ) -> FFTCGAECEnv:
+    """Build the env; ``options`` are the keyword-only harness options."""
     return FFTCGAECEnv(
         decks,
         render_mode=render_mode,
@@ -336,4 +739,5 @@ def env(
         rules=rules,
         reveal_all=reveal_all,
         viewer=viewer,
+        **options,
     )
