@@ -441,7 +441,7 @@ def test_extended_checkpoint_remedies_leave_the_training_run_unchanged():
 
     args = ("same_FFX", 1, 4, 2, 1, 4, (0,), None)
     kwargs = {"weight_average": True, "avg_beta": 0.5}
-    plain = job(*args, **kwargs)
+    plain = job(*args, **kwargs, checkpoint_select=False)
     res = job(*args, **kwargs, checkpoint_select=True, checkpoint_ema=0.25)
     assert "checkpoint_select" not in plain and "checkpoint_ema" not in plain
     remedy_keys = {"checkpoint_select", "checkpoint_ema", "remedy_aborted_games"}
@@ -491,3 +491,104 @@ def test_committed_w_avg_checkpoint_loads_both_weight_sets():
     # The original raw-only checkpoint still loads, with no EMA of its own.
     old = LinearQAgent.load(weights_dir / "phase0_linear_q.json")
     assert old.w_avg is None and not old.weight_average
+
+
+def test_epsilon_schedule_is_linear_then_flat():
+    agent = LinearQAgent(seed=0, epsilon=0.1, epsilon_final=0.02, epsilon_decay_games=4)
+    seen = []
+    for games in range(6):
+        agent.update_count = games
+        seen.append(agent.current_epsilon())
+    assert seen == pytest.approx([0.1, 0.08, 0.06, 0.04, 0.02, 0.02])
+    # No schedule: always the fixed epsilon.
+    plain = LinearQAgent(seed=0, epsilon=0.1)
+    plain.update_count = 1000
+    assert plain.current_epsilon() == 0.1
+
+
+def test_epsilon_schedule_off_keeps_the_original_learner(decks):
+    """Default arguments replay the pre-schedule learner bit for bit."""
+    game_decks = {"a": decks["2016_FFX"], "b": decks["2016_FFVII"]}
+
+    def run(**kwargs):
+        learner = LinearQAgent(seed=7, weight_average=True, **kwargs)
+        for g in range(3):
+            play_game(game_decks, ("a", "b"), [learner, RandomPolicy(g)], g)
+        return learner.w.copy(), learner.rng.getstate()
+
+    w0, rng0 = run()
+    w1, rng1 = run(epsilon_final=None, epsilon_decay_games=0)
+    assert np.array_equal(w0, w1) and rng0 == rng1
+    w2, _ = run(epsilon_final=0.0, epsilon_decay_games=1)
+    assert not np.array_equal(w0, w2)
+
+
+def test_save_load_roundtrips_epsilon_schedule(tmp_path):
+    agent = LinearQAgent(seed=0, epsilon_final=0.02, epsilon_decay_games=400)
+    path = tmp_path / "w.json"
+    agent.save(path)
+    loaded = LinearQAgent.load(path)
+    assert (loaded.epsilon_final, loaded.epsilon_decay_games) == (0.02, 400)
+    data = json.loads(path.read_text())
+    del data["epsilon_final"], data["epsilon_decay_games"]
+    path.write_text(json.dumps(data))
+    old = LinearQAgent.load(path)
+    assert old.epsilon_final is None and old.current_epsilon() == old.epsilon
+
+
+def test_extended_job_selects_by_default_and_records_learner():
+    from crystalvision.simulation.learning.extended import job
+
+    res = job("same_FFX", 1, 4, 2, 1, 4, (0,), None, weight_average=True, alpha=0.01)
+    assert "checkpoint_select" in res and "checkpoint_ema" not in res
+    assert res["learner"]["alpha"] == 0.01 and res["learner"]["epsilon"] == 0.1
+    assert {"commit", "dirty", "pythonhashseed"} <= set(res["provenance"])
+    cps = res["checkpoints"]
+    assert cps[-1]["weights"] == res["weights"]
+    assert cps[-1]["eval_weights"] == res["weights_avg"]
+    sel = res["checkpoint_select"]
+    k = sel["checkpoint_index"]
+    assert sel["after_games"] == cps[k]["after_games"]
+    assert sel["raw_weights"] == cps[k]["weights"]
+    assert sel["weights"] == cps[k]["eval_weights"]
+
+
+def test_checkpoint_select_file_replays_both_scores(tmp_path):
+    """The saved selected checkpoint reproduces its checkpoint score and its
+    held-out score exactly, tie-breaks included."""
+    from crystalvision.simulation.learning.extended import (
+        job,
+        replay_checkpoint_select,
+        save_checkpoint_select,
+    )
+
+    res = job("starter_mix", 2, 4, 2, 4, 8, (0, 1), None, weight_average=True)
+    path = tmp_path / "select.json"
+    data = save_checkpoint_select(res, path)
+    assert data["source"] == "checkpoint_select"
+    assert (data["condition"], data["seed"]) == ("starter_mix", 2)
+    assert data["checkpoint"]["after_games"] == res["checkpoint_select"]["after_games"]
+    loaded = LinearQAgent.load(path)
+    assert np.array_equal(loaded.w_avg, [data["weights_avg"][n] for n in FEATURE_NAMES])
+    replay = replay_checkpoint_select(path)
+    assert replay["match"], replay
+    assert replay["holdout"] == res["checkpoint_select"]["final_eval"]
+
+
+def test_final_eval_rng_state_replays_the_last_policy():
+    from crystalvision.simulation.learning import extended
+
+    res = extended.job("same_FFXIII", 3, 4, 2, 1, 8, (0, 1), None, weight_average=True)
+    agent = LinearQAgent(seed=None, weight_average=True)
+    agent.w = np.array([res["weights"][n] for n in FEATURE_NAMES])
+    agent.w_avg = np.array([res["weights_avg"][n] for n in FEATURE_NAMES])
+    agent.rng.setstate(extended._rng_state_from_json(res["final_eval_rng_state"]))
+    spec = res["eval_spec"]
+    replay = extended.greedy_eval(
+        agent,
+        "same_FFXIII",
+        spec["holdout_games_per_order"],
+        tuple(spec["holdout_opponent_seeds"]),
+        spec["holdout_space"],
+    )
+    assert replay == res["final_eval"]

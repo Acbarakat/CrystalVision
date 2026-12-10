@@ -6,9 +6,12 @@ action are not learned from. After a game, each recorded decision's
 target is ``gamma ** (steps to end) * reward`` with reward +1 win, -1 loss,
 0 draw; weights move by a normalised LMS step toward it.
 
-STABILIZATION:
+STABILIZATION (all opt-in; the defaults reproduce the original learner):
 - Weight averaging: maintain running average of weights for evaluation
-- Alpha decay: learning rate decreases over time to stabilize convergence
+- Alpha decay: learning rate decreases over time (measured harmful in
+  Phase 0; leave it ``None``)
+- Epsilon schedule: exploration falls linearly from ``epsilon`` to
+  ``epsilon_final`` over the first ``epsilon_decay_games`` training games
 - Every-visit MC update with gamma-discounted returns
 """
 
@@ -37,6 +40,8 @@ class LinearQAgent:
         alpha_decay: float | None = None,
         weight_average: bool = False,
         avg_beta: float = 0.001,
+        epsilon_final: float | None = None,
+        epsilon_decay_games: int = 0,
     ) -> None:
         self.rng = random.Random(seed)
         self.alpha = alpha
@@ -46,6 +51,8 @@ class LinearQAgent:
         self.alpha_decay = alpha_decay
         self.weight_average = weight_average
         self.avg_beta = avg_beta  # EMA beta for weight averaging
+        self.epsilon_final = epsilon_final
+        self.epsilon_decay_games = epsilon_decay_games
         # Weight averaging: maintain running average of weights
         if weight_average:
             self.w_avg = np.zeros(FEATURE_SIZE, dtype=np.float64)
@@ -63,7 +70,9 @@ class LinearQAgent:
             self.w = np.zeros(FEATURE_SIZE, dtype=np.float64)
             if self.w_avg is not None:
                 self.w_avg = self.w.copy()
-        self.update_count = 0  # Total MC update count for alpha decay
+        # Training games with at least one recorded decision (one MC update
+        # each); drives alpha decay and the epsilon schedule.
+        self.update_count = 0
         self._episode: list[np.ndarray] = []
         self.last_features: np.ndarray | None = None
         self.last_q: float | None = None
@@ -85,6 +94,18 @@ class LinearQAgent:
         if self.w_avg is not None:
             self.w_avg = self.avg_beta * self.w + (1.0 - self.avg_beta) * self.w_avg
 
+    def current_epsilon(self) -> float:
+        """Exploration rate for the next training decision.
+
+        Without a schedule this is ``epsilon``.  With one it falls linearly
+        from ``epsilon`` to ``epsilon_final`` over the first
+        ``epsilon_decay_games`` learned-from games, then stays there.
+        """
+        if self.epsilon_final is None or self.epsilon_decay_games <= 0:
+            return self.epsilon
+        frac = min(1.0, self.update_count / self.epsilon_decay_games)
+        return self.epsilon + frac * (self.epsilon_final - self.epsilon)
+
     # ------------------------------------------------------------------
     def choose_index(self, env, seat: int) -> int:
         actions = env.legal_actions
@@ -95,7 +116,7 @@ class LinearQAgent:
         phis, q = self.q_values(env, seat)
         if not np.all(np.isfinite(q)):
             raise FloatingPointError(f"Non-finite Q-values: {q}")
-        if self.training and self.rng.random() < self.epsilon:
+        if self.training and self.rng.random() < self.current_epsilon():
             index = self.rng.randrange(len(actions))
         else:
             # Use averaged weights for evaluation if enabled
@@ -170,6 +191,8 @@ class LinearQAgent:
                     "alpha_decay": self.alpha_decay,
                     "weight_average": self.weight_average,
                     "avg_beta": self.avg_beta,
+                    "epsilon_final": self.epsilon_final,
+                    "epsilon_decay_games": self.epsilon_decay_games,
                 },
                 indent=2,
             )
@@ -185,6 +208,8 @@ class LinearQAgent:
         kwargs.setdefault("alpha_decay", data.get("alpha_decay"))
         kwargs.setdefault("weight_average", data.get("weight_average", False))
         kwargs.setdefault("avg_beta", data.get("avg_beta", 0.001))
+        kwargs.setdefault("epsilon_final", data.get("epsilon_final"))
+        kwargs.setdefault("epsilon_decay_games", data.get("epsilon_decay_games", 0))
         agent = cls(weights=weights, **kwargs)
         # Restore the saved EMA.  Without one (a file from before
         # ``weights_avg`` existed, or ``null`` because averaging was off)
