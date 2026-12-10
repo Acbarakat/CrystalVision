@@ -468,3 +468,26 @@ def test_extended_checkpoint_remedies_leave_the_training_run_unchanged():
     expected = 0.75 * w1 + 0.25 * w2
     assert np.allclose([ema["weights"][n] for n in FEATURE_NAMES], expected)
     assert ema["final_eval"]["games"] == 4
+
+
+def test_committed_w_avg_checkpoint_loads_both_weight_sets():
+    """The committed phase0_linear_q_w_avg.json restores w and the evaluated EMA."""
+    from pathlib import Path
+
+    import crystalvision.simulation.learning as learning
+
+    weights_dir = Path(learning.__file__).parent / "weights"
+    path = weights_dir / "phase0_linear_q_w_avg.json"
+    data = json.loads(path.read_text())
+    assert tuple(data["features"]) == FEATURE_NAMES
+    assert data["weight_average"] is True and data["alpha_decay"] is None
+    assert data["avg_beta"] == 0.001
+    assert {"source", "condition", "seed", "commit", "final_eval"} <= set(data)
+    agent = LinearQAgent.load(path)
+    assert agent.weight_average
+    assert np.array_equal(agent.w, [data["weights"][n] for n in FEATURE_NAMES])
+    assert np.array_equal(agent.w_avg, [data["weights_avg"][n] for n in FEATURE_NAMES])
+    assert not np.array_equal(agent.w, agent.w_avg)
+    # The original raw-only checkpoint still loads, with no EMA of its own.
+    old = LinearQAgent.load(weights_dir / "phase0_linear_q.json")
+    assert old.w_avg is None and not old.weight_average
