@@ -204,7 +204,11 @@ class LinearQAgent:
         if tuple(data["features"]) != FEATURE_NAMES:
             raise ValueError("Saved weights use a different feature schema")
         weights = np.array([data["weights"][n] for n in FEATURE_NAMES])
-        # Pop stabilization kwargs with defaults
+        # Restore the saved hyperparameters unless the caller overrides them
+        # (files from before a field existed get the old default).
+        kwargs.setdefault("alpha", data.get("alpha", 0.05))
+        kwargs.setdefault("gamma", data.get("gamma", 0.995))
+        kwargs.setdefault("epsilon", data.get("epsilon", 0.1))
         kwargs.setdefault("alpha_decay", data.get("alpha_decay"))
         kwargs.setdefault("weight_average", data.get("weight_average", False))
         kwargs.setdefault("avg_beta", data.get("avg_beta", 0.001))

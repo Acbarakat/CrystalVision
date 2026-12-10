@@ -1,7 +1,14 @@
 """Extended Phase 0: 500-game training trends, same-deck vs different-deck.
 
     PYTHONPATH=. SDL_VIDEODRIVER=dummy python -m crystalvision.simulation.learning.extended \
-        --out ../phase0-runs/run1/extended500 --games 500 --seeds 1 2 3
+        --out ../phase0-runs/protocol500 --games 500 --seeds 1 2 3
+
+The command-line defaults are the Phase 0 protocol adopted in item 46
+(docs/phase0-convergence.md): weight averaging on with ``avg_beta=0.0001``,
+``alpha=0.01``, ``epsilon=0.1``, no ``alpha_decay``, and ``checkpoint_select``
+on, which also saves each job's delivered policy under ``<out>/weights/``.
+The item 42 learner is ``--alpha 0.05 --avg_beta 0.001``.  :func:`job` and
+:class:`LinearQAgent` keep their library defaults (the original learner).
 
 For each condition and learner seed: train a fresh zero-weight linear-Q
 learner for ``--games`` games against RandomPolicy, with a greedy
@@ -649,7 +656,18 @@ def replay_checkpoint_select(path: Path | str) -> dict:
     return {"selection": check, "holdout": holdout, "match": match}
 
 
-def main(argv=None) -> int:
+PROTOCOL = {
+    "weight_average": True,
+    "avg_beta": 0.0001,
+    "alpha": 0.01,
+    "epsilon": 0.1,
+    "alpha_decay": None,
+    "checkpoint_select": True,
+}
+
+
+def build_parser() -> ArgumentParser:
+    """The ``extended`` command line; its learner defaults are :data:`PROTOCOL`."""
     parser = ArgumentParser("Phase 0 extended 500-game trend run")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--games", type=int, default=500)
@@ -670,19 +688,31 @@ def main(argv=None) -> int:
         "--alpha_decay",
         type=float,
         default=None,
-        help="alpha decay rate (1/update_count scaling)",
+        help="alpha decay rate (1/update_count scaling); measured harmful, leave unset",
     )
     parser.add_argument(
         "--weight_average",
-        action="store_true",
-        help="enable weight averaging for evaluation",
+        action=BooleanOptionalAction,
+        default=PROTOCOL["weight_average"],
+        help="greedy play scores with the EMA of the weights (protocol: on)",
     )
     parser.add_argument(
-        "--avg_beta", type=float, default=0.001, help="EMA beta for weight averaging"
+        "--avg_beta",
+        type=float,
+        default=PROTOCOL["avg_beta"],
+        help="EMA beta for weight averaging (protocol 0.0001; item 42 used 0.001)",
     )
-    parser.add_argument("--alpha", type=float, default=0.05, help="base step size")
     parser.add_argument(
-        "--epsilon", type=float, default=0.1, help="(initial) exploration rate"
+        "--alpha",
+        type=float,
+        default=PROTOCOL["alpha"],
+        help="base step size (protocol 0.01; item 42 used 0.05)",
+    )
+    parser.add_argument(
+        "--epsilon",
+        type=float,
+        default=PROTOCOL["epsilon"],
+        help="(initial) exploration rate",
     )
     parser.add_argument(
         "--epsilon_final",
@@ -699,7 +729,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--checkpoint_select",
         action=BooleanOptionalAction,
-        default=True,
+        default=PROTOCOL["checkpoint_select"],
         help="score the best checkpoint (by checkpoint eval) on the held-out "
         "final-eval games and save it as the delivered policy "
         "(the Phase 0 protocol; on by default)",
@@ -708,9 +738,14 @@ def main(argv=None) -> int:
         "--checkpoint_ema",
         type=float,
         default=None,
-        help="also score an EMA across checkpoint weights with this rate",
+        help="also score an EMA across checkpoint weights with this rate "
+        "(not recommended: unsafe in Phase 1)",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     opp_seeds = tuple(range(args.opponent_seeds))
     results = []

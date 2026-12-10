@@ -596,3 +596,58 @@ def test_final_eval_rng_state_replays_the_last_policy():
         spec["holdout_space"],
     )
     assert replay == res["final_eval"]
+
+
+def test_extended_cli_defaults_are_the_item46_protocol():
+    from crystalvision.simulation.learning.extended import PROTOCOL, build_parser
+
+    args = build_parser().parse_args(["--out", "x"])
+    assert args.weight_average is True and args.avg_beta == 0.0001
+    assert args.alpha == 0.01 and args.epsilon == 0.1
+    assert args.alpha_decay is None and args.epsilon_final is None
+    assert args.checkpoint_select is True and args.checkpoint_ema is None
+    assert {k: getattr(args, k) for k in PROTOCOL} == PROTOCOL
+    # The item 42 learner and the old plain output stay one flag away.
+    old = build_parser().parse_args(
+        ["--out", "x", "--alpha", "0.05", "--avg_beta", "0.001"]
+        + ["--no-checkpoint_select", "--no-weight_average"]
+    )
+    assert (old.alpha, old.avg_beta) == (0.05, 0.001)
+    assert not old.checkpoint_select and not old.weight_average
+
+
+def test_load_restores_saved_alpha_gamma_epsilon(tmp_path):
+    agent = LinearQAgent(seed=0, alpha=0.01, gamma=0.99, epsilon=0.2)
+    path = tmp_path / "w.json"
+    agent.save(path)
+    loaded = LinearQAgent.load(path)
+    assert (loaded.alpha, loaded.gamma, loaded.epsilon) == (0.01, 0.99, 0.2)
+    assert LinearQAgent.load(path, alpha=0.05).alpha == 0.05
+
+
+def test_committed_protocol_checkpoint_is_the_selected_policy():
+    """phase0_linear_q_select.json: the item 46 protocol's delivered policy."""
+    from pathlib import Path
+
+    import crystalvision.simulation.learning as learning
+
+    path = Path(learning.__file__).parent / "weights" / "phase0_linear_q_select.json"
+    data = json.loads(path.read_text())
+    assert data["source"] == "checkpoint_select"
+    assert (data["condition"], data["seed"]) == ("starter_mix", 2)
+    assert (data["alpha"], data["avg_beta"], data["weight_average"]) == (
+        0.01,
+        0.0001,
+        True,
+    )
+    assert data["alpha_decay"] is None and data["epsilon"] == 0.1
+    cp = data["checkpoint"]
+    assert {"index", "after_games", "selection_win_rate", "selection_rng_state"} <= set(
+        cp
+    )
+    assert len(cp["selection_rng_state"][1]) == 625
+    assert data["final_eval"]["ci95"][0] > 0.768
+    agent = LinearQAgent.load(path)
+    assert agent.alpha == 0.01 and agent.avg_beta == 0.0001 and agent.weight_average
+    assert np.array_equal(agent.w_avg, [data["weights_avg"][n] for n in FEATURE_NAMES])
+    assert not np.array_equal(agent.w, agent.w_avg)
