@@ -9,4 +9,7 @@ Modules:
 * ``trajectory``- rotating JSONL decision log with a fixed schema.
 * ``decks``     - Opus I deck pool, exclusions and random deck builder.
 * ``phase0``    - the end-to-end Phase 0 run (``python -m``).
+* ``extended``  - 500-game Phase 0 trend runs and the checkpoint remedies.
+* ``phase1_features`` - Phase 1 features: Phase 0's 21 + hand/deck cards.
+* ``phase1``    - Phase 1 pre-training runner (``python -m``).
 """

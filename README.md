@@ -91,6 +91,8 @@ The card images, trained models and card API JSON are not committed (`data/` is 
 
 A basic 1v1 FFTCG engine is in place (turn phases, CP, combat, damage, field limits and loss conditions); card-specific effects are still pending. See [docs/simulation.md](docs/simulation.md) for the component assessment, rules scope and next steps.
 
+Learning experiments on the engine: the Phase 0 linear-Q baseline against RandomAgent ([docs/phase0-linear-q.md](docs/phase0-linear-q.md)) and Phase 1 pre-training with card features and reveal modes ([docs/phase1-pretraining.md](docs/phase1-pretraining.md)).
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 
