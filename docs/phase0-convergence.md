@@ -68,3 +68,20 @@ A run **meets STRICT** when T1–T5 all hold.
       each candidate got.
 4. No value is changed after seeing a result and then reported as a clean test.
    Anything run after the fact is labelled exploratory.
+
+### Amendment 1 (committed after the B2 confirmation run, before any stage-2 run)
+
+* Stage 1 picked **B2** (B1 failed; B2 met STRICT on seeds 1–3). Its confirmation on
+  seeds 4–6 met every target except one plateau: `random_mono` seed 5, last four
+  checkpoints 0.94 0.90 0.83 0.78 (range 0.16 > 0.15). As pre-registered, **B2 alone
+  is PARTIAL**.
+* The rule above did not say what to do when a stage-1 pick fails confirmation. The
+  decision to continue is made here, after seeing that result, so the trigger is
+  post hoc. The combination itself is the one step 3.1 names: the two lowest
+  failure scores in stage 1, **B2 (0) and D2 (2)**, run together as **BD**
+  (`avg_beta=0.0001`, `alpha=0.01`, everything else as the baseline).
+* Runs, all with the fixed protocol: BD on seeds 1–3 (screening), BD and B2 on
+  **fresh seeds 7–9** (confirmation; no run has used these seeds), and BD on seeds
+  4–6 (reported, but not a clean test, because those seeds have been seen).
+* BD is reported as verified only if it meets STRICT on seeds 1–3 **and** on seeds
+  7–9. Otherwise the verdict stays PARTIAL, and step 3.2 (TD(λ), λ = 0.9) applies to BD.
