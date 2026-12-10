@@ -91,7 +91,7 @@ A run **meets STRICT** when T1–T5 all hold.
 All runs: fixed protocol above, `PYTHONHASHSEED=0`, 12 workers. Stage-1 runs and the
 seeds 4–6 runs used commit `88679f5`; the BD runs and B2 on seeds 7–9 used
 `314a39a`, which only adds Amendment 1 to this doc (same code). 12 runs × 18 jobs,
-about 700,000 games: **0 crashes, 0 action-space overflows, 0 non-finite values,
+about 720,000 games: **0 crashes, 0 action-space overflows, 0 non-finite values,
 0 draws** in training and in every final eval.
 
 ### Verdict
