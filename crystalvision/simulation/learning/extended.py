@@ -203,7 +203,8 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
     """Frozen learner vs RandomPolicy, both seat orders per opponent seed."""
     was = learner.training
     learner.training = False
-    wins = n = 0
+    wins = n = draws = truncated = 0
+    steps, turns = [], []
     seats = {"first": [0, 0], "second": [0, 0]}
     by_opp = {}
     labels = {}
@@ -222,6 +223,10 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
                 won = result.winner == learner_seat
                 wins += won
                 n += 1
+                draws += result.draw
+                truncated += result.truncated
+                steps.append(result.steps)
+                turns.append(result.turns)
                 seats[order][0] += won
                 seats[order][1] += 1
                 w = by_opp.setdefault(str(opp), [0, 0])
@@ -238,6 +243,12 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
 
     out = stat(wins, n)
     out["pass_gate"] = out["ci95"][0] > 0.5
+    # Draws count as not won.  Game length is in decisions (both seats) and turns.
+    out["draws"] = draws
+    out["truncated"] = truncated
+    out["mean_steps"] = float(np.mean(steps)) if steps else 0.0
+    out["max_steps"] = max(steps, default=0)
+    out["mean_turns"] = float(np.mean(turns)) if turns else 0.0
     out["seat_split"] = {k: stat(*v) for k, v in seats.items()}
     out["by_opponent_seed"] = {k: stat(*v) for k, v in by_opp.items()}
     if not condition.startswith("same_") and condition != "starter_mix":
@@ -443,6 +454,9 @@ def job(
             sum(not r.get("aborted") for r in train_results),
         ),
         "train_draws": sum(r["draw"] for r in train_results),
+        "train_mean_steps": float(
+            np.mean([r["steps"] for r in train_results if not r.get("aborted")] or [0])
+        ),
         "train_seat": {
             k: wilson(
                 sum(r["won"] for r in train_results if r["went_first"] == f),

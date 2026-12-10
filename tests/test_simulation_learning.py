@@ -301,6 +301,10 @@ def test_extended_job_reports_trend_blocks(condition):
     assert len(res["control_blocks"]) == 2
     assert res["final_eval"]["games"] == 4
     assert set(res["final_eval"]["seat_split"]) == {"first", "second"}
+    fe = res["final_eval"]
+    assert fe["draws"] + fe["wins"] <= fe["games"] and fe["truncated"] == 0
+    assert 0 < fe["mean_steps"] <= fe["max_steps"] and fe["mean_turns"] > 0
+    assert res["train_mean_steps"] > 0
 
 
 def test_extended_overflow_aborts_only_that_game(monkeypatch):
