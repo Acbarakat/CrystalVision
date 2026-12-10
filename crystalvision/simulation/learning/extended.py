@@ -1,7 +1,14 @@
 """Extended Phase 0: 500-game training trends, same-deck vs different-deck.
 
     PYTHONPATH=. SDL_VIDEODRIVER=dummy python -m crystalvision.simulation.learning.extended \
-        --out ../phase0-runs/run1/extended500 --games 500 --seeds 1 2 3
+        --out ../phase0-runs/protocol500 --games 500 --seeds 1 2 3
+
+The command-line defaults are the Phase 0 protocol adopted in item 46
+(docs/phase0-convergence.md): weight averaging on with ``avg_beta=0.0001``,
+``alpha=0.01``, ``epsilon=0.1``, no ``alpha_decay``, and ``checkpoint_select``
+on, which also saves each job's delivered policy under ``<out>/weights/``.
+The item 42 learner is ``--alpha 0.05 --avg_beta 0.001``.  :func:`job` and
+:class:`LinearQAgent` keep their library defaults (the original learner).
 
 For each condition and learner seed: train a fresh zero-weight linear-Q
 learner for ``--games`` games against RandomPolicy, with a greedy
@@ -19,10 +26,12 @@ Conditions:
 from __future__ import annotations
 
 import json
+import os
 import random
+import subprocess
 import time
 import traceback
-from argparse import ArgumentParser
+from argparse import ArgumentParser, BooleanOptionalAction
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -103,7 +112,8 @@ def _setup():
 
 def play_game(decks, pair, policies, seed, label="", **kwargs):
     """harness.play_game, but an action-space overflow aborts only this game
-    (returns None, recorded in OVERFLOWS) and an engine crash is recorded in CRASHES instead of the whole run."""
+    (returns None, recorded in OVERFLOWS) and an engine crash is recorded in CRASHES instead of the whole run.
+    """
     try:
         return _play_game(decks, pair, policies, seed=seed, **kwargs)
     except ActionOverflow as error:
@@ -200,7 +210,8 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
     """Frozen learner vs RandomPolicy, both seat orders per opponent seed."""
     was = learner.training
     learner.training = False
-    wins = n = 0
+    wins = n = draws = truncated = 0
+    steps, turns = [], []
     seats = {"first": [0, 0], "second": [0, 0]}
     by_opp = {}
     labels = {}
@@ -219,6 +230,10 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
                 won = result.winner == learner_seat
                 wins += won
                 n += 1
+                draws += result.draw
+                truncated += result.truncated
+                steps.append(result.steps)
+                turns.append(result.turns)
                 seats[order][0] += won
                 seats[order][1] += 1
                 w = by_opp.setdefault(str(opp), [0, 0])
@@ -235,6 +250,12 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
 
     out = stat(wins, n)
     out["pass_gate"] = out["ci95"][0] > 0.5
+    # Draws count as not won.  Game length is in decisions (both seats) and turns.
+    out["draws"] = draws
+    out["truncated"] = truncated
+    out["mean_steps"] = float(np.mean(steps)) if steps else 0.0
+    out["max_steps"] = max(steps, default=0)
+    out["mean_turns"] = float(np.mean(turns)) if turns else 0.0
     out["seat_split"] = {k: stat(*v) for k, v in seats.items()}
     out["by_opponent_seed"] = {k: stat(*v) for k, v in by_opp.items()}
     if not condition.startswith("same_") and condition != "starter_mix":
@@ -260,6 +281,45 @@ def _frozen(weights, seed) -> LinearQAgent:
 
 def _named(weights) -> dict[str, float]:
     return {name: float(v) for name, v in zip(FEATURE_NAMES, weights)}
+
+
+def _vector(named: dict[str, float]) -> np.ndarray:
+    return np.array([named[name] for name in FEATURE_NAMES], dtype=np.float64)
+
+
+def _rng_state_json(state) -> list:
+    """``random.Random.getstate()`` as plain JSON lists."""
+    version, internal, gauss = state
+    return [version, list(internal), gauss]
+
+
+def _rng_state_from_json(data) -> tuple:
+    version, internal, gauss = data
+    return (version, tuple(internal), gauss)
+
+
+def _git_commit() -> dict:
+    """Commit of the code that ran, and whether tracked files differed."""
+    here = Path(__file__).parent
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=here,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        dirty = (
+            subprocess.run(
+                ["git", "diff", "--quiet", "HEAD", "--", "."],
+                cwd=here.parents[2],
+                capture_output=True,
+            ).returncode
+            != 0
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return {"commit": None, "dirty": None}
+    return {"commit": commit, "dirty": dirty}
 
 
 def blocks(results, size):
@@ -301,36 +361,52 @@ def job(
     alpha_decay=None,
     weight_average=False,
     avg_beta=0.001,
-    checkpoint_select=False,
+    checkpoint_select=True,
     checkpoint_ema=None,
+    alpha=0.05,
+    epsilon=0.1,
+    epsilon_final=None,
+    epsilon_decay_games=0,
 ):
     """One learner run.  Every checkpoint keeps the weights its greedy eval
-    used (``eval_weights``).  Two opt-in post-training remedies reuse them;
-    neither touches training, the checkpoints, the control or ``final_eval``:
+    used (``eval_weights``) and the raw weights (``weights``).  Two
+    post-training remedies reuse them; neither touches training, the
+    checkpoints, the control or ``final_eval``:
 
-    * ``checkpoint_select``: the trained checkpoint with the best checkpoint
-      eval (latest on ties), re-evaluated on the held-out final-eval games.
-    * ``checkpoint_ema``: an EMA across the trained checkpoints' weights,
-      ``ema = (1 - rate) * ema + rate * checkpoint``, evaluated after each
-      checkpoint on the checkpoint games and at the end on the held-out
-      final-eval games.
+    * ``checkpoint_select`` (the Phase 0 protocol, on by default): the
+      trained checkpoint with the best checkpoint eval (latest on ties),
+      re-evaluated on the held-out final-eval games.  It is the delivered
+      policy; it keeps what is needed to replay both scores exactly (see
+      :func:`save_checkpoint_select` and :func:`replay_checkpoint_select`).
+    * ``checkpoint_ema`` (opt-in): an EMA across the trained checkpoints'
+      weights, ``ema = (1 - rate) * ema + rate * checkpoint``, evaluated
+      after each checkpoint on the checkpoint games and at the end on the
+      held-out final-eval games.
     """
     _setup()
     start = time.perf_counter()
     OVERFLOWS.clear()
     CRASHES.clear()
-    learner = LinearQAgent(
-        seed=seed,
-        alpha_decay=alpha_decay,
-        weight_average=weight_average,
-        avg_beta=avg_beta,
-    )
+    hyper = {
+        "alpha": alpha,
+        "gamma": 0.995,
+        "epsilon": epsilon,
+        "epsilon_final": epsilon_final,
+        "epsilon_decay_games": epsilon_decay_games,
+        "alpha_decay": alpha_decay,
+        "weight_average": weight_average,
+        "avg_beta": avg_beta,
+    }
+    learner = LinearQAgent(seed=seed, **hyper)
     logger = (
         TrajectoryLogger(Path(traj_dir) / condition, games_per_file=100)
         if traj_dir
         else None
     )
     train_results, checkpoints = [], []
+    # The learner's tie-break RNG state before each greedy eval: with the
+    # eval weights it replays that eval exactly (getstate() draws nothing).
+    rng_states = [learner.rng.getstate()]
     checkpoints.append(
         {
             "after_games": 0,
@@ -338,6 +414,7 @@ def job(
         }
     )
     snapshots = [_eval_weights(learner)]
+    raw_snapshots = [learner.w.copy()]
     for b in range(0, games, block):
         chunk = run_schedule(
             learner,
@@ -348,24 +425,35 @@ def job(
             logger=logger,
         )
         train_results.extend(chunk)
+        rng_states.append(learner.rng.getstate())
         ev = greedy_eval(learner, condition, check_games, (0,), CHECK_SPACE)
         checkpoints.append({"after_games": b + len(chunk), **ev})
         snapshots.append(_eval_weights(learner))
+        raw_snapshots.append(learner.w.copy())
     if logger:
         logger.close()
-    control_agent = LinearQAgent(
-        seed=seed,
-        alpha_decay=alpha_decay,
-        weight_average=weight_average,
-        avg_beta=avg_beta,
-    )
+    control_agent = LinearQAgent(seed=seed, **hyper)
     control_agent.training = False
     control = run_schedule(control_agent, condition, games, seed, TRAIN_SPACE)
     per_order = eval_games // (2 * len(opp_seeds))
+    final_rng_state = learner.rng.getstate()
     final = greedy_eval(learner, condition, per_order, opp_seeds, FINAL_SPACE)
     result = {
         "condition": condition,
         "seed": seed,
+        "learner": hyper,
+        "provenance": {
+            **_git_commit(),
+            "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
+        },
+        "eval_spec": {
+            "check_games_per_order": check_games,
+            "check_opponent_seeds": [0],
+            "check_space": CHECK_SPACE,
+            "holdout_games_per_order": per_order,
+            "holdout_opponent_seeds": list(opp_seeds),
+            "holdout_space": FINAL_SPACE,
+        },
         "seconds": time.perf_counter() - start,
         "train_blocks": blocks(train_results, block),
         "train_win_rate": wilson(
@@ -373,6 +461,9 @@ def job(
             sum(not r.get("aborted") for r in train_results),
         ),
         "train_draws": sum(r["draw"] for r in train_results),
+        "train_mean_steps": float(
+            np.mean([r["steps"] for r in train_results if not r.get("aborted")] or [0])
+        ),
         "train_seat": {
             k: wilson(
                 sum(r["won"] for r in train_results if r["went_first"] == f),
@@ -391,14 +482,18 @@ def job(
                 "ci95": c["ci95"],
                 "games": c["games"],
                 "eval_weights": _named(w),
+                "weights": _named(raw),
             }
-            for c, w in zip(checkpoints, snapshots)
+            for c, w, raw in zip(checkpoints, snapshots, raw_snapshots)
         ],
         "control_blocks": blocks(control, block),
         "control_win_rate": wilson(
             sum(r["won"] for r in control), sum(not r.get("aborted") for r in control)
         ),
         "final_eval": final,
+        # The learner's tie-break RNG before final_eval: with ``weights_avg``
+        # (or ``weights`` without averaging) it replays final_eval exactly.
+        "final_eval_rng_state": _rng_state_json(final_rng_state),
         "aborted_overflow_games": len(OVERFLOWS),
         "overflows": OVERFLOWS[:20],
         "aborted_crash_games": len(CRASHES),
@@ -412,6 +507,7 @@ def job(
         return result
     remedy_start = time.perf_counter()
     aborted_before = len(OVERFLOWS) + len(CRASHES)
+
     result.update(
         checkpoint_remedies(
             checkpoints,
@@ -424,6 +520,9 @@ def job(
             ),
             select=checkpoint_select,
             ema_rate=checkpoint_ema,
+            rng_states=rng_states,
+            raw_snapshots=raw_snapshots,
+            holdout_seed=seed,
         )
     )
     # Kept out of the main counters above, which describe the training run.
@@ -440,6 +539,9 @@ def checkpoint_remedies(
     select=False,
     ema_rate=None,
     named=_named,
+    rng_states=None,
+    raw_snapshots=None,
+    holdout_seed=None,
 ):
     """The opt-in post-training remedies over checkpoint snapshots.
 
@@ -449,6 +551,10 @@ def checkpoint_remedies(
     weights on the checkpoint games and ``holdout_eval(weights)`` on the
     held-out final-eval games. Returns ``checkpoint_select`` and/or
     ``checkpoint_ema`` entries (see :func:`job`); training is not touched.
+
+    ``rng_states`` and ``raw_snapshots`` (the job's, when given) add the
+    selected checkpoint's tie-break RNG state and its raw ``w`` to the
+    ``checkpoint_select`` entry, so the saved policy replays both scores.
     """
     out = {}
     if select:
@@ -456,12 +562,27 @@ def checkpoint_remedies(
         k = max(
             range(1, len(checkpoints)), key=lambda i: (checkpoints[i]["win_rate"], i)
         )
-        out["checkpoint_select"] = {
+        entry = {
             "after_games": checkpoints[k]["after_games"],
+            "checkpoint_index": k,
             "selection_win_rate": checkpoints[k]["win_rate"],
+            "selection_ci95": checkpoints[k]["ci95"],
+            "selection_games": checkpoints[k]["games"],
             "final_eval": holdout_eval(snapshots[k]),
+            # ``weights`` is what both evals scored with (the checkpoint's
+            # ``w_avg`` when averaging is on).
             "weights": named(snapshots[k]),
         }
+        if rng_states is not None:
+            # The learner's RNG before that checkpoint's eval: replays the
+            # selection score exactly with ``weights``.
+            entry["selection_rng_state"] = _rng_state_json(rng_states[k])
+            # The held-out score uses a fresh greedy agent seeded with this.
+            entry["holdout_tiebreak_seed"] = holdout_seed
+        if raw_snapshots is not None:
+            # The raw w of the selected checkpoint.
+            entry["raw_weights"] = named(raw_snapshots[k])
+        out["checkpoint_select"] = entry
     if ema_rate is not None:
         ema, curve = None, []
         for c, w in zip(checkpoints[1:], snapshots[1:]):
@@ -484,7 +605,108 @@ def checkpoint_remedies(
     return out
 
 
-def main(argv=None) -> int:
+def save_checkpoint_select(result: dict, path: Path | str) -> dict:
+    """Write a job's ``checkpoint_select`` policy as a loadable checkpoint.
+
+    The file is a :meth:`LinearQAgent.save` file (``weights`` = raw w at the
+    selected checkpoint, ``weights_avg`` = the EMA both evals scored with, or
+    ``null`` without averaging, and the hyperparameters) plus provenance:
+    ``source``, ``condition``, ``seed``, ``commit``, the ``checkpoint``
+    (which one, its selection score, the RNG state that replays it), the
+    held-out ``final_eval`` and the ``eval_spec`` both evals used.
+    """
+    sel = result["checkpoint_select"]
+    hyper = result["learner"]
+    agent = LinearQAgent(**hyper)
+    agent.w = _vector(sel["raw_weights"])
+    if agent.weight_average:
+        agent.w_avg = _vector(sel["weights"])
+    elif sel["weights"] != sel["raw_weights"]:
+        raise ValueError("eval weights differ from raw weights without averaging")
+    agent.save(path)
+    data = json.loads(Path(path).read_text())
+    data.update(
+        {
+            "source": "checkpoint_select",
+            "condition": result["condition"],
+            "seed": result["seed"],
+            "commit": result["provenance"]["commit"],
+            "commit_dirty": result["provenance"]["dirty"],
+            "pythonhashseed": result["provenance"]["pythonhashseed"],
+            "checkpoint": {
+                "index": sel["checkpoint_index"],
+                "after_games": sel["after_games"],
+                "selection_win_rate": sel["selection_win_rate"],
+                "selection_ci95": sel["selection_ci95"],
+                "selection_games": sel["selection_games"],
+                "selection_rng_state": sel["selection_rng_state"],
+                "rule": "best checkpoint eval after game 0, latest on ties",
+            },
+            "holdout_tiebreak_seed": sel["holdout_tiebreak_seed"],
+            "final_eval": sel["final_eval"],
+            "last_policy_final_eval": {
+                k: result["final_eval"][k]
+                for k in ("games", "wins", "win_rate", "ci95")
+            },
+            "eval_spec": result["eval_spec"],
+        }
+    )
+    Path(path).write_text(json.dumps(data, indent=2))
+    return data
+
+
+def replay_checkpoint_select(path: Path | str) -> dict:
+    """Re-run both evals of a :func:`save_checkpoint_select` file.
+
+    Returns the replayed selection eval and held-out eval next to the saved
+    ones; ``match`` is True when both reproduce game for game in wins.
+    """
+    _setup()
+    data = json.loads(Path(path).read_text())
+    spec, cp = data["eval_spec"], data["checkpoint"]
+    condition = data["condition"]
+
+    def agent(seed):
+        loaded = LinearQAgent.load(path, seed=seed)
+        loaded.training = False
+        return loaded
+
+    check_agent = agent(None)
+    check_agent.rng.setstate(_rng_state_from_json(cp["selection_rng_state"]))
+    check = greedy_eval(
+        check_agent,
+        condition,
+        spec["check_games_per_order"],
+        tuple(spec["check_opponent_seeds"]),
+        spec["check_space"],
+    )
+    holdout = greedy_eval(
+        agent(data["holdout_tiebreak_seed"]),
+        condition,
+        spec["holdout_games_per_order"],
+        tuple(spec["holdout_opponent_seeds"]),
+        spec["holdout_space"],
+    )
+    saved = data["final_eval"]
+    match = (check["wins"], check["games"]) == (
+        round(cp["selection_win_rate"] * cp["selection_games"]),
+        cp["selection_games"],
+    ) and holdout == saved
+    return {"selection": check, "holdout": holdout, "match": match}
+
+
+PROTOCOL = {
+    "weight_average": True,
+    "avg_beta": 0.0001,
+    "alpha": 0.01,
+    "epsilon": 0.1,
+    "alpha_decay": None,
+    "checkpoint_select": True,
+}
+
+
+def build_parser() -> ArgumentParser:
+    """The ``extended`` command line; its learner defaults are :data:`PROTOCOL`."""
     parser = ArgumentParser("Phase 0 extended 500-game trend run")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--games", type=int, default=500)
@@ -505,29 +727,64 @@ def main(argv=None) -> int:
         "--alpha_decay",
         type=float,
         default=None,
-        help="alpha decay rate (1/update_count scaling)",
+        help="alpha decay rate (1/update_count scaling); measured harmful, leave unset",
     )
     parser.add_argument(
         "--weight_average",
-        action="store_true",
-        help="enable weight averaging for evaluation",
+        action=BooleanOptionalAction,
+        default=PROTOCOL["weight_average"],
+        help="greedy play scores with the EMA of the weights (protocol: on)",
     )
     parser.add_argument(
-        "--avg_beta", type=float, default=0.001, help="EMA beta for weight averaging"
+        "--avg_beta",
+        type=float,
+        default=PROTOCOL["avg_beta"],
+        help="EMA beta for weight averaging (protocol 0.0001; item 42 used 0.001)",
+    )
+    parser.add_argument(
+        "--alpha",
+        type=float,
+        default=PROTOCOL["alpha"],
+        help="base step size (protocol 0.01; item 42 used 0.05)",
+    )
+    parser.add_argument(
+        "--epsilon",
+        type=float,
+        default=PROTOCOL["epsilon"],
+        help="(initial) exploration rate",
+    )
+    parser.add_argument(
+        "--epsilon_final",
+        type=float,
+        default=None,
+        help="epsilon schedule: fall linearly to this rate (default: no schedule)",
+    )
+    parser.add_argument(
+        "--epsilon_decay_games",
+        type=int,
+        default=0,
+        help="epsilon schedule: over this many training games",
     )
     parser.add_argument(
         "--checkpoint_select",
-        action="store_true",
-        help="also score the best checkpoint (by checkpoint eval) on the "
-        "held-out final-eval games",
+        action=BooleanOptionalAction,
+        default=PROTOCOL["checkpoint_select"],
+        help="score the best checkpoint (by checkpoint eval) on the held-out "
+        "final-eval games and save it as the delivered policy "
+        "(the Phase 0 protocol; on by default)",
     )
     parser.add_argument(
         "--checkpoint_ema",
         type=float,
         default=None,
-        help="also score an EMA across checkpoint weights with this rate",
+        help="also score an EMA across checkpoint weights with this rate "
+        "(not recommended: unsafe in Phase 1)",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     opp_seeds = tuple(range(args.opponent_seeds))
     results = []
@@ -548,6 +805,10 @@ def main(argv=None) -> int:
                 args.avg_beta,
                 args.checkpoint_select,
                 args.checkpoint_ema,
+                args.alpha,
+                args.epsilon,
+                args.epsilon_final,
+                args.epsilon_decay_games,
             ): (cond, seed)
             for cond in args.conditions
             for seed in args.seeds
@@ -562,6 +823,11 @@ def main(argv=None) -> int:
                 continue
             results.append(res)
             (args.out / f"{cond}-seed{seed}.json").write_text(json.dumps(res, indent=1))
+            if "checkpoint_select" in res:
+                (args.out / "weights").mkdir(exist_ok=True)
+                save_checkpoint_select(
+                    res, args.out / "weights" / f"{cond}-seed{seed}.select.json"
+                )
             fe = res["final_eval"]
             print(
                 f"{cond} seed {seed}: train {res['train_win_rate'][0]:.3f} "
