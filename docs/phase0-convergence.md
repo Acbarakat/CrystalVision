@@ -221,6 +221,9 @@ per condition, the last policy scores 0.859–0.945 and the selected policy
   hash-seed-0 run in **every field** except timing and provenance, including RNG
   states, per-checkpoint raw and played weights and the selected checkpoint
   (8 / 8).
+* **The committed defaults are the verified learner:** `extended` run with no
+  learner flags at `c06808f` reproduces BD seeds 1–3 `same_FFX` s1 and
+  `random_mono` s1 in every field (2 / 2).
 * **Tie-break RNG gap closed:** the learner's RNG state before the selected
   checkpoint's eval and before `final_eval` is saved. Item 42 could replay its saved
   checkpoint only to within one game; both scores now replay exactly. A unit test
