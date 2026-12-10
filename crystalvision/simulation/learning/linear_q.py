@@ -11,6 +11,7 @@ STABILIZATION:
 - Alpha decay: learning rate decreases over time to stabilize convergence
 - Every-visit MC update with gamma-discounted returns
 """
+
 from __future__ import annotations
 
 import json
@@ -68,7 +69,9 @@ class LinearQAgent:
         self.last_q: float | None = None
 
     # ------------------------------------------------------------------
-    def q_values(self, env, seat: int, avg_weights: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    def q_values(
+        self, env, seat: int, avg_weights: np.ndarray | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Compute Q-values using either actual or averaged weights."""
         base = state_features(env.game, seat)
         phis = np.stack(
