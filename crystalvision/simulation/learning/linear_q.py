@@ -142,12 +142,25 @@ class LinearQAgent:
     def weights_dict(self) -> dict[str, float]:
         return {name: float(v) for name, v in zip(FEATURE_NAMES, self.w)}
 
+    def weights_avg_dict(self) -> dict[str, float] | None:
+        """EMA weights by feature name, or None when averaging is off."""
+        if self.w_avg is None:
+            return None
+        return {name: float(v) for name, v in zip(FEATURE_NAMES, self.w_avg)}
+
     def save(self, path: Path | str) -> None:
+        """Write raw ``weights`` and the evaluation ``weights_avg``.
+
+        With ``weight_average`` on, evaluation uses ``w_avg``, so a
+        checkpoint that kept only the raw ``w`` cannot reproduce its win
+        rate.  ``weights_avg`` is ``null`` when averaging is off.
+        """
         Path(path).write_text(
             json.dumps(
                 {
                     "features": list(FEATURE_NAMES),
                     "weights": self.weights_dict(),
+                    "weights_avg": self.weights_avg_dict(),
                     "alpha": self.alpha,
                     "gamma": self.gamma,
                     "epsilon": self.epsilon,
@@ -169,4 +182,14 @@ class LinearQAgent:
         kwargs.setdefault("alpha_decay", data.get("alpha_decay"))
         kwargs.setdefault("weight_average", data.get("weight_average", False))
         kwargs.setdefault("avg_beta", data.get("avg_beta", 0.001))
-        return cls(weights=weights, **kwargs)
+        agent = cls(weights=weights, **kwargs)
+        # Restore the saved EMA.  Without one (a file from before
+        # ``weights_avg`` existed, or ``null`` because averaging was off)
+        # ``w_avg`` stays as built: None, or the raw ``w`` if the caller
+        # turns ``weight_average`` on.
+        saved_avg = data.get("weights_avg")
+        if agent.weight_average and saved_avg is not None:
+            agent.w_avg = np.array(
+                [saved_avg[n] for n in FEATURE_NAMES], dtype=np.float64
+            )
+        return agent

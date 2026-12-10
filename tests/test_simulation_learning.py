@@ -1,5 +1,6 @@
 """Phase 0 harness: info-set observation, selectors, base actions, learner."""
 
+import json
 import random
 from collections import Counter
 
@@ -29,7 +30,7 @@ from crystalvision.simulation.learning.decks import (
     random_opus1_deck,
     starter_decks,
 )
-from crystalvision.simulation.learning.features import FEATURE_SIZE, action_features
+from crystalvision.simulation.learning.features import FEATURE_NAMES, FEATURE_SIZE, action_features
 from crystalvision.simulation.learning.harness import evaluate, play_game, wilson
 from crystalvision.simulation.learning.linear_q import LinearQAgent
 from crystalvision.simulation.learning.policies import RandomPolicy
@@ -345,3 +346,87 @@ def test_same_seed_replays_identically_after_other_games(decks, tmp_path):
         )
     assert replay("again") == first
     assert first[1]
+
+
+def _averaged_learner():
+    learner = LinearQAgent(seed=0, weight_average=True, avg_beta=0.1)
+    learner.w = np.linspace(-0.5, 0.5, FEATURE_SIZE)
+    learner.w_avg = np.linspace(0.25, -0.25, FEATURE_SIZE)
+    return learner
+
+
+def test_save_load_roundtrips_raw_and_averaged_weights(tmp_path):
+    learner = _averaged_learner()
+    path = tmp_path / "w.json"
+    learner.save(path)
+    data = json.loads(path.read_text())
+    assert data["features"] == list(FEATURE_NAMES)
+    assert set(data["weights"]) == set(data["weights_avg"]) == set(FEATURE_NAMES)
+    assert data["weight_average"] is True and data["avg_beta"] == 0.1
+
+    loaded = LinearQAgent.load(path)
+    assert loaded.weight_average and loaded.avg_beta == 0.1
+    assert np.array_equal(loaded.w, learner.w)
+    assert np.array_equal(loaded.w_avg, learner.w_avg)
+    assert not np.array_equal(loaded.w, loaded.w_avg)
+
+
+def test_loaded_averaged_checkpoint_scores_with_saved_average(tmp_path):
+    """Evaluation reads w_avg, so a reload must score with the saved EMA."""
+    learner = _averaged_learner()
+    path = tmp_path / "w.json"
+    learner.save(path)
+    loaded = LinearQAgent.load(path)
+    loaded.training = False
+    phi = np.linspace(-1.0, 1.0, FEATURE_SIZE)
+    assert loaded.w_avg @ phi == pytest.approx(learner.w_avg @ phi)
+    assert loaded.w_avg @ phi != pytest.approx(loaded.w @ phi)
+
+
+def test_weights_avg_is_null_without_weight_average(tmp_path):
+    learner = LinearQAgent(seed=0)
+    assert learner.weights_avg_dict() is None
+    path = tmp_path / "w.json"
+    learner.save(path)
+    data = json.loads(path.read_text())
+    assert "weights_avg" in data and data["weights_avg"] is None
+    assert LinearQAgent.load(path).w_avg is None
+
+
+def test_load_old_checkpoint_without_weights_avg(tmp_path):
+    learner = _averaged_learner()
+    path = tmp_path / "w.json"
+    learner.save(path)
+    data = json.loads(path.read_text())
+    del data["weights_avg"]
+    path.write_text(json.dumps(data))
+    loaded = LinearQAgent.load(path)
+    assert loaded.weight_average
+    assert np.array_equal(loaded.w, learner.w)
+    assert np.array_equal(loaded.w_avg, learner.w)  # old behaviour
+
+
+def test_load_kwarg_can_override_weight_average(tmp_path):
+    learner = _averaged_learner()
+    path = tmp_path / "w.json"
+    learner.save(path)
+    assert LinearQAgent.load(path, weight_average=False).w_avg is None
+    # Saved without averaging, caller turns it on: EMA starts at raw w.
+    plain = LinearQAgent(seed=0)
+    plain.w = np.linspace(-0.5, 0.5, FEATURE_SIZE)
+    plain.save(path)
+    on = LinearQAgent.load(path, weight_average=True)
+    assert np.array_equal(on.w_avg, plain.w)
+
+
+def test_extended_job_reports_weights_avg():
+    from crystalvision.simulation.learning.extended import job
+
+    plain = job("same_FFX", 1, 2, 2, 1, 2, (0,), None)
+    assert plain["weights_avg"] is None
+    assert set(plain["weights"]) == set(FEATURE_NAMES)
+
+    res = job("same_FFX", 1, 2, 2, 1, 2, (0,), None, weight_average=True, avg_beta=0.5)
+    assert set(res["weights"]) == set(res["weights_avg"]) == set(FEATURE_NAMES)
+    assert all(np.isfinite(v) for v in res["weights_avg"].values())
+    assert res["weights_avg"] != res["weights"]

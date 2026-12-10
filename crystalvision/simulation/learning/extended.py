@@ -349,6 +349,8 @@ def job(condition, seed, games, block, check_games, eval_games, opp_seeds, traj_
         "aborted_crash_games": len(CRASHES),
         "crashes": CRASHES[:20],
         "weights": learner.weights_dict(),
+        # EMA weights used for evaluation when weight_average is on, else None.
+        "weights_avg": learner.weights_avg_dict(),
         "trajectories": [str(p) for p in logger.paths] if logger else [],
     }
 
