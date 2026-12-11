@@ -188,6 +188,9 @@ def make_learner(arm, seed, phase0_w, args):
         alpha_decay=None,
         weight_average=True,
         avg_beta=args.avg_beta,
+        # The separate TD(lambda) track sets this; every other caller
+        # (Phase 1/G/G2) gets the Monte Carlo learner unchanged.
+        td_lambda=getattr(args, "td_lambda", None),
     )
     if arm == "base21":
         return Base21Agent(weights=phase0_w, **kwargs)
@@ -216,6 +219,7 @@ def snapshot(arm, learner, w, w_avg):
         alpha_decay=learner.alpha_decay,
         weight_average=True,
         avg_beta=learner.avg_beta,
+        td_lambda=getattr(learner, "td_lambda", None),
     )
     agent.w_avg = np.asarray(w_avg, dtype=np.float64).copy()
     return agent

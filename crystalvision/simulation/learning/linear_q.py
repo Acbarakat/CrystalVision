@@ -6,6 +6,15 @@ action are not learned from. After a game, each recorded decision's
 target is ``gamma ** (steps to end) * reward`` with reward +1 win, -1 loss,
 0 draw; weights move by a normalised LMS step toward it.
 
+TD(LAMBDA): with ``td_lambda`` set (the separate new-learner track's
+``learning.phase_td`` runner, lambda 0.8 there), the Monte Carlo target
+is replaced by the offline lambda-return over the same recorded
+decision sequence: targets are computed once at game end from the
+pre-update weights, then the same normalised LMS steps (and weight
+averaging) are applied in the same order. ``td_lambda=1`` reproduces
+the Monte Carlo targets exactly and ``td_lambda=0`` is the one-step
+TD target. The default ``td_lambda=None`` is the Monte Carlo learner.
+
 STABILIZATION (all opt-in; the defaults reproduce the original learner):
 - Weight averaging: maintain running average of weights for evaluation
 - Alpha decay: learning rate decreases over time (measured harmful in
@@ -42,8 +51,12 @@ class LinearQAgent:
         avg_beta: float = 0.001,
         epsilon_final: float | None = None,
         epsilon_decay_games: int = 0,
+        td_lambda: float | None = None,
     ) -> None:
+        if td_lambda is not None and not 0.0 <= td_lambda <= 1.0:
+            raise ValueError("td_lambda must be None or within [0, 1]")
         self.rng = random.Random(seed)
+        self.td_lambda = td_lambda
         self.alpha = alpha
         self.gamma = gamma
         self.epsilon = epsilon
@@ -136,8 +149,38 @@ class LinearQAgent:
                 self._average_weights()
         return index
 
+    @staticmethod
+    def _lambda_return_targets(q_values, reward: float, gamma: float, lam: float):
+        """Offline TD(lambda) targets for one recorded episode.
+
+        ``q_values[k]`` is Q of the k-th recorded decision under the
+        pre-update weights. Intermediate rewards are 0 and the terminal
+        reward arrives after the last decision, so the n-step return
+        from decision ``k`` (``m = steps - k`` decisions remain) is
+        ``gamma ** n * q_values[k + n]`` for ``n < m`` and
+        ``gamma ** (m - 1) * reward`` for ``n == m``. The lambda-return
+        weights these by ``(1 - lam) * lam ** (n - 1)`` and
+        ``lam ** (m - 1)`` respectively (weights sum to 1).
+        """
+        steps = len(q_values)
+        targets = []
+        for k in range(steps):
+            m = steps - k
+            boot = sum(
+                (lam ** (n - 1)) * (gamma**n) * q_values[k + n] for n in range(1, m)
+            )
+            targets.append(
+                (1.0 - lam) * boot + (lam ** (m - 1)) * (gamma ** (m - 1)) * reward
+            )
+        return targets
+
     def observe_outcome(self, reward: float) -> float:
-        """Monte Carlo update at game end; returns the mean |TD error|."""
+        """Monte Carlo update at game end; returns the mean |TD error|.
+
+        With ``td_lambda`` set the per-decision target is the offline
+        lambda-return (:meth:`_lambda_return_targets`) instead of the
+        Monte Carlo return; the update itself is unchanged.
+        """
         if not self.training or not self._episode:
             self._episode = []
             return 0.0
@@ -148,9 +191,15 @@ class LinearQAgent:
             # Decay: alpha / (1 + beta * update_count)
             current_alpha = self.alpha / (1.0 + self.avg_beta * self.update_count)
         steps = len(self._episode)
+        if self.td_lambda is None:
+            targets = [(self.gamma ** (steps - 1 - k)) * reward for k in range(steps)]
+        else:
+            q0 = [float(phi @ self.w) for phi in self._episode]
+            targets = self._lambda_return_targets(
+                q0, reward, self.gamma, self.td_lambda
+            )
         errors = []
-        for k, phi in enumerate(self._episode):
-            target = (self.gamma ** (steps - 1 - k)) * reward
+        for phi, target in zip(self._episode, targets):
             error = target - float(phi @ self.w)
             self.w += current_alpha * error * phi / max(1.0, float(phi @ phi))
             # Update weight averaging after each weight update
@@ -199,6 +248,7 @@ class LinearQAgent:
                     "avg_beta": self.avg_beta,
                     "epsilon_final": self.epsilon_final,
                     "epsilon_decay_games": self.epsilon_decay_games,
+                    "td_lambda": self.td_lambda,
                 },
                 indent=2,
             )
@@ -221,6 +271,7 @@ class LinearQAgent:
         kwargs.setdefault("avg_beta", data.get("avg_beta", 0.001))
         kwargs.setdefault("epsilon_final", data.get("epsilon_final"))
         kwargs.setdefault("epsilon_decay_games", data.get("epsilon_decay_games", 0))
+        kwargs.setdefault("td_lambda", data.get("td_lambda"))
         agent = cls(weights=weights, **kwargs)
         # Restore the saved EMA.  Without one (a file from before
         # ``weights_avg`` existed, or ``null`` because averaging was off)
