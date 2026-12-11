@@ -1485,6 +1485,31 @@ class FFTCGRender:
         return badge_width
 
     @cache
+    def get_inspection_card_image(self, card_code: str, height: int) -> pygame.Surface:
+        """Cache an inspection-sized card surface scaled from the full artwork.
+
+        For enlarged inspection (hover previews, the interactive detail
+        panel) the image is always scaled directly from the full-resolution
+        artwork (``data/img``) when it exists -- never upscaled from the
+        board thumbnail -- whatever the display height. Without artwork the
+        placeholder is drawn natively at ``height``; if only the thumbnail
+        exists it is the best available source. The returned surface is
+        shared and must be treated as immutable. Only call this for a card
+        whose identity the viewer may see.
+        """
+        source = self.get_full_card_source(card_code)
+        if source is None:
+            thumb_path = os.path.join(self.card_image_dir, f"{card_code}_eg.jpg")
+            if os.path.exists(thumb_path):
+                source = self.get_card_source(card_code)
+            else:
+                return self.get_placeholder_image(card_code, height)
+        ratio = height / source.get_height()
+        return pygame.transform.smoothscale(
+            source, (max(1, int(source.get_width() * ratio)), height)
+        )
+
+    @cache
     def get_scaled_card_image(self, card_code: str, height: int) -> pygame.Surface:
         """Cache the display-sized card surface used by engine board rows.
 
@@ -1496,17 +1521,7 @@ class FFTCGRender:
         source.
         """
         if height > self.tile_size:
-            source = self.get_full_card_source(card_code)
-            if source is None:
-                thumb_path = os.path.join(self.card_image_dir, f"{card_code}_eg.jpg")
-                if os.path.exists(thumb_path):
-                    source = self.get_card_source(card_code)
-                else:
-                    return self.get_placeholder_image(card_code, height)
-            ratio = height / source.get_height()
-            return pygame.transform.smoothscale(
-                source, (max(1, int(source.get_width() * ratio)), height)
-            )
+            return self.get_inspection_card_image(card_code, height)
         img = self.get_card_image(card_code)
         ratio = height / img.get_height()
         return pygame.transform.smoothscale(

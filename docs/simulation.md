@@ -305,7 +305,8 @@ power, element or artwork. It uses the bundled artwork
 `crystalvision/simulation/assets/card_back/card-back.jpg` (center-cropped to
 the board card aspect, never distorted; see `SOURCE.md` there), falling back
 to a generated text-free back if the file is missing or unreadable. Hidden card codes never reach `get_card_image`,
-`get_scaled_card_image`, `get_card_source`, `get_placeholder_image` (which
+`get_scaled_card_image`, `get_inspection_card_image`, `get_card_source`,
+`get_placeholder_image` (which
 prints the code), cost icons or text rendering, so they cannot appear in
 image-cache keys or pixels, and they never get hover hit rects. Under
 persist only the viewer's known cards get images, text and hover.
@@ -328,7 +329,11 @@ every viewer.
   omitted argument keeps the renderer's current value.
 - `PygameUI(..., reveal_all=None, reveal_mode=None)`: forget, with the
   viewer always `human_player`. The action panel and selected-card detail
-  are drawn only while the human seat decides.
+  are drawn only while the human seat decides. That detail shows the
+  selected card's image beside its printed text and any effects currently
+  applied to it; the image is scaled from the full-resolution artwork
+  (`FFTCGRender.get_inspection_card_image`, thumbnail/placeholder fallback)
+  and is gated exactly like the detail text.
 - PettingZoo `env(..., reveal_all=False, viewer=None)`: each frame is drawn
   for the seat of the agent selected to act, or a fixed `viewer` (seat
   index or agent name), in that seat's mode. Every seat defaults to forget.

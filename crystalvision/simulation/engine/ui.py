@@ -40,6 +40,9 @@ ROW_HEIGHT = 28
 GROUP_HEADER_HEIGHT = 22
 PANEL_WIDTH = 900
 PANEL_MARGIN = 40
+DETAIL_IMAGE_HEIGHT = 170
+DETAIL_IMAGE_GAP = 12
+DETAIL_MIN_TEXT_WIDTH = 160
 
 GROUP_PLAY = "Play from hand"
 GROUP_ACTIVATE = "Activate ability"
@@ -312,6 +315,9 @@ class PygameUI:
         )
         # Hover inspection (issue #20): read-only, never touches selection.
         self.hover_card = None
+        # Rect of the selected-action detail image from the latest panel
+        # draw (None when the detail shows no card image).
+        self.last_detail_image_rect = None
         # Screen areas drawn over the board this frame (action panel,
         # dialogues); cards underneath them are not hoverable.
         self.overlay_rects: list = []
@@ -454,18 +460,38 @@ class PygameUI:
         pygame = self.renderer.pygame
         screen = self.renderer.inner.screen
         width, height = screen.get_size()
+        self.last_detail_image_rect = None
 
         groups = group_actions(self.game, actions)
         list_height = len(actions) * ROW_HEIGHT + len(groups) * GROUP_HEADER_HEIGHT
         panel_width = min(PANEL_WIDTH, width - 2 * PANEL_MARGIN)
         detail_markup = self._detail_markup(actions)
+        # The selected card's image sits beside its printed text and applied
+        # effects in the pinned detail section. Reserved only when the text
+        # column stays readable; the card is gated exactly like the detail
+        # text (see _detail_card_for_image).
+        detail_card = self._detail_card_for_image(actions) if detail_markup else None
+        detail_image = None
+        detail_text_width = panel_width - 32
+        if detail_card is not None:
+            candidate = self.renderer.inner.get_inspection_card_image(
+                detail_card.code, DETAIL_IMAGE_HEIGHT
+            )
+            if (
+                candidate.get_width() + DETAIL_IMAGE_GAP + DETAIL_MIN_TEXT_WIDTH
+                <= detail_text_width
+            ):
+                detail_image = candidate
+                detail_text_width -= candidate.get_width() + DETAIL_IMAGE_GAP
         detail_needed = (
-            self._measure_markup(detail_markup[0], panel_width - 32, 18)
-            + self._measure_markup(detail_markup[1], panel_width - 32, 16)
+            self._measure_markup(detail_markup[0], detail_text_width, 18)
+            + self._measure_markup(detail_markup[1], detail_text_width, 16)
             + 18
             if detail_markup
             else 0
         )
+        if detail_image is not None:
+            detail_needed = max(detail_needed, DETAIL_IMAGE_HEIGHT + 8)
         panel_height = min(
             height - 2 * PANEL_MARGIN,
             list_height + 60 + detail_needed + (20 if self.game.state.stack else 0),
@@ -570,12 +596,29 @@ class PygameUI:
                     previous_clip
                 )
             )
+            text_x = x + 16
+            if detail_image is not None:
+                image_h = min(DETAIL_IMAGE_HEIGHT, max(1, detail_height - 8))
+                image = (
+                    detail_image
+                    if image_h == DETAIL_IMAGE_HEIGHT
+                    else self.renderer.inner.get_inspection_card_image(
+                        detail_card.code, image_h
+                    )
+                )
+                image_rect = pygame.Rect(
+                    x + 16, detail_y + 4, image.get_width(), image.get_height()
+                )
+                screen.blit(image, image_rect.topleft)
+                pygame.draw.rect(screen, (245, 220, 150), image_rect, 1)
+                self.last_detail_image_rect = image_rect
+                text_x += detail_image.get_width() + DETAIL_IMAGE_GAP
             header_height = (
                 self.renderer.inner.render_fftcg_markup(
                     header_markup,
-                    x + 16,
+                    text_x,
                     detail_y,
-                    max_width=panel_width - 32,
+                    max_width=detail_text_width,
                     size=18,
                     color=(230, 190, 80),
                 )
@@ -583,9 +626,9 @@ class PygameUI:
             )
             self.renderer.inner.render_fftcg_markup(
                 text,
-                x + 16,
+                text_x,
                 detail_y + max(22, header_height + 4),
-                max_width=panel_width - 32,
+                max_width=detail_text_width,
                 size=16,
                 color=(210, 210, 215),
             )
@@ -634,6 +677,24 @@ class PygameUI:
         while text and font.size(text + "...")[0] > max_width:
             text = text[:-1]
         return text.rstrip() + "..."
+
+    def _detail_card_for_image(self, actions: Sequence[Action]):
+        """Card whose image may be drawn beside the selected-action detail.
+
+        Gated exactly like the detail text itself: only while the deciding
+        seat is the viewer (or reveal-all, the explicit debug opt-in), and
+        never for a face-down card. Returns None (no image at all, not even
+        a placeholder lookup) for any other case.
+        """
+        if not 0 <= self.selected < len(actions) or not self._may_show_actions():
+            return None
+        try:
+            card = self._card_for_action(actions[self.selected])
+        except (ValueError, AttributeError, IndexError):
+            return None
+        if card is None or getattr(card, "face_down", False):
+            return None
+        return card
 
     def _card_for_action(self, action: Action):
         player = self.game.active_player()
