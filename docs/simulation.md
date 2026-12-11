@@ -334,6 +334,14 @@ every viewer.
   applied to it; the image is scaled from the full-resolution artwork
   (`FFTCGRender.get_inspection_card_image`, thumbnail/placeholder fallback)
   and is gated exactly like the detail text.
+  The payment picker (Backup / Hand sources, then the CP to spend) shows
+  the highlighted source card the same way: its image, printed text and any
+  effects currently applied to it (Backups only) in a column beside the rows.
+  The card must pass the shared visibility policy for the viewer
+  (`human_player`) in the UI's reveal mode: the viewer's own Hand, a face-up
+  Backup, a Hand card seen under persist, or anything under reveal-all;
+  face-down cards and other seats' unseen Hand cards get no image, text or
+  image lookup. The column is dropped on panels too small to hold it.
 - PettingZoo `env(..., reveal_all=False, viewer=None)`: each frame is drawn
   for the seat of the agent selected to act, or a fixed `viewer` (seat
   index or agent name), in that seat's mode. Every seat defaults to forget.

@@ -43,6 +43,11 @@ PANEL_MARGIN = 40
 DETAIL_IMAGE_HEIGHT = 170
 DETAIL_IMAGE_GAP = 12
 DETAIL_MIN_TEXT_WIDTH = 160
+# Payment picker side column: the highlighted source card's image and text.
+PAYMENT_SIDE_WIDTH = 270
+PAYMENT_SIDE_GAP = 12
+PAYMENT_MIN_ROW_WIDTH = 360
+PAYMENT_MIN_SIDE_HEIGHT = 100
 
 GROUP_PLAY = "Play from hand"
 GROUP_ACTIVATE = "Activate ability"
@@ -318,6 +323,9 @@ class PygameUI:
         # Rect of the selected-action detail image from the latest panel
         # draw (None when the detail shows no card image).
         self.last_detail_image_rect = None
+        # Rect of the payment picker's source-card image from its latest
+        # draw (None when the highlighted row shows no card image).
+        self.last_payment_image_rect = None
         # Screen areas drawn over the board this frame (action panel,
         # dialogues); cards underneath them are not hoverable.
         self.overlay_rects: list = []
@@ -1246,6 +1254,120 @@ class PygameUI:
                     if rect.collidepoint(event.pos):
                         return choices[index]
 
+    def _payment_card_for_image(self, player_index: int, row: dict | None):
+        """Card of a highlighted payment row, only if the viewer may see it.
+
+        Uses the shared visibility policy (``card_visible``) in this UI's
+        reveal mode for the viewer (``human_player``): a Hand card is the
+        viewer's own (or, under persist, one the viewer saw), a Backup is
+        public unless face down. Anything else -- another seat's hand,
+        a face-down card, a row with no card -- yields None, so no image,
+        placeholder lookup or card text is produced for it.
+        """
+        from ..render import HIDDEN_ZONES, card_visible, known_card_ids
+
+        card = None if row is None else row.get("card")
+        if card is None or getattr(card, "face_down", False):
+            return None
+        zone = row.get("zone")
+        known = frozenset()
+        if self.reveal_mode == "persist" and zone in HIDDEN_ZONES:
+            known = known_card_ids(
+                self.game.state.players[player_index], zone, self.human_player
+            )
+        if not card_visible(
+            player_index,
+            zone,
+            viewer=self.human_player,
+            card=card,
+            reveal_mode=self.reveal_mode,
+            known=known,
+        ):
+            return None
+        return card
+
+    def _payment_side(
+        self,
+        player_index: int,
+        row: dict | None,
+        panel_x: int,
+        panel_y: int,
+        panel_width: int,
+        panel_height: int,
+    ) -> dict | None:
+        """Layout of the payment picker's card column, or None for none.
+
+        The column (image above the card's printed text and any applied
+        effects) sits right of the rows, above the hint lines. It is dropped
+        when the rows would get too narrow or the panel is too short.
+        """
+        self.last_payment_image_rect = None
+        card = self._payment_card_for_image(player_index, row)
+        if card is None:
+            return None
+        if panel_width - 24 - PAYMENT_SIDE_WIDTH - PAYMENT_SIDE_GAP < (
+            PAYMENT_MIN_ROW_WIDTH
+        ):
+            return None
+        top = panel_y + 48
+        bottom = panel_y + panel_height - 76  # clear of the error and hint lines
+        if bottom - top < PAYMENT_MIN_SIDE_HEIGHT:
+            return None
+        image_h = min(DETAIL_IMAGE_HEIGHT, bottom - top - 40)
+        image = self.renderer.inner.get_inspection_card_image(card.code, image_h)
+        if image.get_width() > PAYMENT_SIDE_WIDTH:
+            return None
+        element = card.element or "Colorless"
+        markup = (
+            f"{card.code} {card.name} - {card.card_type} {element} "
+            f"cost {card.cost} power {card.power}",
+            (card.text or "(no effect text)")
+            + self._effects_markup(row.get("permanent")),
+        )
+        return {
+            "image": image,
+            "markup": markup,
+            "x": panel_x + panel_width - 12 - PAYMENT_SIDE_WIDTH,
+            "top": top,
+            "bottom": bottom,
+        }
+
+    def _draw_payment_side(self, side: dict) -> None:
+        pygame = self.renderer.pygame
+        screen = self.renderer.inner.screen
+        image = side["image"]
+        image_rect = pygame.Rect(
+            side["x"], side["top"], image.get_width(), image.get_height()
+        )
+        screen.blit(image, image_rect.topleft)
+        pygame.draw.rect(screen, (245, 220, 150), image_rect, 1)
+        self.last_payment_image_rect = image_rect
+        header, text = side["markup"]
+        previous_clip = screen.get_clip()
+        text_y = image_rect.bottom + 6
+        screen.set_clip(
+            pygame.Rect(
+                side["x"], text_y, PAYMENT_SIDE_WIDTH, side["bottom"] - text_y
+            ).clip(previous_clip)
+        )
+        header_height = self.renderer.inner.render_fftcg_markup(
+            header,
+            side["x"],
+            text_y,
+            max_width=PAYMENT_SIDE_WIDTH,
+            size=15,
+            color=(230, 190, 80),
+        )
+        self.renderer.inner.render_fftcg_markup(
+            text,
+            side["x"],
+            text_y + max(18, header_height + 4),
+            max_width=PAYMENT_SIDE_WIDTH,
+            size=14,
+            color=(210, 210, 215),
+        )
+        screen.set_clip(previous_clip)
+
     def _payment_picker(self, action: PlayCard | ActivateAbility) -> Payment | None:
         """Let the human declare CP sources and then select the CP to spend."""
         game = self.game
@@ -1275,6 +1397,9 @@ class PygameUI:
                     "index": index,
                     "elements": backup.card.elements,
                     "label": f"Backup {index + 1} {backup.card.code}",
+                    "card": backup.card,
+                    "zone": "backups",
+                    "permanent": backup,
                 }
             )
         for index, card in enumerate(player.hand):
@@ -1286,6 +1411,8 @@ class PygameUI:
                     "index": index,
                     "elements": card.elements,
                     "label": f"Discard hand {index + 1} {card.code}",
+                    "card": card,
+                    "zone": "hand",
                 }
             )
         if spec.special_discard_name is not None:
@@ -1300,6 +1427,8 @@ class PygameUI:
                             "index": index,
                             "elements": (),
                             "label": f"Special cost: discard {card.code} {card.name}",
+                            "card": card,
+                            "zone": "hand",
                         }
                     )
         elif spec.special_discard_code is not None:
@@ -1314,6 +1443,8 @@ class PygameUI:
                             "index": index,
                             "elements": (),
                             "label": f"Special cost: discard {card.code} {card.name}",
+                            "card": card,
+                            "zone": "hand",
                         }
                     )
 
@@ -1328,6 +1459,9 @@ class PygameUI:
                             f"Sacrifice backup {index + 1} "
                             f"{backup.card.code} {backup.card.name}"
                         ),
+                        "card": backup.card,
+                        "zone": "backups",
+                        "permanent": backup,
                     }
                 )
 
@@ -1340,6 +1474,8 @@ class PygameUI:
                             "index": index,
                             "elements": (),
                             "label": f"Cost: discard {card.code} {card.name}",
+                            "card": card,
+                            "zone": "hand",
                         }
                     )
 
@@ -1371,16 +1507,16 @@ class PygameUI:
                     continue
                 element = declarations[(kind, index)]
                 amount = 1 if kind == "backup" else game.rules.cp_per_discard
+                source_row = next(
+                    row
+                    for row in source_rows
+                    if row["kind"] == kind and row["index"] == index
+                )
                 tokens.extend(
                     {
                         "element": element,
-                        "source": source_rows[
-                            next(
-                                row_index
-                                for row_index, row in enumerate(source_rows)
-                                if row["kind"] == kind and row["index"] == index
-                            )
-                        ]["label"],
+                        "source": source_row["label"],
+                        "source_row": source_row,
                         "number": token_index + 1,
                     }
                     for token_index in range(amount)
@@ -1403,6 +1539,17 @@ class PygameUI:
             )
             start = max(0, min(selected - visible_rows + 1, len(rows) - visible_rows))
             self.payment_row_rects = []
+            side = self._payment_side(
+                player_index,
+                rows[selected] if 0 <= selected < len(rows) else None,
+                panel_x,
+                panel_y,
+                panel_width,
+                panel_height,
+            )
+            row_width = panel_width - 24
+            if side is not None:
+                row_width -= PAYMENT_SIDE_WIDTH + PAYMENT_SIDE_GAP
             for visible_index, row_index in enumerate(
                 range(start, min(start + visible_rows, len(rows)))
             ):
@@ -1410,15 +1557,18 @@ class PygameUI:
                 rect = pygame.Rect(
                     panel_x + 12,
                     panel_y + 48 + visible_index * row_height,
-                    panel_width - 24,
+                    row_width,
                     row_height,
                 )
                 self.payment_row_rects.append((row_index, rect))
                 if selected == row_index:
                     pygame.draw.rect(screen, (70, 110, 150), rect, border_radius=4)
-                self.renderer.inner.blit_text(
-                    row["label"], rect.x + 8, rect.y + 4, size=17
-                )
+                label = row["label"]
+                if side is not None:
+                    label = self._fit_text(label, rect.w - 16, 17)
+                self.renderer.inner.blit_text(label, rect.x + 8, rect.y + 4, size=17)
+            if side is not None:
+                self._draw_payment_side(side)
             hint_y = panel_y + panel_height - 52
             if page_error:
                 self.renderer.inner.blit_text(
@@ -1469,7 +1619,12 @@ class PygameUI:
                         "label": (
                             f"[{'x' if index in selected_tokens else ' '}] Spend "
                             f"{token['element']} CP from {token['source']}"
-                        )
+                        ),
+                        **{
+                            key: token["source_row"][key]
+                            for key in ("card", "zone", "permanent")
+                            if key in token["source_row"]
+                        },
                     }
                     for index, token in enumerate(tokens)
                 ]
