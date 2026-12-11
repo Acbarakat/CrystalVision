@@ -92,6 +92,19 @@ try:
 except ImportError:  # lupa (simulation group) is not installed: no card scripts
     _get_registry = None
 
+
+def _power_grants_nonnegative() -> bool:
+    """Whether no continuous power grant can lower a Forward's power.
+
+    Then current power is at least printed (or overriding) power plus the
+    temporary bonus. Without scripts there are no grants at all. A registry
+    that does not report the check is treated as possibly negative.
+    """
+    if _get_registry is None:
+        return True
+    return getattr(_get_registry(), "power_grants_nonnegative", False)
+
+
 LIGHT_DARK = {"Light", "Dark"}
 # Elements a Backup that "can produce CP of any Element" offers (not Light/Dark).
 ANY_CP_ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
@@ -1493,6 +1506,39 @@ class Game:
         for index in payment.backups:
             player.backups[index].dull = True
 
+    @staticmethod
+    def _spend_options(
+        generated: list[str], needed, spec: PaymentSpec, required_total: int
+    ) -> tuple[tuple[str, ...], ...]:
+        """Distinct sorted spends of ``generated`` CP, in first-seen order.
+
+        Empty when ``generated`` holds fewer of a named Element than the
+        cost requires (``needed``: element/count pairs).
+        """
+        if any(generated.count(element) < count for element, count in needed):
+            return ()
+        if spec.x_cost:
+            spend_sizes = range(
+                required_total,
+                min(
+                    len(generated),
+                    required_total
+                    + (spec.x_max if spec.x_max is not None else len(generated)),
+                )
+                + 1,
+            )
+        else:
+            spend_sizes = (required_total,)
+        # First-seen order: a set's iteration order follows the per-process
+        # str hash seed.
+        return tuple(
+            dict.fromkeys(
+                tuple(sorted(generated[token] for token in token_ids))
+                for size in spend_sizes
+                for token_ids in itertools.combinations(range(len(generated)), size)
+            )
+        )
+
     def payment_options_for_spec(
         self,
         spec: PaymentSpec,
@@ -1520,7 +1566,7 @@ class Game:
         discards = [
             index
             for index, card in enumerate(player.hand)
-            if index != spec.excluded_hand and not set(card.elements) & LIGHT_DARK
+            if index != spec.excluded_hand and LIGHT_DARK.isdisjoint(card.elements)
         ]
         special_indices = (
             [
@@ -1546,36 +1592,48 @@ class Game:
         options: list[Payment] = []
         if not (special_indices and sacrifice_indices and cost_discard_indices):
             return options  # a required non-CP cost has no candidate
-        # Memoize per-backup data that cannot change during this call:
-        # avoids recomputing _script_flag + elements_of inside nested
-        # itertools.combinations/products (which re-scan per generated combo).
-        backup_any_element = {
-            index: self._script_flag(player.backups[index], "backup_any_element")
-            for index in backups
-        }
-        backup_element_options = {
-            index: (
-                ANY_CP_ELEMENTS
-                if backup_any_element[index]
-                else self.elements_of(player.backups[index])
-            )
-            for index in backups
-        }
         cp_per_discard = self.rules.cp_per_discard
         required_total = spec.required_total
         # Generated CP depends only on how many sources are used (a discard
         # adds cp_per_discard CP of any of its Elements). Except for X costs
         # and extra-source listings it must be required_total or one more.
         per_discard = max(cp_per_discard, 0)
+        if required_total > len(backups) + per_discard * len(discards):
+            # Every source together falls short of the cost, so no Backup
+            # count below has a feasible discard count: nothing to list.
+            return options
+        # Memoize per-backup data that cannot change during this call, read
+        # on each Backup's first use: avoids recomputing _script_flag +
+        # elements_of inside nested itertools.combinations/products (which
+        # re-scan per generated combo), and skips them for Backups the call
+        # never reaches (a payment without them can settle a limit=1 check).
+        backup_element_options: dict[int, tuple[str, ...]] = {}
+
+        def element_options(index: int) -> tuple[str, ...]:
+            found = backup_element_options.get(index)
+            if found is None:
+                backup = player.backups[index]
+                found = backup_element_options[index] = (
+                    ANY_CP_ELEMENTS
+                    if self._script_flag(backup, "backup_any_element")
+                    else self.elements_of(backup)
+                )
+            return found
+
         max_generated = (
             None if include_extra_sources or spec.x_cost else required_total + 1
         )
         # Spent CP is part of the generated CP, so the generated CP must hold
         # at least as many of each named Element as the cost requires.
-        needed = Counter(
-            element for element in spec.required_elements if element != "any"
-        ).items()
+        needed_counts: dict[str, int] = {}
+        for element in spec.required_elements:
+            if element != "any":
+                needed_counts[element] = needed_counts.get(element, 0) + 1
+        needed = needed_counts.items()
         covers: dict[tuple[str, ...], bool] = {}
+        # The spend options depend only on the generated CP sequence (the
+        # spec is fixed for the call); () when it lacks a named Element.
+        spent_by_generated: dict[tuple[str, ...], tuple[tuple[str, ...], ...]] = {}
         seen: set[Payment] = set()
         for backup_count in range(len(backups) + 1):
             if max_generated is not None and backup_count > max_generated:
@@ -1591,7 +1649,7 @@ class Game:
                 continue
             for backup_indices in itertools.combinations(backups, backup_count):
                 for backup_elements in itertools.product(
-                    *(backup_element_options[index] for index in backup_indices)
+                    *(element_options(index) for index in backup_indices)
                 ):
                     for discard_count in discard_counts:
                         for discard_indices in itertools.combinations(
@@ -1606,38 +1664,14 @@ class Game:
                                 generated = list(backup_elements)
                                 for element in discard_elements:
                                     generated.extend([element] * cp_per_discard)
-                                if any(
-                                    generated.count(element) < count
-                                    for element, count in needed
-                                ):
-                                    continue
-                                if spec.x_cost:
-                                    spend_sizes = range(
-                                        required_total,
-                                        min(
-                                            len(generated),
-                                            required_total
-                                            + (
-                                                spec.x_max
-                                                if spec.x_max is not None
-                                                else len(generated)
-                                            ),
-                                        )
-                                        + 1,
+                                generated_key = tuple(generated)
+                                spent_options = spent_by_generated.get(generated_key)
+                                if spent_options is None:
+                                    spent_options = spent_by_generated[
+                                        generated_key
+                                    ] = self._spend_options(
+                                        generated, needed, spec, required_total
                                     )
-                                else:
-                                    spend_sizes = (required_total,)
-                                # First-seen order: a set's iteration order
-                                # follows the per-process str hash seed.
-                                spent_options = dict.fromkeys(
-                                    tuple(
-                                        sorted(generated[token] for token in token_ids)
-                                    )
-                                    for size in spend_sizes
-                                    for token_ids in itertools.combinations(
-                                        range(len(generated)), size
-                                    )
-                                )
                                 for spent_cp in spent_options:
                                     covered = covers.get(spent_cp)
                                     if covered is None:
@@ -2373,7 +2407,9 @@ class Game:
                 self._priority_pass(seat)
                 continue
             actions = self.legal_actions()
-            if actions == [Pass()]:
+            # Same test as ``actions == [Pass()]`` (dataclass equality needs
+            # the exact class), without building a Pass for each check.
+            if len(actions) == 1 and type(actions[0]) is Pass:
                 self._priority_pass(seat)
                 continue
             # The decision is settled on this exact state: keep the list for
@@ -3551,16 +3587,35 @@ class Game:
         # repeat while those breaks produce new rule processes.
         while not self.over:
             players = self.state.players
+            turn = self.state.turn
+            # When no continuous power grant is negative (every shipped
+            # script; the registry checks on load), current power is at least
+            # ``permanent.power`` (printed or overriding power plus temporary
+            # bonus). A permanent whose ``power`` already exceeds its damage
+            # then cannot be broken, so its grants need not be read: the same
+            # verdict as _is_broken, which nearly every permanent gets this way.
             # The scan only reads the board, so each side's power grant
-            # sources are looked up once for all of its Forwards.
-            sources = [self._continuous_power_sources(player) for player in players]
-            batch = [
-                (index, permanent)
-                for index, player in enumerate(players)
-                for permanent in self._all_permanents(player)
-                if self._is_broken(permanent, sources)
-                and permanent.cannot_break_turn != self.state.turn
-            ]
+            # sources are looked up at most once, when a permanent first needs
+            # its exact power.
+            floor_settles = _power_grants_nonnegative()
+            sources = None
+            batch = []
+            for index, player in enumerate(players):
+                for permanent in self._all_permanents(player):
+                    damage = permanent.damage
+                    if damage <= 0 and not permanent.is_forward:
+                        continue  # never broken (_is_broken's first case)
+                    if floor_settles and permanent.power > max(damage, 0):
+                        continue  # power > damage >= 0: not broken
+                    if sources is None:
+                        sources = [
+                            self._continuous_power_sources(side) for side in players
+                        ]
+                    if (
+                        self._is_broken(permanent, sources)
+                        and permanent.cannot_break_turn != turn
+                    ):
+                        batch.append((index, permanent))
             if not batch:
                 break
             previous = self.rule_process_leavers

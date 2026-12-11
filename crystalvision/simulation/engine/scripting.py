@@ -230,7 +230,22 @@ class LuaCardRegistry:
                         f"Duplicate card script for {script.code}: {path.name}"
                     )
                 scripts[script.code] = script
+        # First ability per id, in the order activated_by_id reports.
+        abilities_by_id: dict[str, LuaActivatedAbility] = {}
+        for script in scripts.values():
+            for ability in (
+                (script.activated,) if script.activated is not None else ()
+            ) + script.extra_activated:
+                abilities_by_id.setdefault(ability.id, ability)
         self._scripts = scripts
+        self._abilities_by_id = abilities_by_id
+        # Read by the rules engine's break check: when no grant is negative,
+        # printed power plus temporary bonus is a floor on current power.
+        self.power_grants_nonnegative = all(
+            grant.amount >= 0
+            for script in scripts.values()
+            for grant in script.power_grants
+        )
 
     def load_script(self, path: Path) -> CardScript:
         source = path.read_text(encoding="utf-8").replace("\x00", "")
@@ -375,13 +390,8 @@ class LuaCardRegistry:
         return script.activated if script else None
 
     def activated_by_id(self, ability_id: str) -> LuaActivatedAbility | None:
-        for script in self._scripts.values():
-            for ability in (
-                (script.activated,) if script.activated is not None else ()
-            ) + script.extra_activated:
-                if ability.id == ability_id:
-                    return ability
-        return None
+        """The first loaded ability with this id (scripts in load order)."""
+        return self._abilities_by_id.get(ability_id)
 
     def activations(self, code: str) -> tuple[LuaActivatedAbility, ...]:
         script = self.get(code)

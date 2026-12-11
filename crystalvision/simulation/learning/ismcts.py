@@ -135,6 +135,25 @@ def _unique_keys(env, actions) -> dict:
     return keys
 
 
+def _leader_settled(root, keys, remaining: int) -> bool:
+    """Whether ``remaining`` more iterations cannot change the chosen move.
+
+    Each iteration adds exactly one visit to exactly one root child, so a
+    key gains at most ``remaining`` visits. When the most-visited of the
+    live ``keys`` leads the next one by more than that, it stays the unique
+    most-visited key and the final choice (most visits first) is fixed.
+    """
+    first = second = 0
+    for key in keys:
+        child = root.children.get(key)
+        visits = child.visits if child is not None else 0
+        if visits > first:
+            first, second = visits, first
+        elif visits > second:
+            second = visits
+    return first > second + remaining
+
+
 class Node:
     """One action node: visits, availability count and summed reward of the
     seat that chose the action."""
@@ -161,6 +180,7 @@ class ISMCTSPolicy:
         reveal_mode: str = "forget",
         max_sim_steps: int = MAX_SIM_STEPS,
         verify: bool = False,
+        early_stop: bool = False,
     ) -> None:
         if iterations < 1:
             raise ValueError("iterations must be >= 1")
@@ -174,6 +194,10 @@ class ISMCTSPolicy:
         self.max_sim_steps = int(max_sim_steps)
         # Check after every search that the live game is unchanged.
         self.verify = verify
+        # Stop a search once its move is settled (see _leader_settled). The
+        # chosen move, and so every game, is the same as without it; only
+        # the iteration and simulated-step counts are smaller.
+        self.early_stop = bool(early_stop)
         self.last_root: dict | None = None
         self.stats = {
             "decisions": 0,
@@ -223,9 +247,18 @@ class ISMCTSPolicy:
         start = time.perf_counter()
         before = fingerprint(env.game) if self.verify else None
         root = Node()
-        for _ in range(self.iterations):
-            self._iterate(env, seat, root)
         keys = _unique_keys(env, actions)
+        ran = 0
+        while ran < self.iterations:
+            self._iterate(env, seat, root)
+            ran += 1
+            if self.early_stop and _leader_settled(root, keys, self.iterations - ran):
+                break
+        skipped = self.iterations - ran
+        for _ in range(skipped):
+            # The one draw each skipped iteration would have taken, so the
+            # policy's RNG, and every later search, is as if it had run.
+            self.rng.getrandbits(64)
         best_key = max(
             keys,
             key=lambda key: (
@@ -248,7 +281,11 @@ class ISMCTSPolicy:
         if _get_registry is not None:
             _get_registry().full_gc()
         self.stats["searches"] += 1
-        self.stats["iterations"] += self.iterations
+        self.stats["iterations"] += ran
+        if self.early_stop:
+            self.stats["iterations_skipped"] = (
+                self.stats.get("iterations_skipped", 0) + skipped
+            )
         self.stats["search_seconds"] += time.perf_counter() - start
         return keys[best_key]
 

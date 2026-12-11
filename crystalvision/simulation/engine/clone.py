@@ -25,6 +25,11 @@ call:
    their bytecode (``string.dump`` + ``load``) with each Python upvalue
    deep-copied (``debug.setupvalue``).
 
+It also copies ``random.Random`` instances (exactly that class) the way
+``deepcopy`` does, a new instance given the original's ``getstate()``, but
+without deep-copying the 625 integers of that state one by one: they are
+immutable, so the copy can reuse them. This saves time, not behaviour.
+
 :func:`fingerprint` summarises a game's full state (zones in order, card
 identities, every permanent field, stack, pending triggers, delayed effects,
 RNG state, hidden-zone knowledge), so a caller can check that a search left
@@ -39,6 +44,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import hashlib
+import random
 import types
 from contextlib import contextmanager
 from enum import Enum
@@ -152,20 +158,36 @@ def _copy_function(fn: types.FunctionType, memo: dict) -> types.FunctionType:
     return new_fn
 
 
+def _copy_random(rng: random.Random, memo: dict) -> random.Random:
+    """What ``deepcopy`` makes of a ``random.Random``.
+
+    ``Random.__reduce__`` gives ``(Random, (), rng.getstate())``, so
+    ``deepcopy`` calls ``Random()`` and then ``setstate`` with a deep copy of
+    the state. The state holds only integers, which deep-copy to themselves,
+    so passing the state unchanged builds the same object without visiting
+    each integer.
+    """
+    new = random.Random()
+    new.setstate(rng.getstate())
+    return new
+
+
 _DEPTH = 0
 
 
 @contextmanager
 def _clone_dispatch():
-    """Temporarily teach ``copy.deepcopy`` the three overrides."""
+    """Temporarily teach ``copy.deepcopy`` the overrides above."""
     global _DEPTH
     table = copy._deepcopy_dispatch
     lua_types, _helpers = _lua_support()
-    keys = (types.FunctionType, Card, *lua_types)
+    keys = (types.FunctionType, Card, random.Random, *lua_types)
     saved = {key: table.get(key) for key in keys} if _DEPTH == 0 else {}
     if _DEPTH == 0:
         table[types.FunctionType] = _copy_function
         table[Card] = copy._deepcopy_atomic
+        # Exact type: a subclass keeps the default path (its own reduce).
+        table[random.Random] = _copy_random
         for lua_type in lua_types:
             table[lua_type] = _copy_lua
     _DEPTH += 1

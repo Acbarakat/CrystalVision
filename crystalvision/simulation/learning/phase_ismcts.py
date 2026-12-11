@@ -202,6 +202,7 @@ def play_ismcts_game(task, snapshot_w=None, settings=None) -> dict:
         reveal_mode="forget",
         max_sim_steps=settings["max_sim_steps"],
         verify=settings["verify"],
+        early_stop=settings.get("early_stop", False),
     )
     policies = [None, None]
     policies[seat] = policy
@@ -430,7 +431,7 @@ def _sizes(args) -> dict:
 
 
 def _settings(args) -> dict:
-    return {
+    settings = {
         "iterations": args.iterations,
         "exploration": args.exploration,
         "rollout": "random",
@@ -438,6 +439,12 @@ def _settings(args) -> dict:
         "reveal": args.reveal,
         "verify": args.verify,
     }
+    if args.early_stop:
+        # Off in the registered protocol, so its settings stay as recorded.
+        # The games are the same either way; only the recorded iteration
+        # and simulated-step counts are smaller with it on.
+        settings["early_stop"] = True
+    return settings
 
 
 def games_path(out: Path, condition, seed) -> Path:
@@ -1018,6 +1025,13 @@ def build_parser() -> ArgumentParser:
         default=PROTOCOL["verify"],
         help="skip the live-game fingerprint check around each search "
         "(the protocol keeps it on)",
+    )
+    p.add_argument(
+        "--early-stop",
+        action="store_true",
+        help="end a search once its move cannot change in the iterations "
+        "left: the same games, fewer recorded iterations (off in the "
+        "protocol; its replay stage checks the recorded counts)",
     )
     p.add_argument("--opponent-seeds", type=int, default=PROTOCOL["opponent_seeds"])
     p.add_argument(
