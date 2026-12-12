@@ -1,0 +1,359 @@
+"""Single-observer Information Set MCTS (SO-ISMCTS) over the base-action env.
+
+ISMCTS plans instead of learning weights: before each decision it runs a
+fixed number of iterations, each on a fresh *determinization* of the current
+information set, and plays the action visited most at the root (Cowling,
+Powley and Whitehouse 2012, Algorithm 3). It uses the rules engine itself as
+the model, so it needs no training and no hand-made features.
+
+One iteration:
+
+1. **Clone** the live env with :func:`engine.clone.clone`, which never
+   touches the original game (closure- and Lua-aware deep copy). The copy
+   starts with an empty log; the search never reads the log.
+2. **Determinize** for the deciding seat (the observer) with
+   :func:`determinize`. Under ``reveal=forget`` the observer knows its own
+   Hand and the public zones only, so the copy redistributes, uniformly at
+   random, the observer's own Main Deck order and the opponent's Hand and
+   Main Deck together (Hand count kept). Under ``persist`` the opponent Hand
+   cards the observer legally saw (``HiddenZone.known_to``) stay in place.
+   The pool is sorted by card code before it is shuffled, so the result
+   depends on the hidden cards only through their multiset (the decklist
+   minus every public card), never on which hidden card is where. This is
+   an *open-decklist* information model: the searcher is assumed to know
+   which cards the opponent's deck contains, not where they are. (The
+   linear-Q features carry no opponent-decklist information; in the mirror
+   conditions the opponent's decklist is the searcher's own.) The copy's
+   engine RNG and payment agent are reseeded from the search RNG.
+3. **Select** down the tree with UCB1 over the actions legal in this
+   determinization, using availability counts (a child's exploration term
+   uses how often it was available, not its parent's visits). Opponent
+   decisions are tree nodes too, chosen to maximise the opponent's reward.
+4. **Expand** one untried legal action, chosen uniformly.
+5. **Roll out** to the end of the game with :class:`policies.RandomPolicy`
+   for both seats (``MAX_SIM_STEPS`` cap; a capped rollout counts as a
+   draw).
+6. **Back-propagate** the result: each node on the path adds 1 for a win,
+   0.5 for a draw and 0 for a loss of the seat that chose its action.
+
+Actions are keyed so that the same observable action shares a node across
+determinizations: ``PlayCard`` and ``DiscardOne`` by the chosen card's code
+(Hand indices differ between determinizations); every other env action
+(attack, block, ability, party steps, pass, end turn) by the action itself,
+whose indices refer to public zones. Payments, targets, EX Burst, optional
+effects and effect discards are delegated exactly as for the linear-Q
+learners: the env's seeded payment agent and the game's selectors.
+
+The policy implements ``choose_index(env, seat)`` like every other policy
+in this package and never trains (``training`` is always ``False``). A
+decision with one legal action is returned without a search. After each
+search the Lua runtime gets one full garbage collection (the lupa <= 2.8
+stopgap stops automatic collection; see ``engine/scripting.py``).
+"""
+
+from __future__ import annotations
+
+import math
+import random
+import time
+
+from ..engine.actions import PlayCard
+from ..engine.agents import RandomAgent
+from ..engine.clone import clone, fingerprint
+from ..envs.pettingzoo import DiscardOne
+from .policies import RandomPolicy
+
+try:
+    from ..engine.scripting import get_registry as _get_registry
+except ImportError:  # lupa (simulation group) is not installed
+    _get_registry = None
+
+ITERATIONS = 50
+EXPLORATION = 0.7
+MAX_SIM_STEPS = 5000
+REVEAL_MODES = ("forget", "persist")
+
+
+def determinize(game, observer: int, rng: random.Random, reveal_mode="forget") -> int:
+    """Resample, in place, what seat ``observer`` cannot see.
+
+    The observer's own Main Deck is reordered; the opponent's unknown Hand
+    cards and Main Deck are pooled and redealt (Hand slots and sizes kept).
+    Every public zone, the observer's Hand and, under ``persist``, the
+    opponent Hand cards the observer legally saw are left as they are. The
+    pool is sorted by card code before shuffling, so the outcome depends only
+    on the multiset of hidden cards and ``rng``. Returns how many opponent
+    Hand cards were kept as known (always 0 under ``forget``).
+    """
+    if reveal_mode not in REVEAL_MODES:
+        raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
+    mine = game.state.players[observer]
+    theirs = game.state.players[1 - observer]
+
+    deck = sorted(mine.deck, key=lambda card: card.code)
+    rng.shuffle(deck)
+    mine.deck[:] = deck
+
+    known = theirs.hand.known_to(observer) if reveal_mode == "persist" else frozenset()
+    slots = [id(card) in known for card in theirs.hand]
+    pool = [card for card, kept in zip(theirs.hand, slots) if not kept]
+    pool.extend(theirs.deck)
+    pool.sort(key=lambda card: card.code)
+    rng.shuffle(pool)
+    dealt = iter(pool)
+    hand = [card if kept else next(dealt) for card, kept in zip(theirs.hand, slots)]
+    theirs.hand[:] = hand
+    theirs.deck[:] = list(dealt)
+    return sum(slots)
+
+
+def action_key(env, action) -> tuple:
+    """The node key of ``action`` for the seat deciding in ``env``."""
+    seat = env.possible_agents.index(env.agent_selection)
+    if isinstance(action, PlayCard):
+        hand = env.game.state.players[seat].hand
+        return (seat, "PlayCard", hand[action.hand_index].code)
+    if isinstance(action, DiscardOne):
+        hand = env.game.state.players[env.game.state.turn_player].hand
+        return (seat, "DiscardOne", hand[action.hand_index].code)
+    return (seat, action)
+
+
+def card_choice(env, action) -> tuple[str, str] | None:
+    """``(kind, code)`` for a chosen ``PlayCard``/``DiscardOne``, else None."""
+    key = action_key(env, action)
+    if len(key) == 3:
+        return key[1], key[2]
+    return None
+
+
+def _unique_keys(env, actions) -> dict:
+    """``{key: first index}`` in action order (duplicate cards share a key)."""
+    keys: dict = {}
+    for index, action in enumerate(actions):
+        keys.setdefault(action_key(env, action), index)
+    return keys
+
+
+def _leader_settled(root, keys, remaining: int) -> bool:
+    """Whether ``remaining`` more iterations cannot change the chosen move.
+
+    Each iteration adds exactly one visit to exactly one root child, so a
+    key gains at most ``remaining`` visits. When the most-visited of the
+    live ``keys`` leads the next one by more than that, it stays the unique
+    most-visited key and the final choice (most visits first) is fixed.
+    """
+    first = second = 0
+    for key in keys:
+        child = root.children.get(key)
+        visits = child.visits if child is not None else 0
+        if visits > first:
+            first, second = visits, first
+        elif visits > second:
+            second = visits
+    return first > second + remaining
+
+
+class Node:
+    """One action node: visits, availability count and summed reward of the
+    seat that chose the action."""
+
+    __slots__ = ("children", "visits", "available", "reward")
+
+    def __init__(self) -> None:
+        self.children: dict = {}
+        self.visits = 0
+        self.available = 0
+        self.reward = 0.0
+
+
+class ISMCTSPolicy:
+    """SO-ISMCTS player for the base-action env (see the module docstring)."""
+
+    name = "ismcts"
+
+    def __init__(
+        self,
+        iterations: int = ITERATIONS,
+        exploration: float = EXPLORATION,
+        seed: int | None = None,
+        reveal_mode: str = "forget",
+        max_sim_steps: int = MAX_SIM_STEPS,
+        verify: bool = False,
+        early_stop: bool = False,
+    ) -> None:
+        if iterations < 1:
+            raise ValueError("iterations must be >= 1")
+        if reveal_mode not in REVEAL_MODES:
+            raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
+        self.iterations = int(iterations)
+        self.exploration = float(exploration)
+        self.seed = seed
+        self.rng = random.Random(seed)
+        self.reveal_mode = reveal_mode
+        self.max_sim_steps = int(max_sim_steps)
+        # Check after every search that the live game is unchanged.
+        self.verify = verify
+        # Stop a search once its move is settled (see _leader_settled). The
+        # chosen move, and so every game, is the same as without it; only
+        # the iteration and simulated-step counts are smaller.
+        self.early_stop = bool(early_stop)
+        self.last_root: dict | None = None
+        self.stats = {
+            "decisions": 0,
+            "searches": 0,
+            "single_action": 0,
+            "iterations": 0,
+            "sim_steps": 0,
+            "rollout_truncations": 0,
+            "search_seconds": 0.0,
+            "verified_searches": 0,
+            "contamination": 0,
+            "known_opponent_cards_kept": 0,
+        }
+        # Codes of the cards this policy chose to play / discard (per-card
+        # reporting; read from its own Hand, which it sees).
+        self.card_log: dict[str, dict[str, int]] = {"PlayCard": {}, "DiscardOne": {}}
+
+    @property
+    def training(self) -> bool:
+        return False
+
+    @training.setter
+    def training(self, value) -> None:
+        if value:
+            raise ValueError("ISMCTSPolicy plans per decision and never trains")
+
+    def observe_outcome(self, *_args, **_kwargs) -> None:
+        return None
+
+    def choose_index(self, env, seat: int) -> int:
+        index = self._search(env, seat)
+        choice = card_choice(env, env.legal_actions[index])
+        if choice is not None:
+            counts = self.card_log[choice[0]]
+            counts[choice[1]] = counts.get(choice[1], 0) + 1
+        return index
+
+    def _search(self, env, seat: int) -> int:
+        if env.render_mode is not None:
+            raise ValueError("ISMCTS searches a headless env (render_mode=None)")
+        actions = env.legal_actions
+        self.stats["decisions"] += 1
+        if len(actions) == 1:
+            self.stats["single_action"] += 1
+            self.last_root = None
+            return 0
+        start = time.perf_counter()
+        before = fingerprint(env.game) if self.verify else None
+        root = Node()
+        keys = _unique_keys(env, actions)
+        ran = 0
+        while ran < self.iterations:
+            self._iterate(env, seat, root)
+            ran += 1
+            if self.early_stop and _leader_settled(root, keys, self.iterations - ran):
+                break
+        skipped = self.iterations - ran
+        for _ in range(skipped):
+            # The one draw each skipped iteration would have taken, so the
+            # policy's RNG, and every later search, is as if it had run.
+            self.rng.getrandbits(64)
+        best_key = max(
+            keys,
+            key=lambda key: (
+                root.children[key].visits if key in root.children else 0,
+                (root.children[key].reward / root.children[key].visits)
+                if key in root.children and root.children[key].visits
+                else 0.0,
+                -keys[key],
+            ),
+        )
+        self.last_root = {
+            repr(key): (child.visits, child.reward)
+            for key, child in root.children.items()
+        }
+        if self.verify:
+            self.stats["verified_searches"] += 1
+            if fingerprint(env.game) != before:
+                self.stats["contamination"] += 1
+                raise RuntimeError("ISMCTS search changed the live game")
+        if _get_registry is not None:
+            _get_registry().full_gc()
+        self.stats["searches"] += 1
+        self.stats["iterations"] += ran
+        if self.early_stop:
+            self.stats["iterations_skipped"] = (
+                self.stats.get("iterations_skipped", 0) + skipped
+            )
+        self.stats["search_seconds"] += time.perf_counter() - start
+        return keys[best_key]
+
+    # ------------------------------------------------------------------
+    def _simulation_env(self, env, observer: int, rng: random.Random):
+        sim = clone(env, {id(env.game.state.log): []})
+        kept = determinize(sim.game, observer, rng, self.reveal_mode)
+        self.stats["known_opponent_cards_kept"] += kept
+        sim.game.rng = random.Random(rng.getrandbits(64))
+        sim.payment_agent = RandomAgent(rng.getrandbits(64))
+        if sim.selectors is not None and sim.selectors.mode == "random":
+            sim.selectors.reseed(rng.getrandbits(64))
+        return sim
+
+    def _iterate(self, env, observer: int, root: Node) -> None:
+        rng = random.Random(self.rng.getrandbits(64))
+        sim = self._simulation_env(env, observer, rng)
+        game = sim.game
+        node = root
+        path: list[tuple[Node, int]] = []
+        steps = 0
+        while not game.over:
+            seat = sim.possible_agents.index(sim.agent_selection)
+            keys = _unique_keys(sim, sim.legal_actions)
+            if not keys:
+                raise RuntimeError("no legal action in a live simulated game")
+            untried = [key for key in keys if key not in node.children]
+            for key in keys:
+                child = node.children.get(key)
+                if child is not None:
+                    child.available += 1
+            if untried:
+                key = untried[rng.randrange(len(untried))]
+                child = Node()
+                child.available = 1
+                node.children[key] = child
+                sim.step(keys[key])
+                steps += 1
+                path.append((child, seat))
+                break
+            log_scale = self.exploration
+            key = max(
+                keys,
+                key=lambda k: (
+                    node.children[k].reward / node.children[k].visits
+                    + log_scale
+                    * math.sqrt(
+                        math.log(node.children[k].available) / node.children[k].visits
+                    )
+                ),
+            )
+            child = node.children[key]
+            sim.step(keys[key])
+            steps += 1
+            path.append((child, seat))
+            node = child
+        rollout = (
+            RandomPolicy(rng.getrandbits(64)),
+            RandomPolicy(rng.getrandbits(64)),
+        )
+        while not game.over and steps < self.max_sim_steps:
+            seat = sim.possible_agents.index(sim.agent_selection)
+            sim.step(rollout[seat].choose_index(sim, seat))
+            steps += 1
+        if not game.over:
+            self.stats["rollout_truncations"] += 1
+        winner = game.state.winner
+        self.stats["sim_steps"] += steps
+        for child, seat in path:
+            child.visits += 1
+            child.reward += 0.5 if winner is None else float(winner == seat)
