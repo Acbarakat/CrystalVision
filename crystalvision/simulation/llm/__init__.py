@@ -1,0 +1,35 @@
+"""LLM-backed FFTCG player (issue #17): serializers, backends and the agent."""
+
+from .agent import (
+    FallbackAgent,
+    LLMAgent,
+    SeatedAgents,
+    action_schema,
+    parse_action_index,
+    play_aec,
+)
+from .backends import (
+    DEFAULT_OLLAMA_MODEL,
+    BackendError,
+    ChatModel,
+    OllamaChatModel,
+    ScriptedChatModel,
+)
+from .observation import describe_actions, describe_state, label_action
+
+__all__ = [
+    "DEFAULT_OLLAMA_MODEL",
+    "BackendError",
+    "ChatModel",
+    "FallbackAgent",
+    "LLMAgent",
+    "OllamaChatModel",
+    "ScriptedChatModel",
+    "SeatedAgents",
+    "action_schema",
+    "describe_actions",
+    "describe_state",
+    "label_action",
+    "parse_action_index",
+    "play_aec",
+]

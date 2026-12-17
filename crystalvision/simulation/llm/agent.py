@@ -1,0 +1,366 @@
+"""LLM-backed player behind the engine's ``choose(game, actions)`` interface.
+
+The engine keeps every rule; the model only picks one of the legal actions.
+Nothing the model says can crash a game: unparseable, out-of-range or failed
+replies are retried once with a corrective message and then answered by a
+fallback agent (a seeded :class:`RandomAgent` by default).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections import Counter
+from dataclasses import replace
+from typing import Sequence
+
+from ..engine.abilities import ActivateAbility
+from ..engine.actions import Action, PlayCard
+from ..engine.agents import RandomAgent
+from ..engine.rules import Game
+from .backends import ChatModel
+from .observation import (
+    REVEAL_MODES,
+    SYSTEM_PROMPT,
+    describe_actions,
+    describe_state,
+)
+
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
+_JSON_OBJECT = re.compile(r"\{[^{}]*\}")
+
+
+def action_schema(count: int) -> dict:
+    """JSON schema of a valid reply: ``{"action": 0..count-1}``."""
+    return {
+        "type": "object",
+        "properties": {
+            "action": {"type": "integer", "minimum": 0, "maximum": max(count - 1, 0)}
+        },
+        "required": ["action"],
+    }
+
+
+def parse_action_index(text: str, count: int) -> int | None:
+    """The chosen index in ``text``, or None when it is not a valid choice.
+
+    Accepts ``{"action": 3}`` (also ``"3"`` or ``3.0``), the same object
+    inside other text or a code fence, or a bare integer. Anything else, a
+    bool, a non-integral number or an index outside ``0..count-1`` is None.
+    """
+    if not isinstance(text, str):
+        return None
+    text = _THINK_BLOCK.sub("", text).strip()
+    candidates: list = []
+    try:
+        candidates.append(json.loads(text))
+    except ValueError:
+        candidates += _embedded_objects(text)
+    for value in candidates:
+        if isinstance(value, dict):
+            value = value.get("action")
+        index = _as_index(value)
+        if index is not None and 0 <= index < count:
+            return index
+    return None
+
+
+def _embedded_objects(text: str) -> list:
+    found = []
+    for match in _JSON_OBJECT.finditer(text):
+        try:
+            found.append(json.loads(match.group()))
+        except ValueError:
+            continue
+    return found
+
+
+def _as_index(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else None
+    if isinstance(value, str) and re.fullmatch(r"\s*\d+\s*", value):
+        return int(value)
+    return None
+
+
+class LLMChoiceError(RuntimeError):
+    """The model gave no usable choice (after retries) or a budget ran out."""
+
+
+class FallbackAgent:
+    """Wrap ``primary``; any failure or illegal result goes to ``fallback``.
+
+    A result counts as legal when it is one of ``actions`` (a PlayCard /
+    ActivateAbility may additionally carry the payment that was chosen for
+    it). Use it to make any agent safe, e.g. a flaky network player.
+    """
+
+    def __init__(self, primary, fallback=None) -> None:
+        self.primary = primary
+        self.fallback = fallback if fallback is not None else RandomAgent()
+        self.fallbacks = 0
+
+    def choose(self, game: Game, actions: Sequence[Action]) -> Action:
+        try:
+            action = self.primary.choose(game, actions)
+            if is_legal_choice(action, actions):
+                return action
+        except Exception:  # noqa: BLE001 - a bad agent must never end a game
+            pass
+        self.fallbacks += 1
+        return self.fallback.choose(game, actions)
+
+    def choose_payment(self, game: Game, action):
+        return self.fallback.choose_payment(game, action)
+
+    def choose_mulligan(self, game: Game, player_index: int) -> bool:
+        return self.fallback.choose_mulligan(game, player_index)
+
+    def choose_index(self, env, seat: int) -> int:
+        actions = env.legal_actions
+        try:
+            index = self.primary.choose_index(env, seat)
+            if isinstance(index, int) and 0 <= index < len(actions):
+                return index
+        except Exception:  # noqa: BLE001
+            pass
+        self.fallbacks += 1
+        return self.fallback.choose_index(env, seat)
+
+    def observe_outcome(self, *_args, **_kwargs) -> None:
+        return None
+
+
+def _same_action(a, b) -> bool:
+    """Equal actions, ignoring a payment chosen for one of them."""
+    if a == b:
+        return True
+    if isinstance(a, (PlayCard, ActivateAbility)) and isinstance(b, type(a)):
+        return replace(a, payment=None) == replace(b, payment=None)
+    return False
+
+
+def is_legal_choice(action, actions: Sequence[Action]) -> bool:
+    """Whether ``action`` is one of ``actions`` (ignoring a chosen payment)."""
+    return any(_same_action(action, candidate) for candidate in actions)
+
+
+class LLMAgent:
+    """Play by asking a chat model to pick among the legal actions.
+
+    Implements ``choose(game, actions)`` (usable by ``Game.play_out``, the
+    pygame UI's ``choice_agent``/``ai_agent`` and ``SeatedAgents``) and
+    ``choose_index(env, seat)`` (the AEC env / learning-harness protocol).
+    It acts for the seat that must decide (``game.decision_player``) and sees
+    only that seat's information (``reveal_mode``, default "forget").
+
+    Parameters
+    ----------
+    model:
+        A :class:`~crystalvision.simulation.llm.backends.ChatModel`.
+    fallback:
+        Agent used when the model fails; default ``RandomAgent(seed)``. It
+        also pays costs (``choose_payment``) and decides mulligans.
+    max_retries:
+        Extra model calls after an unusable reply (default 1).
+    max_calls / max_seconds:
+        Whole-agent budgets over model calls / time spent in them; once one
+        is spent every later decision goes straight to the fallback.
+    skip_forced:
+        Do not ask the model when only one action is legal.
+    max_actions:
+        Longest action list shown; longer lists are cut (shown ones are legal).
+    """
+
+    name = "llm"
+
+    def __init__(
+        self,
+        model: ChatModel,
+        *,
+        fallback=None,
+        seed: int | None = None,
+        reveal_mode: str = "forget",
+        max_retries: int = 1,
+        max_calls: int | None = None,
+        max_seconds: float | None = None,
+        skip_forced: bool = True,
+        max_actions: int = 40,
+        log_lines: int = 10,
+        card_text_chars: int = 400,
+        system_prompt: str = SYSTEM_PROMPT,
+    ) -> None:
+        if reveal_mode not in REVEAL_MODES:
+            raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
+        self.model = model
+        self.fallback = fallback if fallback is not None else RandomAgent(seed)
+        self.reveal_mode = reveal_mode
+        self.max_retries = max(0, max_retries)
+        self.max_calls = max_calls
+        self.max_seconds = max_seconds
+        self.skip_forced = skip_forced
+        self.max_actions = max_actions
+        self.log_lines = log_lines
+        self.card_text_chars = card_text_chars
+        self.system_prompt = system_prompt
+        self.stats: Counter = Counter()
+        self.seconds = 0.0
+        self.last_error: str | None = None
+
+    # -- engine interface -------------------------------------------------
+    def choose(self, game: Game, actions: Sequence[Action]) -> Action:
+        actions = list(actions)
+        index = self.pick_index(game, actions)
+        if index is None:
+            action = self.fallback.choose(game, actions)
+        else:
+            action = actions[index]
+        if isinstance(action, (PlayCard, ActivateAbility)) and action.payment is None:
+            return self.choose_payment(game, action)
+        return action
+
+    def choose_payment(self, game: Game, action):
+        return self.fallback.choose_payment(game, action)
+
+    def choose_mulligan(self, game: Game, player_index: int) -> bool:
+        return self.fallback.choose_mulligan(game, player_index)
+
+    # -- AEC env / learning harness interface -------------------------------
+    def choose_index(self, env, seat: int) -> int:
+        actions = env.legal_actions
+        index = self.pick_index(env.game, actions, seat=seat)
+        if index is not None:
+            return index
+        choose_index = getattr(self.fallback, "choose_index", None)
+        if choose_index is not None:
+            return choose_index(env, seat)
+        chosen = self.fallback.choose(env.game, actions)
+        return next(
+            i for i, action in enumerate(actions) if _same_action(chosen, action)
+        )
+
+    def observe_outcome(self, *_args, **_kwargs) -> None:
+        return None
+
+    # -- core ---------------------------------------------------------------
+    def pick_index(
+        self, game: Game, actions: Sequence[Action], seat: int | None = None
+    ) -> int | None:
+        """Index into ``actions`` chosen by the model, or None to fall back.
+
+        Never raises: every backend error, bad reply or spent budget is
+        counted in ``stats`` and answered with None.
+        """
+        count = len(actions)
+        if count == 0:
+            return None
+        if self.skip_forced and count == 1:
+            self.stats["forced"] += 1
+            return 0
+        shown = min(count, self.max_actions)
+        try:
+            messages = self._messages(game, actions, seat)
+        except Exception as err:  # noqa: BLE001 - never let a view bug end a game
+            self.last_error = f"observation failed: {err!r}"
+            self.stats["fallback"] += 1
+            return None
+        schema = action_schema(shown)
+        for attempt in range(self.max_retries + 1):
+            if self._budget_spent():
+                self.stats["budget_exhausted"] += 1
+                break
+            started = time.monotonic()
+            try:
+                self.stats["calls"] += 1
+                reply = self.model.complete(messages, schema=schema)
+            except Exception as err:  # noqa: BLE001 - network, HTTP, timeout, ...
+                self.last_error = f"backend error: {err!r}"
+                self.stats["errors"] += 1
+                continue
+            finally:
+                self.seconds += time.monotonic() - started
+            index = parse_action_index(reply, shown)
+            if index is not None:
+                self.stats["llm"] += 1
+                return index
+            self.last_error = f"unusable reply: {str(reply)[:80]!r}"
+            self.stats["invalid"] += 1
+            messages = [
+                *messages,
+                {"role": "assistant", "content": str(reply)},
+                {
+                    "role": "user",
+                    "content": (
+                        f"That was not a valid choice. Reply with only "
+                        f'{{"action": N}} where N is an integer from 0 to {shown - 1}.'
+                    ),
+                },
+            ]
+        self.stats["fallback"] += 1
+        return None
+
+    def _budget_spent(self) -> bool:
+        return (
+            self.max_calls is not None and self.stats["calls"] >= self.max_calls
+        ) or (self.max_seconds is not None and self.seconds >= self.max_seconds)
+
+    def _messages(self, game: Game, actions, seat: int | None) -> list[dict]:
+        seat = game.decision_player if seat is None else seat
+        state_text = describe_state(
+            game,
+            seat,
+            reveal_mode=self.reveal_mode,
+            log_lines=self.log_lines,
+            card_text_chars=self.card_text_chars,
+        )
+        action_text, shown = describe_actions(game, actions, self.max_actions)
+        user = (
+            f"{state_text}\n\nLegal actions:\n{action_text}\n\n"
+            f'Choose one. Reply with only {{"action": N}}, N from 0 to {shown - 1}.'
+        )
+        return [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": user},
+        ]
+
+
+class SeatedAgents:
+    """One agent per seat behind a single ``choose`` (for ``Game.play_out``).
+
+    ``SeatedAgents([llm, RandomAgent(1)])`` asks the agent of
+    ``game.decision_player`` each time; payments and mulligans go to the
+    same seat's agent.
+    """
+
+    def __init__(self, agents: Sequence) -> None:
+        if len(agents) != 2:
+            raise ValueError("SeatedAgents needs exactly one agent per seat")
+        self.agents = list(agents)
+
+    def choose(self, game: Game, actions: Sequence[Action]) -> Action:
+        return self.agents[game.decision_player].choose(game, actions)
+
+    def choose_payment(self, game: Game, action):
+        return self.agents[game.decision_player].choose_payment(game, action)
+
+    def choose_mulligan(self, game: Game, player_index: int) -> bool:
+        return self.agents[player_index].choose_mulligan(game, player_index)
+
+
+def play_aec(env, agents: Sequence, max_steps: int = 5000) -> int | None:
+    """Play one reset AEC env (``FFTCGAECEnv``) to the end; return the winner.
+
+    ``agents[seat]`` implements ``choose_index(env, seat)`` (``LLMAgent``,
+    ``RandomPolicy``, ...). The env is not reset here.
+    """
+    steps = 0
+    while not env.game.over and env.legal_actions and steps < max_steps:
+        seat = env.possible_agents.index(env.agent_selection)
+        env.step(agents[seat].choose_index(env, seat))
+        steps += 1
+    return env.game.state.winner

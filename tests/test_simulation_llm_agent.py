@@ -1,0 +1,571 @@
+"""LLM-backed player (issue #17): everything runs offline with fake models."""
+
+import json
+import re
+import urllib.error
+
+import pytest
+
+from crystalvision.simulation.decks import load_deck
+from crystalvision.simulation.engine.actions import Attack, Pass, PlayCard
+from crystalvision.simulation.engine.agents import RandomAgent
+from crystalvision.simulation.engine.cards import deck_cards
+from crystalvision.simulation.engine.rules import Game, GameRules
+from crystalvision.simulation.engine.state import Permanent
+from crystalvision.simulation.llm.agent import is_legal_choice
+from crystalvision.simulation.llm import (
+    DEFAULT_OLLAMA_MODEL,
+    BackendError,
+    FallbackAgent,
+    LLMAgent,
+    OllamaChatModel,
+    ScriptedChatModel,
+    SeatedAgents,
+    action_schema,
+    describe_actions,
+    describe_state,
+    parse_action_index,
+    play_aec,
+)
+
+from .test_simulation_ui import make_card, make_deck
+
+
+def real_game(seed=3, max_turns=40):
+    decks = [
+        deck_cards(load_deck("2016_FFVII")["code"].tolist()),
+        deck_cards(load_deck("2016_FFX")["code"].tolist()),
+    ]
+    return Game(decks, seed=seed, rules=GameRules(max_turns=max_turns))
+
+
+def last_index(messages, _schema):
+    """A well-behaved model: always the last listed action."""
+    listed = re.findall(r"^\[(\d+)\]", messages[-1]["content"], re.M)
+    return json.dumps({"action": max(int(n) for n in listed)})
+
+
+# ---------------------------------------------------------------- parsing
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ('{"action": 2}', 2),
+        ('{"action": "2"}', 2),
+        ('{"action": 2.0}', 2),
+        ('Sure! {"action": 1} hope it helps', 1),
+        ('```json\n{"action": 0}\n```', 0),
+        ('<think>maybe 3</think>{"action": 1}', 1),
+        ("2", 2),
+        ('{"action": 3}', None),  # out of range for count=3
+        ('{"action": -1}', None),
+        ('{"action": 1.5}', None),
+        ('{"action": true}', None),
+        ('{"action": null}', None),
+        ('{"move": 1}', None),
+        ("I choose the second one", None),
+        ("", None),
+    ],
+)
+def test_parse_action_index(text, expected):
+    assert parse_action_index(text, 3) == expected
+
+
+def test_action_schema_bounds():
+    schema = action_schema(5)
+    assert schema["properties"]["action"]["maximum"] == 4
+    assert schema["required"] == ["action"]
+
+
+# ------------------------------------------------------------- serializers
+def secret_game():
+    game = Game([make_deck("A"), make_deck("B")], seed=1)
+    me, them = game.state.players
+    me.hand = [make_card("MYHAND", cost=0)]
+    them.hand = [make_card("SECRETHAND", cost=2), make_card("SECRETHAND2")]
+    them.deck = [make_card("SECRETDECK")] + list(them.deck)
+    me.forwards = [Permanent(make_card("MYFWD", power=3000), entered_turn=0)]
+    them.forwards = [Permanent(make_card("THEIRFWD", power=2000), damage=500)]
+    return game
+
+
+def test_state_view_shows_own_hand_and_public_zones_only():
+    game = secret_game()
+    text = describe_state(game, 0)
+
+    assert "MYHAND" in text and "MYFWD" in text and "THEIRFWD" in text
+    assert "hand 2 (hidden)" in text
+    assert "SECRETHAND" not in text and "SECRETDECK" not in text
+    assert "damage 500" in text
+
+    # The other seat sees the mirror image; the opponent's hand is just a count.
+    other = describe_state(game, 1)
+    assert "SECRETHAND" in other and "MYHAND" not in other
+
+
+def test_state_view_defaults_to_the_deciding_seat():
+    game = secret_game()
+    assert describe_state(game) == describe_state(game, game.decision_player)
+
+
+def test_persist_mode_shows_only_legally_seen_opponent_cards():
+    game = secret_game()
+    them = game.state.players[1]
+    them.reveal("hand", [0], cards=[them.hand[0]])
+
+    assert "SECRETHAND" not in describe_state(game, 0, reveal_mode="forget")
+    persisted = describe_state(game, 0, reveal_mode="persist")
+    assert "SECRETHAND " in persisted and "SECRETHAND2" not in persisted
+    assert "SECRETDECK" not in persisted
+    everything = describe_state(game, 0, reveal_mode="all")
+    assert "SECRETHAND2" in everything and "SECRETDECK" not in everything
+    with pytest.raises(ValueError):
+        describe_state(game, 0, reveal_mode="peek")
+
+
+def test_state_view_includes_combat_cp_and_log():
+    game = secret_game()
+    me = game.state.players[0]
+    me.backups = [Permanent(make_card("BKUP", card_type="Backup", element="Ice"))]
+    attack = next(a for a in game.legal_actions() if isinstance(a, Attack))
+    game.apply(attack)
+
+    for seat, side in ((0, "(you)"), (1, "(opponent)")):
+        text = describe_state(game, seat)
+        assert f"Attacking {side}: Card MYFWD power 3000" in text
+        assert "Decision:" in text and "Recent events" in text
+    assert "1 per active Backup [Card BKUP (Ice)]" in describe_state(game, 0)
+    assert "Card BKUP" not in describe_state(game, 1).split("OPPONENT")[0]
+
+
+def test_action_list_has_stable_indices_and_truncates():
+    game = real_game()
+    actions = game.legal_actions()
+    text, shown = describe_actions(game, actions)
+    assert shown == len(actions)
+    for index in range(len(actions)):
+        assert f"[{index}] " in text
+
+    text, shown = describe_actions(game, actions * 30, max_actions=5)
+    assert shown == 5 and "more legal actions not shown" in text
+
+
+def test_pass_is_explained():
+    game = real_game()
+    pass_actions = [a for a in game.legal_actions() if isinstance(a, Pass)]
+    text, _ = describe_actions(game, pass_actions or [Pass()])
+    assert text.startswith("[0] Pass (")
+
+
+# -------------------------------------------------- full games with a fake model
+def test_llm_agent_plays_a_full_seeded_game_against_random():
+    def run():
+        game = real_game(seed=3)
+        model = ScriptedChatModel(last_index)
+        llm = LLMAgent(model, seed=5)
+        game.play_out(SeatedAgents([llm, RandomAgent(7)]), max_steps=3000)
+        return game, llm, model
+
+    game, llm, model = run()
+    assert game.over
+    assert llm.stats["llm"] > 0 and model.calls
+    assert llm.stats["fallback"] == 0 and llm.stats["invalid"] == 0
+
+    again, _, _ = run()  # temperature-0 style determinism end to end
+    assert (again.state.winner, again.state.turn) == (
+        game.state.winner,
+        game.state.turn,
+    )
+    assert again.state.log == game.state.log
+
+
+def test_llm_agent_as_both_seats_in_play_out():
+    game = real_game(seed=2, max_turns=25)
+    llm = LLMAgent(ScriptedChatModel(last_index), seed=1)
+    game.play_out(llm, max_steps=3000)  # one agent drives both seats
+    assert game.over
+
+
+def test_every_prompt_is_hidden_information_safe():
+    game = secret_game()
+    seen = []
+
+    def spy(messages, _schema):
+        seen.append("\n".join(m["content"] for m in messages))
+        return '{"action": 0}'
+
+    llm = LLMAgent(ScriptedChatModel(spy), seed=1)
+    actions = game.legal_actions()
+    llm.choose(game, actions)
+
+    assert seen, "the model was never asked"
+    assert all("SECRETHAND" not in prompt for prompt in seen)
+    assert all("SECRETDECK" not in prompt for prompt in seen)
+    assert any("MYHAND" in prompt for prompt in seen)
+
+
+def test_llm_choice_is_a_legal_action_with_a_payment():
+    game = real_game(seed=3)
+    llm = LLMAgent(ScriptedChatModel('{"action": 0}'), seed=1)
+    for _ in range(60):
+        actions = game.legal_actions()
+        chosen = llm.choose(game, actions)
+        if isinstance(chosen, PlayCard):
+            assert chosen.payment is not None
+            assert game.can_pay_action(chosen, chosen.payment)
+        game.apply(chosen)
+        if game.over:
+            break
+
+
+# ---------------------------------------------------------------- fallbacks
+BAD_REPLIES = [
+    "I think you should attack!",
+    '{"action": 9999}',
+    '{"action": "first"}',
+    "[]",
+    "",
+    '{"action": -3}',
+]
+
+
+@pytest.mark.parametrize("reply", BAD_REPLIES)
+def test_unusable_replies_fall_back_and_never_crash(reply):
+    game = real_game(seed=4, max_turns=25)
+    model = ScriptedChatModel([reply])
+    llm = LLMAgent(model, seed=1, max_retries=1)
+    game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
+
+    assert game.over
+    assert llm.stats["fallback"] > 0 and llm.stats["llm"] == 0
+    assert "unusable reply" in llm.last_error
+    # Each decision is retried exactly once with a corrective message.
+    assert llm.stats["calls"] == 2 * llm.stats["fallback"]
+    corrective = [c for c in model.calls if len(c[0]) > 2]
+    assert corrective and "not a valid choice" in corrective[0][0][-1]["content"]
+
+
+def test_retry_recovers_after_a_bad_reply():
+    game = real_game()
+    llm = LLMAgent(ScriptedChatModel(["nope", '{"action": 1}']), seed=1)
+    actions = game.legal_actions()
+    assert len(actions) > 1
+    assert llm.pick_index(game, actions) == 1
+    assert llm.stats["invalid"] == 1 and llm.stats["llm"] == 1
+
+
+def test_backend_exceptions_fall_back():
+    game = real_game(seed=4, max_turns=25)
+    boom = ScriptedChatModel([BackendError("down"), TimeoutError("slow")])
+    llm = LLMAgent(boom, seed=1)
+    game.play_out(SeatedAgents([RandomAgent(2), llm]), max_steps=3000)
+    assert game.over
+    assert llm.stats["errors"] > 0 and llm.stats["fallback"] > 0
+    assert "backend error" in llm.last_error
+
+
+def test_fallback_is_deterministic_per_seed():
+    def play(seed):
+        game = real_game(seed=6, max_turns=25)
+        llm = LLMAgent(ScriptedChatModel(["junk"]), seed=seed)
+        game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
+        return game.state.log
+
+    assert play(11) == play(11)
+
+
+def test_call_budget_stops_model_use():
+    game = real_game(seed=3, max_turns=25)
+    model = ScriptedChatModel(last_index)
+    llm = LLMAgent(model, seed=1, max_calls=3)
+    game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
+    assert game.over
+    assert len(model.calls) == 3
+    assert llm.stats["budget_exhausted"] > 0
+
+
+def test_time_budget_stops_model_use():
+    game = real_game()
+    model = ScriptedChatModel(last_index)
+    llm = LLMAgent(model, seed=1, max_seconds=0.0)
+    assert llm.pick_index(game, game.legal_actions()) is None
+    assert not model.calls
+
+
+def test_forced_choice_skips_the_model():
+    game = real_game()
+    model = ScriptedChatModel(last_index)
+    llm = LLMAgent(model, seed=1)
+    assert llm.pick_index(game, [Pass()]) == 0
+    assert not model.calls and llm.stats["forced"] == 1
+    forced_off = LLMAgent(model, seed=1, skip_forced=False)
+    forced_off.pick_index(game, [Pass()])
+    assert model.calls
+
+
+def test_empty_action_list_returns_none():
+    assert LLMAgent(ScriptedChatModel()).pick_index(real_game(), []) is None
+
+
+def test_fallback_agent_wraps_any_agent():
+    game = real_game()
+    actions = game.legal_actions()
+
+    class Crashes:
+        def choose(self, game, actions):
+            raise RuntimeError("boom")
+
+    class Illegal:
+        def choose(self, game, actions):
+            return PlayCard(999)
+
+    for primary in (Crashes(), Illegal()):
+        agent = FallbackAgent(primary, RandomAgent(1))
+        assert is_legal_choice(agent.choose(game, actions), actions)
+        assert agent.fallbacks == 1
+
+    good = FallbackAgent(LLMAgent(ScriptedChatModel('{"action": 0}')), RandomAgent(1))
+    assert is_legal_choice(good.choose(game, actions), actions)
+    assert good.fallbacks == 0
+
+
+def test_mulligan_decision_does_not_call_the_model():
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
+    model = ScriptedChatModel()
+    llm = LLMAgent(model)
+    assert llm.choose_mulligan(game, 0) in (True, False)
+    assert not model.calls
+
+
+# --------------------------------------------------------------- Ollama backend
+def test_ollama_request_is_deterministic_and_structured():
+    model = OllamaChatModel(host="localhost:11434", max_tokens=32, seed=7)
+    assert model.model == DEFAULT_OLLAMA_MODEL == "smtek/Qwen4-35B-A3B:IQ4_XS"
+    assert model.host == "http://localhost:11434"
+    payload = model.request_payload(
+        [{"role": "user", "content": "hi"}], action_schema(4)
+    )
+
+    assert payload["model"] == DEFAULT_OLLAMA_MODEL
+    assert payload["stream"] is False
+    assert payload["options"] == {
+        "temperature": 0.0,
+        "num_predict": 32,
+        "seed": 7,
+        "num_ctx": 8192,
+    }
+    assert payload["format"] == action_schema(4)
+    assert payload["think"] is False
+
+
+def test_ollama_model_and_host_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("OLLAMA_MODEL", "other:tag")
+    monkeypatch.setenv("OLLAMA_HOST", "10.0.0.5:1234")
+    model = OllamaChatModel()
+    assert (model.model, model.host) == ("other:tag", "http://10.0.0.5:1234")
+    assert OllamaChatModel("explicit").model == "explicit"
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def read(self, *_):
+        return json.dumps(self.body).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+
+def test_ollama_complete_parses_reply_and_wraps_errors(monkeypatch):
+    sent = []
+
+    def ok(request, timeout):
+        sent.append((request.full_url, json.loads(request.data), timeout))
+        return FakeResponse(
+            {"message": {"role": "assistant", "content": '{"action": 1}'}}
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", ok)
+    model = OllamaChatModel(timeout=9)
+    assert model.complete([{"role": "user", "content": "x"}]) == '{"action": 1}'
+    assert sent[0][0].endswith("/api/chat") and sent[0][2] == 9
+
+    def refused(*_args, **_kwargs):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr("urllib.request.urlopen", refused)
+    with pytest.raises(BackendError):
+        model.complete([{"role": "user", "content": "x"}])
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen", lambda *a, **k: FakeResponse({"x": 1})
+    )
+    with pytest.raises(BackendError):
+        model.complete([{"role": "user", "content": "x"}])
+
+
+def test_unreachable_ollama_never_breaks_a_game():
+    game = real_game(seed=4, max_turns=20)
+    model = OllamaChatModel(host="127.0.0.1:1", timeout=0.5)  # nothing listens
+    llm = LLMAgent(model, seed=1, max_retries=0, max_calls=2)
+    game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
+    assert game.over
+    assert llm.stats["errors"] == 2 and llm.stats["fallback"] > 0
+
+
+# ------------------------------------------------------------------ PettingZoo
+def make_env(**options):
+    pytest.importorskip("pettingzoo")
+    from crystalvision.simulation.envs.pettingzoo import FFTCGAECEnv
+
+    decks = [
+        deck_cards(load_deck("2016_FFVII")["code"].tolist()),
+        deck_cards(load_deck("2016_FFX")["code"].tolist()),
+    ]
+    env = FFTCGAECEnv(decks, seed=3, rules=GameRules(max_turns=25), **options)
+    env.reset(seed=3)
+    return env
+
+
+def test_llm_agent_is_seated_in_the_aec_env_against_random():
+    from crystalvision.simulation.learning.policies import RandomPolicy
+
+    env = make_env(action_mode="base")
+    model = ScriptedChatModel(last_index)
+    llm = LLMAgent(model, seed=1)
+    winner = play_aec(env, [llm, RandomPolicy(2)], max_steps=3000)
+
+    assert env.game.over
+    assert winner in (None, 0, 1)
+    assert llm.stats["llm"] > 0
+    assert all(env.terminations.values())
+
+
+def test_aec_env_handles_unusable_output_and_pseudo_actions():
+    from crystalvision.simulation.learning.policies import RandomPolicy
+
+    env = make_env(action_mode="base")
+    llm = LLMAgent(ScriptedChatModel(["garbage"]), seed=1, max_retries=0)
+    play_aec(env, [RandomPolicy(2), llm], max_steps=3000)
+    assert env.game.over
+    assert llm.stats["fallback"] > 0
+
+
+def test_aec_payment_mode_actions_are_labelled_with_their_payment():
+    env = make_env(action_mode="payment")
+    seen = []
+
+    def spy(messages, _schema):
+        seen.append(messages[-1]["content"])
+        return '{"action": 0}'
+
+    llm = LLMAgent(ScriptedChatModel(spy), seed=1)
+    seat = env.possible_agents.index(env.agent_selection)
+    index = llm.choose_index(env, seat)
+    assert 0 <= index < len(env.legal_actions)
+    play_aec(env, [llm, llm], max_steps=40)
+    assert any("[pay:" in prompt for prompt in seen)
+
+
+def test_aec_labels_party_and_discard_helpers():
+    from crystalvision.simulation.envs.pettingzoo import (
+        DiscardOne,
+        PartyAdd,
+        PartyDeclare,
+        PartyStart,
+    )
+    from crystalvision.simulation.llm import label_action
+
+    game = secret_game()
+    game.state.players[0].forwards.append(Permanent(make_card("TWO", power=1000)))
+    assert "party" in label_action(game, PartyStart((0, 1))).lower()
+    assert "MYFWD" in label_action(game, PartyAdd(0, (0,)))
+    assert "MYFWD" in label_action(game, PartyDeclare((0, 1)))
+    assert "MYHAND" in label_action(game, DiscardOne(0))
+
+
+def test_learning_harness_accepts_the_llm_agent():
+    pytest.importorskip("pettingzoo")
+    from crystalvision.simulation.learning.harness import play_game
+    from crystalvision.simulation.learning.policies import RandomPolicy
+
+    decks = {
+        "a": deck_cards(load_deck("2016_FFVII")["code"].tolist()),
+        "b": deck_cards(load_deck("2016_FFX")["code"].tolist()),
+    }
+    llm = LLMAgent(ScriptedChatModel(last_index), seed=1)
+    result = play_game(
+        decks,
+        ("a", "b"),
+        [llm, RandomPolicy(2)],
+        seed=3,
+        rules=GameRules(max_turns=20),
+    )
+    assert not result.truncated
+
+
+# ------------------------------------------------------------------- pygame UI
+def test_pygame_ui_uses_the_llm_agent_for_both_seats(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = real_game(seed=3, max_turns=20)
+    human_seat = LLMAgent(ScriptedChatModel(last_index), seed=1)
+    ai_seat = LLMAgent(ScriptedChatModel(last_index), seed=2)
+    ui = PygameUI(
+        game,
+        choice_agent=human_seat,
+        ai_agent=ai_seat,
+        ai_delay_ms=0,
+        end_delay_ms=0,
+        max_steps=3000,
+    )
+    ui.play()
+
+    assert game.over
+    assert human_seat.stats["llm"] > 0 and ai_seat.stats["llm"] > 0
+    assert ui.ai is ai_seat
+
+
+def test_pygame_ui_asks_the_choice_agent_for_the_mulligan(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
+    llm = LLMAgent(ScriptedChatModel(), seed=1)
+    ui = PygameUI(game, choice_agent=llm, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        assert ui._choose_mulligan(0) in (True, False)
+    finally:
+        ui.renderer.pygame.quit()
+
+
+# ------------------------------------------------------------------------- CLI
+def test_simulate_cli_llm_flags():
+    from crystalvision.simulate import build_parser
+
+    args = build_parser().parse_args(
+        ["2016_FFVII", "2016_FFX", "--llm", "2", "--llm-model", "m:tag"]
+    )
+    assert (args.llm, args.llm_model, args.ollama_host) == (2, "m:tag", None)
+    assert build_parser().parse_args(["a", "b"]).llm is None
+
+
+def test_simulate_cli_runs_an_llm_seat_offline(monkeypatch, capsys):
+    from crystalvision import simulate
+
+    monkeypatch.setattr(
+        "crystalvision.simulation.llm.OllamaChatModel.complete",
+        lambda self, messages, *, schema=None: '{"action": 0}',
+    )
+    code = simulate.main(
+        ["2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1", "--max-turns", "15"]
+    )
+    out = capsys.readouterr().out
+    assert "LLM stats" in out
+    assert code == 0

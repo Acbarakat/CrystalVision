@@ -26,6 +26,7 @@ independent of it.
 | `crystalvision/simulation/engine/scripting.py` | Lua card-script registry (hot reload, keyword queries) | Working |
 | `crystalvision/simulation/cards/*.lua` | Card definitions as Lua scripts (keywords first) | Brave/Haste/First Strike examples |
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
+| `crystalvision/simulation/llm/` | LLM player (issue #17): state/action serializers, Ollama backend, `LLMAgent`, `FallbackAgent` | Working; offline-tested with a fake model |
 | `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
@@ -380,6 +381,75 @@ allowed to see seat `i`'s hand. There is no spectator mode that hides both
 hands: the viewer's own hand is always shown. The CLI text output
 (`Game.render()`) prints counts only. Not safe: anything in "all", and
 `GameState.log` read raw.
+
+### LLM player (issue #17)
+
+`crystalvision.simulation.llm.LLMAgent` is a player behind the same
+`choose(game, actions) -> Action` interface as `RandomAgent`/`HumanAgent`. The
+engine keeps every rule and card effect (Lua); the model only picks the index
+of one of the legal actions.
+
+* **Observation** (`describe_state`): a readable view for the deciding seat
+  (`game.decision_player`): own hand, both fields (per permanent: code, name,
+  Element, power, damage, active/dull, keywords), Damage/Break zones, deck and
+  hand counts, damage vs. the limit, CP sources, phase/step and priority
+  (`window_title`), attackers/blocker, the stack, printed text of every card in
+  play or in hand, and the last log lines. Hidden information follows the
+  reveal modes above: the opponent's hand and both Main Decks are never
+  listed in `forget` (default); `persist` adds opponent hand cards the engine
+  recorded as legally seen; `all` is debug only. The log goes through the same
+  redaction as the board.
+* **Actions** (`describe_actions`): the engine's `action_label` text with the
+  action's position in the legal list as its index (`Pass` says what it does).
+  Lists longer than 40 are cut with a note; every shown action is legal.
+* **Reply**: `{"action": N}` (structured-output schema bounded by the list
+  length). Bare integers, fenced/embedded JSON and `<think>` blocks are
+  tolerated. An unusable reply (or a backend error) is retried once with a
+  corrective message, then answered by the fallback agent (a seeded
+  `RandomAgent`); a bad model can slow a game, never crash or corrupt it.
+  Only one legal action? The model is not asked. `max_calls` / `max_seconds`
+  bound the whole agent, `max_tokens`/`timeout` bound each call; `agent.stats`
+  counts `llm`/`forced`/`invalid`/`errors`/`fallback`.
+* **Payments and mulligans** are not model decisions: the fallback agent pays
+  (seeded random legal payment, like the AEC env's base mode) and decides the
+  mulligan.
+* **Seating.** `Game.play_out(agent)` drives both seats with one agent, so
+  seat an LLM against another agent with
+  `SeatedAgents([LLMAgent(model), RandomAgent(1)])`. The pygame UI takes
+  `PygameUI(game, choice_agent=llm)` (the human seat) and
+  `PygameUI(game, ai_agent=llm)` (the other seat); the window blocks while the
+  model thinks. For the PettingZoo env `LLMAgent.choose_index(env, seat)` has
+  the same protocol as `learning/policies.py` (so it works in
+  `learning.harness.play_game`) and `play_aec(env, [llm, policy])` runs one
+  episode; prefer `action_mode="base"` (one action per play, payment by the
+  env) so the list stays short.
+* **Backend.** `OllamaChatModel` calls a local Ollama `/api/chat` with the
+  standard library only: temperature 0, fixed seed, JSON-schema `format`,
+  `think=false`, `num_predict` 64, 8192 ctx. Anything with
+  `complete(messages, *, schema=None) -> str` works; `ScriptedChatModel` is the
+  offline fake used by `tests/test_simulation_llm_agent.py`, so the core suite
+  never needs Ollama or the network.
+
+Run it against a local Ollama (model name from `ollama list`; the "XS" Qwen
+here is the IQ4_XS quant of Qwen4-35B-A3B):
+
+```bash
+ollama pull smtek/Qwen4-35B-A3B:IQ4_XS   # already present locally
+python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
+    --llm-model smtek/Qwen4-35B-A3B:IQ4_XS --max-turns 30
+# --ollama-host http://host:11434, --ollama-num-gpu N, --llm-max-calls N
+```
+
+On a 24 GB GPU this 32 GB model fails to load with `cudaMalloc failed: out of
+memory` at the default offload; `--ollama-num-gpu 16` (or `OLLAMA_NUM_GPU=16`)
+loads it, at roughly 10 s per decision. Such errors are reported through
+`agent.last_error` and the game falls back to random moves meanwhile.
+
+Not done: retrieval of rules text (Qdrant) is not used: the prompt carries a
+short rules summary pinned to Comprehensive Rules v3.3 plus card text. There is
+no async variant, few-shot examples or chain-of-thought mode, and no strength
+evaluation beyond smoke runs. Pass/priority and trigger ordering reach the
+model as ordinary actions whenever the engine lists them (issue #16).
 
 ### Test coverage
 

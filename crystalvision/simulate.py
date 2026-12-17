@@ -75,6 +75,39 @@ def build_parser() -> ArgumentParser:
             "(default 1; --human is player 1). Ignored with --reveal=all"
         ),
     )
+    parser.add_argument(
+        "--llm",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        metavar="SEAT",
+        help=(
+            "Seat that an LLM player controls (1 or 2) through a local Ollama "
+            "server; the other seat stays random. Failures fall back to random"
+        ),
+    )
+    parser.add_argument(
+        "--llm-model",
+        default=None,
+        help="Ollama model for --llm (default: the project's Qwen4 IQ4_XS build)",
+    )
+    parser.add_argument(
+        "--ollama-host",
+        default=None,
+        help="Ollama server URL for --llm (default: OLLAMA_HOST or localhost:11434)",
+    )
+    parser.add_argument(
+        "--ollama-num-gpu",
+        type=int,
+        default=None,
+        help="GPU layers Ollama may use for --llm (lower it on CUDA out-of-memory)",
+    )
+    parser.add_argument(
+        "--llm-max-calls",
+        type=int,
+        default=None,
+        help="Stop asking the model after this many calls (random afterwards)",
+    )
     return parser
 
 
@@ -133,6 +166,20 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"Deck {name} references an unknown card: {err}")
 
     agents = [RandomAgent(args.seed), RandomAgent(args.seed + 1)]
+    llm_agent = None
+    if args.llm is not None:
+        if args.human:
+            parser.error("--llm cannot be combined with --human")
+        from crystalvision.simulation.llm import LLMAgent, OllamaChatModel
+
+        llm_agent = LLMAgent(
+            OllamaChatModel(
+                args.llm_model, args.ollama_host, num_gpu=args.ollama_num_gpu
+            ),
+            seed=args.seed + args.llm,
+            max_calls=args.llm_max_calls,
+        )
+        agents[args.llm - 1] = llm_agent
     if args.human and not args.pygame:
         agents[0] = HumanAgent()
 
@@ -207,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
             renderer.close()
 
     print(game.render())
+    if llm_agent is not None:
+        print(f"LLM stats: {dict(llm_agent.stats)} ({llm_agent.seconds:.1f}s in model)")
     if game.state.draw:
         print("Draw")
     elif game.state.winner is not None:

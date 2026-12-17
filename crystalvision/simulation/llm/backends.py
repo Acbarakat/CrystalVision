@@ -1,0 +1,157 @@
+"""Chat-model backends for :class:`~crystalvision.simulation.llm.LLMAgent`.
+
+A backend is anything with ``complete(messages, *, schema=None) -> str``:
+``messages`` is a list of ``{"role", "content"}`` dicts and ``schema`` an
+optional JSON schema the reply should follow. It returns the raw reply text
+and may raise on any failure; the agent turns every failure into a safe
+fallback, so a backend never has to be defensive.
+
+:class:`OllamaChatModel` talks to a local Ollama daemon over its HTTP API
+with only the standard library (no langchain import, no network at import
+time). :class:`ScriptedChatModel` is the offline fake the tests use.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from typing import Callable, Protocol, Sequence
+
+# The owner's "qwen xs one" in the local ``ollama list``: the IQ4_XS quant of
+# Qwen4-35B-A3B (the other qwen entries are Q4_K_M / IQ3_S / Q2_K builds).
+DEFAULT_OLLAMA_MODEL = "smtek/Qwen4-35B-A3B:IQ4_XS"
+DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+
+
+class ChatModel(Protocol):
+    """Anything that can answer a chat (see the module docstring)."""
+
+    def complete(self, messages: Sequence[dict], *, schema: dict | None = None) -> str:
+        """Return the model's reply text for ``messages``."""
+
+
+class BackendError(RuntimeError):
+    """The backend could not produce a reply (network, HTTP, bad payload)."""
+
+
+class OllamaChatModel:
+    """Local Ollama ``/api/chat`` backend.
+
+    Deterministic by default: ``temperature=0`` and a fixed ``seed``. The
+    ``schema`` the agent passes is sent as Ollama's structured-output
+    ``format`` so the reply is valid JSON. ``max_tokens`` bounds the reply
+    (``num_predict``) and ``timeout`` bounds each HTTP request, which is the
+    per-call token/time budget; ``think=False`` keeps reasoning models from
+    spending that budget on a hidden chain of thought. ``num_gpu`` (or the
+    ``OLLAMA_NUM_GPU`` variable) caps the GPU layers for models too big for
+    the card's memory.
+    """
+
+    def __init__(
+        self,
+        model: str | None = None,
+        host: str | None = None,
+        *,
+        temperature: float = 0.0,
+        seed: int | None = 0,
+        max_tokens: int = 64,
+        timeout: float = 120.0,
+        think: bool | None = False,
+        num_ctx: int | None = 8192,
+        keep_alive: str | None = "30m",
+        num_gpu: int | None = None,
+    ) -> None:
+        self.model = model or os.environ.get("OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL
+        host = host or os.environ.get("OLLAMA_HOST") or DEFAULT_OLLAMA_HOST
+        if "://" not in host:
+            host = f"http://{host}"
+        self.host = host.rstrip("/")
+        self.temperature = temperature
+        self.seed = seed
+        self.max_tokens = max_tokens
+        self.timeout = timeout
+        self.think = think
+        self.num_ctx = num_ctx
+        self.keep_alive = keep_alive
+        if num_gpu is None and os.environ.get("OLLAMA_NUM_GPU"):
+            num_gpu = int(os.environ["OLLAMA_NUM_GPU"])
+        self.num_gpu = num_gpu
+
+    def request_payload(
+        self, messages: Sequence[dict], schema: dict | None = None
+    ) -> dict:
+        """The JSON body sent to ``/api/chat`` (public for tests/debugging)."""
+        options: dict = {
+            "temperature": self.temperature,
+            "num_predict": self.max_tokens,
+        }
+        if self.seed is not None:
+            options["seed"] = self.seed
+        if self.num_ctx is not None:
+            options["num_ctx"] = self.num_ctx
+        if self.num_gpu is not None:
+            options["num_gpu"] = self.num_gpu  # GPU layers; lower it on CUDA OOM
+        payload: dict = {
+            "model": self.model,
+            "messages": [dict(message) for message in messages],
+            "stream": False,
+            "options": options,
+        }
+        if schema is not None:
+            payload["format"] = schema
+        if self.think is not None:
+            payload["think"] = self.think
+        if self.keep_alive is not None:
+            payload["keep_alive"] = self.keep_alive
+        return payload
+
+    def complete(self, messages: Sequence[dict], *, schema: dict | None = None) -> str:
+        body = json.dumps(self.request_payload(messages, schema)).encode()
+        request = urllib.request.Request(
+            f"{self.host}/api/chat",
+            data=body,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                data = json.load(response)
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode(errors="replace")[:300]
+            raise BackendError(f"Ollama HTTP {err.code}: {detail}") from err
+        except (urllib.error.URLError, OSError, ValueError) as err:
+            raise BackendError(f"Ollama request failed: {err}") from err
+        try:
+            return str(data["message"]["content"])
+        except (KeyError, TypeError) as err:
+            raise BackendError(f"Unexpected Ollama reply: {data!r:.200}") from err
+
+
+class ScriptedChatModel:
+    """Offline fake chat model: replies come from a script or a callable.
+
+    ``replies`` is a sequence of reply strings (or exceptions to raise),
+    consumed in order; once exhausted the last one repeats. Alternatively pass a callable
+    ``reply(messages, schema) -> str``. Every call is recorded in ``calls``.
+    """
+
+    def __init__(
+        self,
+        replies: Sequence[str | BaseException] | Callable[..., str] = (
+            '{"action": 0}',
+        ),
+    ) -> None:
+        self._callable = replies if callable(replies) else None
+        self._replies = [] if callable(replies) else list(replies)
+        self.calls: list[tuple[list[dict], dict | None]] = []
+
+    def complete(self, messages: Sequence[dict], *, schema: dict | None = None) -> str:
+        self.calls.append(([dict(message) for message in messages], schema))
+        if self._callable is not None:
+            return self._callable(messages, schema)
+        index = min(len(self.calls) - 1, len(self._replies) - 1)
+        reply = self._replies[index]
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
