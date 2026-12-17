@@ -920,6 +920,15 @@ class LuaEffectContext:
             self.controller, self._matching_refs(spec), self.source_card
         )
 
+    def has_target(self, spec: Any = None) -> bool:
+        """Whether a printed "choose" filter has a legal target right now.
+
+        Backs the activation rule that a "choose" ability needs at least one
+        legal target (docs/abilities.md): use it in a script ``condition``.
+        Same spec and "cannot be chosen" filtering as ``choose_targets``.
+        """
+        return bool(self.target_candidates(spec))
+
     def all_matching(self, spec: Any = None) -> list:
         """Every field card matching a printed "all the ..." filter.
 
