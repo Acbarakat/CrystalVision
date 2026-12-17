@@ -18,7 +18,7 @@ from .backends import (
     make_ollama,
 )
 from .choices import attach_choices
-from .observation import describe_actions, describe_state, label_action
+from .observation import describe_actions, describe_state, label_action, state_variables
 from .tracing import LangfuseTracer, NULL_TRACER, Tracer, default_tracer
 
 __all__ = [
@@ -40,6 +40,7 @@ __all__ = [
     "attach_choices",
     "describe_actions",
     "describe_state",
+    "state_variables",
     "label_action",
     "parse_action_index",
     "play_aec",

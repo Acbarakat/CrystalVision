@@ -20,7 +20,7 @@ from ..engine.cards import Card
 from ..engine.rules import Game
 from ..engine.state import Permanent
 from ..engine.ui import action_label, pass_hint, window_title
-from .prompts import local_template
+from .prompts import local_template, render
 
 KEYWORDS = ("Haste", "Brave", "First Strike", "Back Attack")
 REVEAL_MODES = ("forget", "persist", "all")
@@ -170,19 +170,22 @@ def _card_text_lines(cards: Sequence[Card], max_chars: int) -> list[str]:
     return lines
 
 
-def describe_state(
+def state_variables(
     game: Game,
     seat: int | None = None,
     *,
     reveal_mode: str = "forget",
     log_lines: int = 10,
     card_text_chars: int = 400,
-) -> str:
-    """Text view of ``game`` for ``seat`` (default: the seat to decide).
+) -> dict[str, object]:
+    """The facts of the ``state`` prompt for ``seat``, as template variables.
 
-    Contains only information that seat may know under ``reveal_mode``.
-    ``log_lines`` bounds the recent-event list (0 hides it);
-    ``card_text_chars`` bounds each printed card text (0 omits the section).
+    Each value is plain text (or the turn number) formatted from the engine;
+    the template (``templates/state.j2``) only arranges them. Optional parts
+    (``combat``, ``stack``, ``opponent_seen_hand``, ``card_text``, ``events``)
+    are empty strings when absent. Contains only information that seat may
+    know under ``reveal_mode``. ``log_lines`` bounds the recent-event list (0
+    hides it); ``card_text_chars`` bounds each printed card text (0 omits it).
     """
     if reveal_mode not in REVEAL_MODES:
         raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
@@ -191,48 +194,30 @@ def describe_state(
     me, them = state.players[seat], state.players[1 - seat]
     limit = game.rules.damage_to_lose
 
-    lines = [
-        f"Turn {state.turn}; it is "
-        + ("your" if state.turn_player == seat else "the opponent's")
-        + " turn.",
-        f"Decision: {window_title(game)}",
-    ]
-    lines += _combat_lines(game, seat)
-    lines += _stack_lines(game, seat)
-    lines += [
-        "",
-        f"YOU ({me.name}): damage {me.damage}/{limit}, hand {len(me.hand)}, "
-        f"deck {len(me.deck)}, break zone {len(me.break_zone)}",
-        _cp_line(game, seat),
-    ]
     if me.hand:
-        lines.append("  Hand:")
-        lines += [f"    [{i}] {_card_summary(card)}" for i, card in enumerate(me.hand)]
+        hand = "  Hand:\n" + "\n".join(
+            f"    [{i}] {_card_summary(card)}" for i, card in enumerate(me.hand)
+        )
     else:
-        lines.append("  Hand: empty")
-    lines += _zone_lines(game, "Forwards", me.forwards)
-    lines += _zone_lines(game, "Backups", me.backups)
-    lines += _zone_lines(game, "Monsters", me.monsters)
-    lines.append(f"  Damage Zone: {_cards_line(me.damage_zone)}")
-    lines.append(f"  Break Zone: {_cards_line(me.break_zone)}")
+        hand = "  Hand: empty"
+
+    def board(player) -> str:
+        lines = _zone_lines(game, "Forwards", player.forwards)
+        lines += _zone_lines(game, "Backups", player.backups)
+        lines += _zone_lines(game, "Monsters", player.monsters)
+        lines.append(f"  Damage Zone: {_cards_line(player.damage_zone)}")
+        lines.append(f"  Break Zone: {_cards_line(player.break_zone)}")
+        return "\n".join(lines)
 
     known = known_opponent_hand(game, seat, reveal_mode)
-    lines += [
-        "",
-        f"OPPONENT ({them.name}): damage {them.damage}/{limit}, hand {len(them.hand)} "
-        f"(hidden), deck {len(them.deck)}, break zone {len(them.break_zone)}",
-    ]
-    if known:
-        lines.append(
-            "  Opponent hand cards you have seen: "
-            + ", ".join(_card_summary(card) for card in known)
-        )
-    lines += _zone_lines(game, "Forwards", them.forwards)
-    lines += _zone_lines(game, "Backups", them.backups)
-    lines += _zone_lines(game, "Monsters", them.monsters)
-    lines.append(f"  Damage Zone: {_cards_line(them.damage_zone)}")
-    lines.append(f"  Break Zone: {_cards_line(them.break_zone)}")
+    seen = (
+        "  Opponent hand cards you have seen: "
+        + ", ".join(_card_summary(card) for card in known)
+        if known
+        else ""
+    )
 
+    text_lines: list[str] = []
     if card_text_chars > 0:
         in_play = [
             *me.hand,
@@ -242,13 +227,44 @@ def describe_state(
             *(item.card for item in reversed(state.stack) if item.card is not None),
         ]
         text_lines = _card_text_lines(in_play, card_text_chars)
-        if text_lines:
-            lines += ["", "Card text:"] + text_lines
-
     log = _safe_log(game, reveal_mode, log_lines)
-    if log:
-        lines += ["", "Recent events:"] + [f"  {entry}" for entry in log]
-    return "\n".join(lines)
+
+    return {
+        "turn": state.turn,
+        "turn_owner": "your" if state.turn_player == seat else "the opponent's",
+        "decision": window_title(game),
+        "combat": "\n".join(_combat_lines(game, seat)),
+        "stack": "\n".join(_stack_lines(game, seat)),
+        "you_summary": (
+            f"YOU ({me.name}): damage {me.damage}/{limit}, hand {len(me.hand)}, "
+            f"deck {len(me.deck)}, break zone {len(me.break_zone)}"
+        ),
+        "you_cp": _cp_line(game, seat),
+        "you_hand": hand,
+        "you_board": board(me),
+        "opponent_summary": (
+            f"OPPONENT ({them.name}): damage {them.damage}/{limit}, "
+            f"hand {len(them.hand)} (hidden), deck {len(them.deck)}, "
+            f"break zone {len(them.break_zone)}"
+        ),
+        "opponent_seen_hand": seen,
+        "opponent_board": board(them),
+        "card_text": "Card text:\n" + "\n".join(text_lines) if text_lines else "",
+        "events": (
+            "Recent events:\n" + "\n".join(f"  {entry}" for entry in log) if log else ""
+        ),
+    }
+
+
+def describe_state(game: Game, seat: int | None = None, **options) -> str:
+    """Text view of ``game`` for ``seat`` (default: the seat to decide).
+
+    The local ``state`` template filled with :func:`state_variables` (same
+    keyword options: ``reveal_mode``, ``log_lines``, ``card_text_chars``). The
+    agent renders the same template, possibly a Langfuse version of it, once
+    per decision and passes the text to the action/payment/choice prompts.
+    """
+    return render(local_template("state"), **state_variables(game, seat, **options))
 
 
 def label_action(game: Game, action) -> str:

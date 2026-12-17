@@ -18,19 +18,29 @@ Langfuse prompt is linked to its generation through the template's
 template / prompt       used for                               variables
 ======================  =====================================  ==============
 ``system``              every request (rules, reply format)    none
+``state``               the acting seat's view of the game,    turn, turn_owner, decision, combat, stack,
+                        rendered once per decision             you_summary, you_cp, you_hand, you_board,
+                                                               opponent_summary, opponent_seen_hand,
+                                                               opponent_board, card_text, events
 ``action``              pick one legal action                  state, actions, last_index
 ``payment``             pick how to pay for ``action``         state, action, options, last_index
 ``choice``              mid-effect choice (target, search...)  state, header, source, options, last_index
-``retry``               corrective message after a bad reply   key, last_index
+``retry``               corrective message after a bad reply   key, last_index, state
 ======================  =====================================  ==============
 
-``state`` is :func:`~crystalvision.simulation.llm.observation.describe_state`
-(the acting seat's view), ``actions`` / ``options`` the numbered ``[N] ...``
-list, ``action`` the label of the chosen action, ``header`` / ``source`` the
-engine's question and the asking card, ``last_index`` the highest valid
-number and ``key`` the JSON key the reply must use (``action``, ``payment`` or
-``choice``). Templates are Jinja; plain ``{{variable}}`` placeholders are
-what the Langfuse editor understands, and ``{% if %}`` is available too.
+The ``state`` prompt is rendered first (from
+:func:`~crystalvision.simulation.llm.observation.state_variables`, plain facts
+formatted from the engine) and its text is passed as the ``state`` variable of
+``action`` / ``payment`` / ``choice`` / ``retry``, so the possibly large,
+slowly changing part of a request is one separate prompt that can be tuned
+(for example ordered for prompt caching) on its own. ``actions`` / ``options``
+are the numbered ``[N] ...`` list, ``action`` the label of the chosen action,
+``header`` / ``source`` the engine's question and the asking card,
+``last_index`` the highest valid number and ``key`` the JSON key the reply must
+use (``action``, ``payment`` or ``choice``). The local ``retry`` template does
+not repeat ``state`` (the history already holds it) but a Langfuse version may.
+Templates are Jinja; plain ``{{variable}}`` placeholders are what the Langfuse
+editor understands, and ``{% if %}`` is available too.
 """
 
 from __future__ import annotations
@@ -42,6 +52,7 @@ from typing import Any, Mapping
 
 from jinja2 import TemplateError
 from langchain_core.messages import SystemMessage
+from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_core.prompts import (
     ChatPromptTemplate,
     MessagesPlaceholder,
@@ -56,12 +67,29 @@ PROMPT_LABEL = "production"  # the stable label agents fetch
 PROMPT_TAGS = ("crystalvision", "fftcg", "llm-player")
 
 #: Variables each template may use (and which a Langfuse version may use).
+STATE_VARIABLES = (
+    "turn",
+    "turn_owner",
+    "decision",
+    "combat",
+    "stack",
+    "you_summary",
+    "you_cp",
+    "you_hand",
+    "you_board",
+    "opponent_summary",
+    "opponent_seen_hand",
+    "opponent_board",
+    "card_text",
+    "events",
+)
 VARIABLES: dict[str, tuple[str, ...]] = {
     "system": (),
+    "state": STATE_VARIABLES,
     "action": ("state", "actions", "last_index"),
     "payment": ("state", "action", "options", "last_index"),
     "choice": ("state", "header", "source", "options", "last_index"),
-    "retry": ("key", "last_index"),
+    "retry": ("key", "last_index", "state"),
 }
 PROMPT_NAMES = tuple(VARIABLES)
 DECISIONS = ("action", "payment", "choice")  # kinds that ask the model
@@ -175,6 +203,13 @@ class PromptBook:
                 ref = PromptRef(local, name=prompt_name(name))
             self.refs[name] = ref
         self.chat_prompts = {kind: self._chat_prompt(kind) for kind in DECISIONS}
+        self._state_chain = prompt_template(self.refs["state"].text) | RunnableLambda(
+            lambda value: value.to_string(), name="state"
+        )
+
+    def state_chain(self) -> Runnable:
+        """Renders the ``state`` prompt: ``{state variables} -> state text``."""
+        return self._state_chain
 
     def _chat_prompt(self, kind: str) -> ChatPromptTemplate:
         prompt = ChatPromptTemplate.from_messages(

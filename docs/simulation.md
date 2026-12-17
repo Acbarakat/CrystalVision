@@ -575,13 +575,23 @@ template is used), so a bad edit cannot break a game.
 | Langfuse prompt (= file) | Role | Variables |
 | --- | --- | --- |
 | `crystalvision-system` | system message of every request: rules, reply format | none |
+| `crystalvision-state` | the acting seat's view of the game, rendered once per decision and passed to the prompts below as `state` | `turn`, `turn_owner`, `decision`, `combat`, `stack`, `you_summary`, `you_cp`, `you_hand`, `you_board`, `opponent_summary`, `opponent_seen_hand`, `opponent_board`, `card_text`, `events` |
 | `crystalvision-action` | user message: choose a legal action, reply `{"action": N}` | `state`, `actions`, `last_index` |
 | `crystalvision-payment` | user message: choose how to pay, reply `{"payment": N}` | `state`, `action`, `options`, `last_index` |
 | `crystalvision-choice` | user message: mid-effect choice (target, search, discard, ...), reply `{"choice": N}` | `state`, `header`, `source`, `options`, `last_index` |
-| `crystalvision-retry` | corrective user message after an unusable reply | `key`, `last_index` |
+| `crystalvision-retry` | corrective user message after an unusable reply | `key`, `last_index`, `state` (unused by the local file) |
 
-`state` is the acting seat's view of the game (`describe_state`, subject to the
-reveal mode), `actions` / `options` the numbered `[N] ...` list, `action` the
+The state is its own prompt so it can be tuned separately (for example ordered
+for prompt caching): `state_variables(game, seat)` formats plain facts from the
+engine (each a text block; optional ones such as `combat`, `stack`,
+`opponent_seen_hand`, `card_text`, `events` are empty strings), the `state`
+template arranges them, and the rendered text is passed as the `state` variable
+of `action`, `payment`, `choice` and `retry` (rendered once per decision; it
+shows up as its own `fftcg-state` run in the trace and the trace metadata names
+`state_prompt_version`). The local `retry` template does not repeat it (the
+history already holds it) but a Langfuse version may. It is subject to the
+reveal mode (`describe_state` renders the local file, for tests and debugging).
+`actions` / `options` the numbered `[N] ...` list, `action` the
 label of the action being paid for, `header` / `source` the engine's question
 and the asking card (`source` may be empty), `last_index` the highest valid
 number and `key` the reply key (`action`, `payment` or `choice`). Local files

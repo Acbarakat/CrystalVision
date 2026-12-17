@@ -33,7 +33,7 @@ from .observation import (
     describe_actions,
     describe_payment,
     describe_payment_options,
-    describe_state,
+    state_variables,
     label_action,
 )
 from .prompts import PromptBook
@@ -299,19 +299,19 @@ class LLMAgent:
             text, shown = describe_payment_options(
                 game, action, options, self.max_payments
             )
-            variables = self._variables(
-                game,
-                None,
-                action=label_action(game, action),
-                options=text,
-                last_index=len(shown) - 1,
-            )
+            state_inputs = self._state_inputs(game, None)
+            variables = {
+                "action": label_action(game, action),
+                "options": text,
+                "last_index": len(shown) - 1,
+            }
         except Exception as err:  # noqa: BLE001
             self.last_error = f"observation failed: {err!r}"
             self._failed()
             return self.payment_agent.choose_payment(game, action)
         index = self._decide(
             "payment",
+            state_inputs,
             variables,
             len(shown),
             game,
@@ -355,19 +355,19 @@ class LLMAgent:
         """
         self.stats["choices"] += 1
         try:
-            variables = self._variables(
-                game,
-                seat,
-                header=header,
-                source=source,
-                options="\n".join(f"[{i}] {text}" for i, text in enumerate(options)),
-                last_index=len(options) - 1,
-            )
+            state_inputs = self._state_inputs(game, seat)
+            variables = {
+                "header": header,
+                "source": source,
+                "options": "\n".join(f"[{i}] {text}" for i, text in enumerate(options)),
+                "last_index": len(options) - 1,
+            }
         except Exception as err:  # noqa: BLE001
             self.last_error = f"observation failed: {err!r}"
             return self._failed()
         index = self._decide(
             "choice",
+            state_inputs,
             variables,
             len(options),
             game,
@@ -417,14 +417,14 @@ class LLMAgent:
         shown = min(count, self.max_actions)
         try:
             action_text, shown = describe_actions(game, actions, self.max_actions)
-            variables = self._variables(
-                game, seat, actions=action_text, last_index=shown - 1
-            )
+            state_inputs = self._state_inputs(game, seat)
+            variables = {"actions": action_text, "last_index": shown - 1}
         except Exception as err:  # noqa: BLE001 - never let a view bug end a game
             self.last_error = f"observation failed: {err!r}"
             return self._failed()
         index = self._decide(
             "action",
+            state_inputs,
             variables,
             shown,
             game,
@@ -438,6 +438,7 @@ class LLMAgent:
     def _decide(
         self,
         key: str,
+        state_inputs: dict,
         variables: dict,
         shown: int,
         game: Game | None = None,
@@ -447,15 +448,17 @@ class LLMAgent:
     ) -> int | None:
         """Ask the model for ``{key: N}`` (N < ``shown``), retrying once.
 
-        ``key`` is the decision kind (``action``, ``payment`` or ``choice``)
-        and ``variables`` fill its prompt template. Returns the index, or None
+        ``key`` is the decision kind (``action``, ``payment`` or ``choice``),
+        ``state_inputs`` fill the ``state`` prompt (rendered once, its text is
+        the ``state`` variable of the kind's prompt and of ``retry``) and
+        ``variables`` fill the kind's own prompt template. Returns the index, or None
         with an opt-in fallback; otherwise a failure raises
         :class:`LLMChoiceError` (see :meth:`_failed`). With an enabled tracer
         the decision is one Langfuse trace (``labels`` names the options for
         the trace output; ``extra`` is added to its metadata).
         """
         if not self.tracer.enabled:
-            return self._ask(key, variables, shown, ())
+            return self._ask(key, state_inputs, variables, shown, ())
         metadata = {"kind": key, "options": shown, "model": self._model_name()}
         metadata.update(self._game_context(game, seat))
         metadata.update(extra or {})
@@ -464,13 +467,16 @@ class LLMAgent:
         metadata["prompt_version"] = prompt.version
         metadata["prompt_source"] = prompt.source
         metadata["system_prompt_version"] = self.prompts.ref("system").version
+        metadata["state_prompt_version"] = self.prompts.ref("state").version
         with self.tracer.decision(
             f"fftcg-{key}",
-            input=variables,
+            input={"state": state_inputs, **variables},
             metadata=metadata,
             tags=(f"kind:{key}",),
         ) as handle:
-            index = self._ask(key, variables, shown, self.tracer.callbacks())
+            index = self._ask(
+                key, state_inputs, variables, shown, self.tracer.callbacks()
+            )
             output: dict[str, Any] = {key: index}
             if index is not None:
                 try:
@@ -501,22 +507,29 @@ class LLMAgent:
         except Exception:  # noqa: BLE001 - context is decoration only
             return {}
 
-    def _variables(
-        self, game: Game, seat: int | None, **variables: Any
-    ) -> dict[str, Any]:
-        """Prompt variables of a decision: the seat's ``state`` plus ``variables``."""
-        seat = game.decision_player if seat is None else seat
-        state_text = describe_state(
+    def _state_inputs(self, game: Game, seat: int | None) -> dict[str, Any]:
+        """Variables of the ``state`` prompt: the seat's view of the game."""
+        return state_variables(
             game,
-            seat,
+            game.decision_player if seat is None else seat,
             reveal_mode=self.reveal_mode,
             log_lines=self.log_lines,
             card_text_chars=self.card_text_chars,
         )
-        return {"state": state_text, **variables}
 
-    def _ask(self, key: str, variables: dict, shown: int, callbacks) -> int | None:
+    def _ask(
+        self, key: str, state_inputs: dict, variables: dict, shown: int, callbacks
+    ) -> int | None:
         """The retry loop of :meth:`_decide`: one LangChain run per attempt."""
+        try:
+            state = self.prompts.state_chain().invoke(
+                state_inputs,
+                config={"callbacks": list(callbacks), "run_name": "fftcg-state"},
+            )
+        except Exception as err:  # noqa: BLE001 - a template that cannot be filled
+            self.last_error = f"observation failed: {err!r}"
+            return self._failed()
+        variables = {**variables, "state": state}
         chain = (
             self.prompts.chat_prompt(key)
             | self.model.bind(
@@ -561,7 +574,9 @@ class LLMAgent:
                 *history,
                 AIMessage(content=str(reply)),
                 HumanMessage(
-                    content=self.prompts.render("retry", key=key, last_index=shown - 1)
+                    content=self.prompts.render(
+                        "retry", key=key, last_index=shown - 1, state=state
+                    )
                 ),
             ]
         return self._failed()

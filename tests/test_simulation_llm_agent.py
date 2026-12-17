@@ -311,7 +311,7 @@ def test_observation_failure_is_surfaced(monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("view bug")
 
-    monkeypatch.setattr("crystalvision.simulation.llm.agent.describe_state", broken)
+    monkeypatch.setattr("crystalvision.simulation.llm.agent.state_variables", broken)
     game = real_game()
     llm = LLMAgent(ScriptedChatModel(), seed=1)
     with pytest.raises(LLMChoiceError, match="observation failed"):

@@ -23,7 +23,12 @@ def test_every_prompt_has_a_template_file_and_no_stray_files():
 @pytest.mark.parametrize("name", PROMPT_NAMES)
 def test_template_uses_exactly_its_documented_variables(name):
     used = set(prompts.prompt_template(local_template(name)).input_variables)
-    assert used == set(VARIABLES[name])
+    if (
+        name == "retry"
+    ):  # may use ``state`` (a Langfuse version), the local one does not
+        assert used <= set(VARIABLES[name]) and "state" in VARIABLES[name]
+    else:
+        assert used == set(VARIABLES[name])
     assert check_template(name, local_template(name)) is None
 
 
@@ -165,3 +170,35 @@ def test_linked_langfuse_prompt_travels_in_the_template_metadata():
         is book.ref("action").linked
     )
     assert not book.chat_prompt("payment").metadata  # local template: no link
+
+
+def test_state_is_its_own_prompt_rendered_from_documented_facts():
+    from crystalvision.simulation.llm import state_variables
+    from crystalvision.simulation.llm.observation import describe_state
+
+    from .test_simulation_llm_agent import real_game
+
+    game = real_game()
+    facts = state_variables(game, 0)
+    assert set(facts) == set(VARIABLES["state"]) == set(prompts.STATE_VARIABLES)
+    assert facts["turn"] == 1 and facts["turn_owner"] == "your"
+    assert facts["you_summary"].startswith("YOU (")
+    assert facts["opponent_summary"].endswith(
+        f"break zone {len(game.state.players[1].break_zone)}"
+    )
+    assert facts["stack"] == "" and facts["opponent_seen_hand"] == ""  # optional parts
+
+    book = PromptBook()
+    text = book.state_chain().invoke(facts)
+    assert text == describe_state(game, 0) == render(local_template("state"), **facts)
+    assert text.splitlines()[0] == "Turn 1; it is your turn."
+
+
+def test_state_text_is_passed_to_the_other_prompts_as_a_variable():
+    for kind in ("action", "payment", "choice", "retry"):
+        assert "state" in VARIABLES[kind]
+    assert "state" not in VARIABLES["system"]
+    book = PromptBook()
+    values = dict(state="THE STATE", actions="[0] x", last_index=0)
+    messages = book.chat_prompt("action").invoke(values).to_messages()
+    assert "THE STATE" in messages[1].content

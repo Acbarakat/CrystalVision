@@ -468,6 +468,7 @@ def test_flush_reaches_the_client():
 # --------------------------------------------------------------- prompts
 REMOTE = {
     "crystalvision-system": "REMOTE SYSTEM",
+    "crystalvision-state": "REMOTE STATE T{{turn}} {{you_summary}}",
     "crystalvision-action": "REMOTE {{state}} | {{actions}} | max {{last_index}}",
     "crystalvision-payment": "REMOTE PAY {{action}} {{options}} {{last_index}}",
     "crystalvision-choice": "REMOTE {{header}}{% if source %} by {{source}}{% endif %}: {{options}}",
@@ -486,7 +487,7 @@ def test_prompts_come_from_langfuse_when_they_exist():
     (generation,) = client.kinds("generation")
     system, user = generation["input"]
     assert system["content"] == "REMOTE SYSTEM"
-    assert user["content"].startswith("REMOTE Turn")  # state filled in
+    assert user["content"].startswith("REMOTE REMOTE STATE T1")  # state filled in
     assert "| max " in user["content"] and "[0] " in user["content"]
     # linked to the user template's version
     assert generation["prompt"] is llm.prompts.ref("action").linked
@@ -619,7 +620,7 @@ def test_seed_prompts_does_not_create_on_other_errors():
 
 def test_default_prompts_are_all_local_templates():
     prompts = tracing.default_prompts()
-    assert list(prompts) == ["system", "action", "payment", "choice", "retry"]
+    assert list(prompts) == ["system", "state", "action", "payment", "choice", "retry"]
     assert prompts["system"] == SYSTEM_PROMPT
 
 
@@ -630,7 +631,7 @@ def test_main_seeds_all_prompts(monkeypatch, capsys):
     assert tracing.main(["--seed-prompts"]) == 0
     out = capsys.readouterr().out
     assert all(f"crystalvision-{name}" in out for name in tracing.default_prompts())
-    assert len(client.created) == 5 and client.flushed == 1
+    assert len(client.created) == 6 and client.flushed == 1
 
 
 # ------------------------------------------------------------ simulate CLI
@@ -717,3 +718,36 @@ def test_package_main_runs_the_langfuse_check(capsys):
         sys.argv = saved
     assert exit_info.value.code == 1  # not configured in the test environment
     assert "LANGFUSE_PUBLIC_KEY" in capsys.readouterr().out
+
+
+def test_langfuse_state_prompt_is_rendered_once_and_passed_to_the_others():
+    client = FakeClient(prompts=REMOTE)
+    tracer = LangfuseTracer(client)
+    llm = LLMAgent(ScriptedChatModel(["nonsense", '{"action": 0}']), tracer=tracer)
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+
+    first, second = client.generations
+    assert first["input"][1]["content"].startswith("REMOTE REMOTE STATE T1 YOU (")
+    assert "| max " in first["input"][1]["content"]
+    # the retry shows the same rendered state in the kind prompt's history
+    assert second["input"][1] == first["input"][1]
+    agent = client.kinds("agent")[0]
+    assert agent["metadata"]["state_prompt_version"] == "1"
+    assert set(agent["input"]["state"]) == set(tracing_state_variables())
+
+
+def tracing_state_variables():
+    from crystalvision.simulation.llm.prompts import STATE_VARIABLES
+
+    return STATE_VARIABLES
+
+
+def test_unusable_state_template_falls_back_to_the_local_one(caplog):
+    client = FakeClient(prompts={"crystalvision-state": "{{not_a_state_variable}}"})
+    llm, _ = traced(client)
+    assert llm.prompts.ref("state").source == "local"
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+    assert "Turn 1; it is your turn." in client.generations[0]["input"][1]["content"]
+    assert "unknown variables" in caplog.text
