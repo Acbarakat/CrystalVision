@@ -165,6 +165,7 @@ whose ability this is, e.g. 1-191S Red XIII). A script whose printed text says
 `exclude_self = true` (see 1-064R Aerith). Without
 `up_to` the controller must choose `min(count, legal)` targets; with `up_to`
 zero is legal. No legal target means no chooser call and an empty result.
+`ctx:has_target(spec)` is true when `spec` has a legal (not "cannot be chosen") target; scripts use it in an activated ability's `condition` so a printed "Choose ..." cost is not offered with nothing to choose (PR-001 Sephiroth).
 Single required picks use `target_selector`; multi or optional picks use
 `AbilityResolver.multi_target_selector(game, controller, source, refs,
 min_count, max_count)`, defaulting to `sequential_target_selection` (repeated
