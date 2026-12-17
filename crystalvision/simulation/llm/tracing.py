@@ -34,6 +34,7 @@ from langfuse import Langfuse, propagate_attributes
 from langfuse.api import NotFoundError
 from langfuse.langchain import CallbackHandler
 
+from .env import load_env
 from .usage import result_usage, without_usage
 from .prompts import (
     PROMPT_LABEL,
@@ -417,6 +418,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=f"create the missing '{PROMPT_PREFIX}*' prompts with label '{PROMPT_LABEL}'",
     )
     args = parser.parse_args(argv)
+    load_env()
     tracer = default_tracer(refresh=True)
     if not tracer.enabled:
         print(

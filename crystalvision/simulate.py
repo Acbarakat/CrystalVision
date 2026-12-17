@@ -11,6 +11,7 @@ from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules
 from crystalvision.simulation.llm.agent import LLMChoiceError
+from crystalvision.simulation.llm.env import load_env
 
 
 def build_parser() -> ArgumentParser:
@@ -226,6 +227,7 @@ def _start_showdown(game: Game) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env()  # a .env may hold LANGFUSE_* / OLLAMA_* (existing variables win)
     parser = build_parser()
     args = parser.parse_args(argv)
     viewer = _viewer_seat(parser, args)

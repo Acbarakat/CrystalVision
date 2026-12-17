@@ -62,6 +62,7 @@ pygame-ce = ">=2.5.0"
 rlcard = ">=1.0.7"
 lupa = ">=2.8"
 langfuse = ">=5.0.0"  # LLM-player tracing and prompt management
+python-dotenv = ">=1.0.0"  # .env loading for LANGFUSE_*/OLLAMA_* (simulate.py)
 Jinja2 = ">=3.1.4"  # LLM-player prompt templates
 langchain-core = ">=1.0.0"  # LLM-player chat models, prompts and callbacks
 langchain-ollama = ">=0.2.0"  # LLM-player Ollama backend (ChatOllama)

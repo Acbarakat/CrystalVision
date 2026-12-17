@@ -556,7 +556,16 @@ Enable it:
 1. Install the dependencies: `poetry install --with simulation`.
 2. In the Langfuse UI create an organization/project (for example
    `CrystalVision`) and copy its API keys (Project settings, API keys).
-3. Export the standard SDK variables (nothing is hard-coded or read from files):
+3. Provide the standard SDK variables, either exported in the shell or in a
+   `.env` file (nothing is hard-coded). `simulate.py` and
+   `python -m crystalvision.simulation.llm` load the nearest `.env` found
+   walking up from the working directory with python-dotenv (a normal
+   `simulation`-group dependency; `.env` is gitignored). Variables already
+   exported win over the file, values are never printed, and
+   `CRYSTALVISION_LOAD_DOTENV=0` skips the loading. The library classes
+   (`LLMAgent`, `default_tracer`) do not read files, only the process
+   environment, so a script must call `crystalvision.simulation.llm.env.load_env()`
+   itself if it wants the same behavior:
 
 | Variable | Meaning |
 | --- | --- |
@@ -566,7 +575,9 @@ Enable it:
 | `LANGFUSE_TRACING_ENABLED=false` | Force tracing off even with keys set |
 
 ```bash
-export LANGFUSE_PUBLIC_KEY=pk-lf-... LANGFUSE_SECRET_KEY=sk-lf-...
+# .env (or export the same names in the shell)
+#   LANGFUSE_PUBLIC_KEY=pk-lf-...
+#   LANGFUSE_SECRET_KEY=sk-lf-...
 python -m crystalvision.simulation.llm --seed-prompts   # check keys, create prompts
 python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
     --llm-backend claude            # traced; add --no-langfuse to opt out

@@ -5,6 +5,7 @@ small recording fakes below.
 """
 
 import json
+import os
 from contextlib import contextmanager
 
 from langfuse import Langfuse
@@ -808,3 +809,68 @@ def test_history_is_visible_to_langfuse_as_the_conversation():
     ]
     agents = client.kinds("agent")
     assert [a["metadata"]["history_messages"] for a in agents] == ["0", "2"]
+
+
+# ------------------------------------------------------------ .env loading
+@pytest.fixture
+def dotenv_cleanup():
+    """``load_dotenv`` writes ``os.environ`` directly: undo it after the test."""
+    yield
+    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        os.environ.pop(name, None)
+
+
+def test_load_env_reads_the_nearest_dotenv_without_overriding(
+    monkeypatch, tmp_path, capsys, dotenv_cleanup
+):
+    from crystalvision.simulation.llm.env import load_env
+
+    (tmp_path / ".env").write_text(
+        "LANGFUSE_PUBLIC_KEY=pk-from-file\nLANGFUSE_SECRET_KEY=sk-from-file\n"
+        "LANGFUSE_HOST=http://file.example:3000\n"
+    )
+    nested = tmp_path / "a" / "b"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+    monkeypatch.delenv("CRYSTALVISION_LOAD_DOTENV")
+    monkeypatch.setenv("LANGFUSE_HOST", "http://shell.example:3000")  # already set
+
+    assert load_env() == str(tmp_path / ".env")
+    assert os.environ["LANGFUSE_PUBLIC_KEY"] == "pk-from-file"
+    assert os.environ["LANGFUSE_SECRET_KEY"] == "sk-from-file"
+    assert os.environ["LANGFUSE_HOST"] == "http://shell.example:3000"  # not overridden
+    assert "pk-from-file" not in capsys.readouterr().out  # values are never printed
+
+
+def test_load_env_is_a_noop_without_a_file(monkeypatch, tmp_path):
+    from crystalvision.simulation.llm.env import load_env
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CRYSTALVISION_LOAD_DOTENV")
+    monkeypatch.setattr("crystalvision.simulation.llm.env.find_dotenv", lambda **_: "")
+    assert load_env() is None
+
+
+def test_load_env_can_be_switched_off(monkeypatch, tmp_path, dotenv_cleanup):
+    from crystalvision.simulation.llm.env import load_env
+
+    (tmp_path / ".env").write_text("LANGFUSE_PUBLIC_KEY=pk-x\n")
+    monkeypatch.chdir(tmp_path)
+    for value in ("0", "false", "no"):
+        monkeypatch.setenv("CRYSTALVISION_LOAD_DOTENV", value)
+        assert load_env() is None
+    assert "LANGFUSE_PUBLIC_KEY" not in os.environ
+
+
+def test_simulate_cli_picks_up_langfuse_keys_from_a_dotenv(
+    monkeypatch, tmp_path, capsys, dotenv_cleanup
+):
+    created = fake_langfuse(monkeypatch)
+    (tmp_path / ".env").write_text(
+        "LANGFUSE_PUBLIC_KEY=pk-file\nLANGFUSE_SECRET_KEY=sk-file\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CRYSTALVISION_LOAD_DOTENV")
+    assert run_cli() in (0, 1)
+    assert created == [{"base_url": "http://localhost:3000"}]  # traced, from the file
+    assert "Langfuse tracing is not available" not in capsys.readouterr().out
