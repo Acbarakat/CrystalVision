@@ -482,33 +482,38 @@ python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
     --llm-backend claude --max-turns 40      # --llm-model to pick another model
 ```
 
-Chat mode (message history). By default every decision is a fresh single turn
-(system prompt + one user prompt). `--llm-history N` /
-`LLMAgent(history_turns=N)` keeps the conversation of the last N **game turns**
-of the seat (a game turn is the engine's turn counter; the current turn counts
-as one, so `N=1` keeps only what already happened in the current turn and
-forgets everything before it as soon as a new turn starts, `N=3` keeps this
-turn and the two before it; the opponent's turns count too, since the seat
-decides blocks and payments there). The history sits between the system prompt
-and the current prompt (so the prefix stays stable between calls): for each
-kept decision a user message, the same action / payment / choice prompt the
-model saw (legal actions, payment options or choice options, with the
-numbering), and an assistant message, its accepted reply as canonical JSON
-(`{"action": 3}`). Actions, payments and engine choices all count, per seat;
-rejected replies, corrective retries and failed decisions are not kept, and the
-history is dropped when a different game starts (or `agent.reset_history()`).
-Past user messages carry a short placeholder instead of the game state, since
-the current prompt has the up-to-date one; `--llm-history-state` /
-`history_state=True` keeps the full state in them too (roughly a state's worth
-of tokens per kept decision). Context growth is also bounded independently of
-the turn window: `--llm-history-max-decisions` / `history_max_decisions`
-(default 60 decisions kept per seat, so one long turn cannot blow up the
-context) and `--llm-history-max-chars` / `history_max_chars` (default 20000
-characters), oldest decisions dropped first; `0` / `None` removes a bound.
-Langfuse sees the history in each generation's input and `history_messages` in
-the trace metadata; `llm.stats["history_decisions"]` counts the kept
-decisions. Only the model side changes: the engine still validates every choice
-and failures still raise `LLMChoiceError`.
+Chat mode (message history) is **on by default**, with no cap by turns: the
+seat's conversation of every game turn so far is sent with each call, so the
+model sees (and Langfuse shows) the whole game it has played. `--llm-history N`
+/ `LLMAgent(history_turns=N)` keeps only the last N **game turns** (a game turn
+is the engine's turn counter; the current turn counts as one, so `N=1` keeps
+only what already happened in the current turn and forgets everything before it
+as soon as a new turn starts, `N=3` keeps this turn and the two before it; the
+opponent's turns count too, since the seat decides blocks and payments there),
+and `--llm-history 0` / `history_turns=0` turns chat mode off (every decision is
+a fresh single turn: system prompt + one user prompt). The history sits between
+the system prompt and the current prompt (so the prefix stays stable between
+calls): for each kept decision a user message, the same action / payment /
+choice prompt the model saw (legal actions, payment options or choice options,
+with the numbering), and an assistant message, its accepted reply as canonical
+JSON (`{"action": 3}`). Actions, payments and engine choices all count, per
+seat; rejected replies, corrective retries and failed decisions are not kept,
+and the history is dropped when a different game starts (or
+`agent.reset_history()`). Past user messages carry a short placeholder instead
+of the game state, since the current prompt has the up-to-date one;
+`--llm-history-state` / `history_state=True` keeps the full state in them too
+(roughly a state's worth of tokens per kept decision).
+
+Because the turns are uncapped by default, context growth is bounded by two
+safety limits that are independent of the turn window, oldest decisions dropped
+first: `--llm-history-max-decisions` / `history_max_decisions` (default 200 per
+seat) and `--llm-history-max-chars` / `history_max_chars` (default 100000
+characters, about 25k tokens; on Ollama `simulate.py` sizes it to twice
+`--ollama-num-ctx` so the system prompt is not pushed out of a small context).
+`0` / `None` removes a limit. Langfuse sees the history in each generation's
+input and `history_messages` in the trace metadata; `llm.stats["history_decisions"]`
+counts the kept decisions. Only the model side changes: the engine still
+validates every choice and failures still raise `LLMChoiceError`.
 
 Run it against a local Ollama (model name from `ollama list`; the "XS" Qwen
 here is the IQ4_XS quant of Qwen4-35B-A3B):

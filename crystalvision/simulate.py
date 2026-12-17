@@ -10,7 +10,11 @@ from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules
-from crystalvision.simulation.llm.agent import LLMChoiceError
+from crystalvision.simulation.llm.agent import (
+    HISTORY_MAX_CHARS,
+    HISTORY_MAX_DECISIONS,
+    LLMChoiceError,
+)
 from crystalvision.simulation.llm.env import load_env
 
 
@@ -140,41 +144,43 @@ def build_parser() -> ArgumentParser:
     parser.add_argument(
         "--llm-history",
         type=int,
-        default=0,
+        default=None,
         metavar="N",
         help=(
-            "Chat mode for --llm: keep the conversation (legal options and the "
-            "model's replies) of the last N game turns, the current one "
-            "included, as message history (default 0: every call is a fresh "
-            "single turn)"
+            "Chat mode for --llm, on by default: the conversation (legal "
+            "options and the model's replies) of every game turn so far is "
+            "kept as message history. N keeps only the last N game turns (the "
+            "current one included); 0 turns it off, so every call is a fresh "
+            "single turn"
         ),
     )
     parser.add_argument(
         "--llm-history-state",
         action="store_true",
         help=(
-            "With --llm-history, keep the full game state in past decisions too "
+            "Keep the full game state in past decisions of the history too "
             "(more tokens; default: a short placeholder)"
         ),
     )
     parser.add_argument(
         "--llm-history-max-decisions",
         type=int,
-        default=60,
+        default=HISTORY_MAX_DECISIONS,
         metavar="N",
         help=(
-            "With --llm-history, keep at most N past decisions inside the turn "
-            "window, oldest dropped first (default 60; 0 = no bound)"
+            "Safety bound: keep at most N past decisions of the history, oldest "
+            f"dropped first (default {HISTORY_MAX_DECISIONS}; 0 = no bound)"
         ),
     )
     parser.add_argument(
         "--llm-history-max-chars",
         type=int,
-        default=20000,
+        default=None,
         metavar="N",
         help=(
-            "With --llm-history, bound the kept history to N characters, oldest "
-            "decisions dropped first (default 20000; 0 = no bound)"
+            "Safety bound: keep at most N characters of history, oldest "
+            f"decisions dropped first (default {HISTORY_MAX_CHARS} on claude, "
+            "twice --ollama-num-ctx on ollama; 0 = no bound)"
         ),
     )
     parser.add_argument(
@@ -190,6 +196,15 @@ def build_parser() -> ArgumentParser:
         ),
     )
     return parser
+
+
+def _history_max_chars(args) -> int | None:
+    """The history character bound: explicit, or sized to the backend's context."""
+    if args.llm_history_max_chars is not None:
+        return args.llm_history_max_chars or None  # 0: no bound
+    if args.llm_backend == "ollama":  # ~4 characters per token, half the window
+        return min(HISTORY_MAX_CHARS, 2 * args.ollama_num_ctx)
+    return HISTORY_MAX_CHARS
 
 
 def _viewer_seat(parser: ArgumentParser, args) -> int | None:
@@ -247,12 +262,16 @@ def main(argv: list[str] | None = None) -> int:
         except KeyError as err:
             parser.error(f"Deck {name} references an unknown card: {err}")
 
-    if args.llm_history < 0:
+    if args.llm_history is not None and args.llm_history < 0:
         parser.error("--llm-history must be >= 0")
-    if args.llm_history_max_decisions < 0 or args.llm_history_max_chars < 0:
+    if args.llm_history_max_decisions < 0 or (args.llm_history_max_chars or 0) < 0:
         parser.error("--llm-history-max-decisions/-chars must be >= 0")
-    if (args.llm_history or args.llm_history_state) and args.llm is None:
-        parser.error("--llm-history and --llm-history-state need --llm")
+    if args.llm is None and (
+        args.llm_history is not None
+        or args.llm_history_state
+        or args.llm_history_max_chars is not None
+    ):
+        parser.error("the --llm-history* options need --llm")
     agents = [RandomAgent(args.seed), RandomAgent(args.seed + 1)]
     llm_agent = None
     if args.llm is not None:
@@ -304,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             history_turns=args.llm_history,
             history_state=args.llm_history_state,
             history_max_decisions=args.llm_history_max_decisions or None,
-            history_max_chars=args.llm_history_max_chars or None,
+            history_max_chars=_history_max_chars(args),
         )
         agents[args.llm - 1] = llm_agent
     if args.human and not args.pygame:

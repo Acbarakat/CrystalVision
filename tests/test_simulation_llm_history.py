@@ -20,14 +20,38 @@ def roles(call):
     return [message["role"] for message in call[0]]
 
 
-def test_single_turn_is_the_default_and_every_call_is_fresh():
+def past_pairs(call):
+    return (len(call[0]) - 2) // 2
+
+
+def test_chat_mode_is_the_default_and_keeps_every_turn_of_the_game():
     llm, model = agent()
+    assert llm.history_turns is None  # no cap by turns
+    game = real_game()
+    start = game.state.turn
+    for turn in range(start, start + 6):  # six game turns, one decision each
+        game.state.turn = turn
+        llm.pick_index(game, game.legal_actions())
+    assert [past_pairs(call) for call in model.calls] == [0, 1, 2, 3, 4, 5]
+    assert llm.stats["history_decisions"] == 6
+
+
+def test_zero_turns_turns_chat_mode_off():
+    llm, model = agent(history_turns=0)
     game = real_game()
     for _ in range(3):
         llm.pick_index(game, game.legal_actions())
-    assert llm.history_turns == 0
     assert all(roles(call) == ["system", "user"] for call in model.calls)
     assert "history_decisions" not in llm.stats
+
+
+def test_default_safety_bounds_still_apply_to_uncapped_turns():
+    llm, model = agent(history_max_decisions=4)
+    game = real_game()
+    for turn in range(game.state.turn, game.state.turn + 8):
+        game.state.turn = turn
+        llm.pick_index(game, game.legal_actions())
+    assert [past_pairs(call) for call in model.calls] == [0, 1, 2, 3, 4, 4, 4, 4]
 
 
 def test_chat_mode_replays_earlier_decisions_as_conversation():
@@ -47,10 +71,6 @@ def test_chat_mode_replays_earlier_decisions_as_conversation():
     assert OMITTED_STATE in past_user and "YOU (" not in past_user
     assert "YOU (" in messages[-1]["content"]  # the current prompt has the state
     assert llm.stats["history_decisions"] == 4
-
-
-def past_pairs(call):
-    return (len(call[0]) - 2) // 2
 
 
 def test_the_window_counts_game_turns_not_messages():
@@ -184,32 +204,46 @@ def test_a_full_game_in_chat_mode_stays_within_the_turn_window():
     assert one < three  # a wider turn window sends more history
 
 
-def test_cli_flags_enable_chat_mode(monkeypatch, capsys):
+def test_cli_history_defaults_and_flags(monkeypatch, capsys):
     from crystalvision import simulate
     from tests.test_simulation_llm_agent import fake_ollama
 
     args = simulate.build_parser().parse_args(["a", "b", "--llm", "1"])
-    assert args.llm_history == 0 and args.llm_history_state is False
-    assert args.llm_history_max_decisions == 60
-    assert args.llm_history_max_chars == 20000
+    assert args.llm_history is None  # chat mode on, every turn kept
+    assert args.llm_history_state is False
+    assert args.llm_history_max_decisions == 200
+    assert args.llm_history_max_chars is None  # sized to the backend
+    assert simulate._history_max_chars(args) == min(100000, 2 * args.ollama_num_ctx)
+    args = simulate.build_parser().parse_args(
+        ["a", "b", "--llm", "1", "--llm-backend", "claude"]
+    )
+    assert simulate._history_max_chars(args) == 100000
+    args = simulate.build_parser().parse_args(
+        ["a", "b", "--llm", "1", "--llm-history-max-chars", "0"]
+    )
+    assert simulate._history_max_chars(args) is None
 
-    sent = fake_ollama(monkeypatch)
-    code = simulate.main(
-        ["2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1", "--llm-history", "2",
-         "--llm-history-max-decisions", "3", "--max-turns", "8"]
-    )  # fmt: skip
+    sent = fake_ollama(monkeypatch)  # default: history on, uncapped turns
+    argv = ["2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1", "--max-turns", "8"]
+    assert simulate.main(argv) == 0
     capsys.readouterr()
-    assert code == 0
     assert any(len(request["messages"]) > 2 for request in sent)
-    assert (
-        max(len(request["messages"]) for request in sent) <= 2 + 2 * 3 + 2
-    )  # 3 past decisions + a retry
 
-    for argv in (
+    sent.clear()  # --llm-history 0 opts out: every request is system + user
+    assert simulate.main([*argv, "--llm-history", "0"]) == 0
+    capsys.readouterr()
+    assert sent and all(len(request["messages"]) == 2 for request in sent)
+
+    sent.clear()  # a cap by decisions bounds the context
+    assert simulate.main([*argv, "--llm-history-max-decisions", "3"]) == 0
+    capsys.readouterr()
+    assert max(len(request["messages"]) for request in sent) <= 2 + 2 * 3 + 2
+
+    for extra in (
+        ["--llm", "1", "--llm-history", "-1"],
+        ["--llm", "1", "--llm-history-max-chars", "-5"],
         ["--llm-history", "2"],
         ["--llm-history-state"],
-        ["--llm", "1", "--llm-history", "-1"],
-        ["--llm", "1", "--llm-history", "2", "--llm-history-max-chars", "-5"],
     ):
         with pytest.raises(SystemExit):
-            simulate.main(["2016_FFVII", "2016_FFX", *argv])
+            simulate.main(["2016_FFVII", "2016_FFX", *extra])

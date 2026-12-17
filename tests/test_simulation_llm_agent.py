@@ -776,7 +776,8 @@ def test_claude_cli_failures_raise_backend_error(monkeypatch, outcome):
 def test_llm_agent_plays_a_game_through_the_claude_backend_offline(monkeypatch):
     def run(argv, input, **_kwargs):
         schema = json.loads(argv[argv.index("--json-schema") + 1])
-        reply = last_index([{"content": input}], schema)
+        current = input[input.rindex("YOU (") :]  # past turns list older options
+        reply = last_index([{"content": current}], schema)
         return completed(json.dumps({"structured_output": json.loads(reply)}))
 
     monkeypatch.setattr("subprocess.run", run)

@@ -42,6 +42,10 @@ from .usage import UsageTotals
 
 logger = logging.getLogger(__name__)
 
+# Safety bounds of the chat history (the turn window itself is uncapped by default)
+HISTORY_MAX_DECISIONS = 200
+HISTORY_MAX_CHARS = 100000
+
 # Stands in for the game state in past user messages of the chat history.
 OMITTED_STATE = "(earlier game state omitted)"
 
@@ -225,19 +229,21 @@ class LLMAgent:
         runs untraced, never fails). Opt out with ``tracer=False`` (or
         ``NULL_TRACER``).
     history_turns:
-        Chat mode: keep the conversation of the last N *game turns* of each
-        seat (default 0 = single-turn, every call is fresh). A game turn is
-        ``game.state.turn``: the current turn counts as one, so N=1 keeps only
-        what already happened in the current turn and everything from before
-        the start of the current turn drops out when a new turn begins (N=3
-        keeps this turn and the two before it; opponent turns count too, since
-        the seat decides blocks and payments there). Each kept decision is a
-        user message (the kind's prompt: legal actions, payment options or
-        choice options) and the assistant's reply (the accepted
-        ``{"action": N}``-style answer, canonicalised), placed after the system
-        prompt and before the current prompt; actions, payments and engine
-        choices all count. Rejected replies and retries are not kept. History
-        is per seat and dropped when a different game starts or on
+        Chat mode, **on by default**: the conversation of the seat's *game
+        turns* is kept as message history. ``None`` (default) keeps every turn
+        of the game (uncapped by turns), ``N`` keeps only the last N game
+        turns and ``0`` turns chat mode off (every call is a fresh
+        single-turn prompt). A game turn is ``game.state.turn``: the current
+        turn counts as one, so N=1 keeps only what already happened in the
+        current turn and everything from before it drops out when a new turn
+        begins (N=3 keeps this turn and the two before it; opponent turns
+        count too, since the seat decides blocks and payments there). Each
+        kept decision is a user message (the kind's prompt: legal actions,
+        payment options or choice options) and the assistant's reply (the
+        accepted ``{"action": N}``-style answer, canonicalised), placed after
+        the system prompt and before the current prompt; actions, payments and
+        engine choices all count. Rejected replies and retries are not kept.
+        History is per seat and dropped when a different game starts or on
         :meth:`reset_history`.
     history_state:
         Keep the full game state in past user messages (default False: they
@@ -245,11 +251,13 @@ class LLMAgent:
         the up-to-date state; True costs a state's worth of tokens per decision).
     history_max_decisions:
         Safety bound on the decisions kept per seat inside the turn window,
-        oldest dropped first (default 60; None for no bound), so a long turn
-        cannot grow the context without limit.
+        oldest dropped first (default 200; None for no bound), so the context
+        cannot grow without limit when the turns are uncapped.
     history_max_chars:
         Also bound the kept history to this many characters, oldest decisions
-        first (default 20000; None for no character bound).
+        first (default 100000, roughly 25k tokens; None for no character
+        bound). Lower it for a small context window (``simulate.py`` does so
+        for Ollama from ``--ollama-num-ctx``).
     """
 
     name = "llm"
@@ -273,13 +281,13 @@ class LLMAgent:
         card_text_chars: int = 400,
         system_prompt: str | None = None,
         tracer=None,
-        history_turns: int = 0,
+        history_turns: int | None = None,
         history_state: bool = False,
-        history_max_decisions: int | None = 60,
-        history_max_chars: int | None = 20000,
+        history_max_decisions: int | None = HISTORY_MAX_DECISIONS,
+        history_max_chars: int | None = HISTORY_MAX_CHARS,
     ) -> None:
-        if history_turns < 0:
-            raise ValueError("history_turns must be >= 0")
+        if history_turns is not None and history_turns < 0:
+            raise ValueError("history_turns must be >= 0 (or None for every turn)")
         if history_max_decisions is not None and history_max_decisions < 1:
             raise ValueError("history_max_decisions must be >= 1 (or None)")
         if reveal_mode not in REVEAL_MODES:
@@ -561,7 +569,7 @@ class LLMAgent:
         before ``turn - history_turns + 1``, then the oldest beyond the
         decision and character bounds.
         """
-        if self.history_turns <= 0 or game is None:
+        if self.history_turns == 0 or game is None:
             return [], None
         if game is not self._memory_game:  # a new game: nothing carries over
             self._memory.clear()
@@ -576,9 +584,10 @@ class LLMAgent:
 
     def _trim(self, kept: deque, turn: int) -> None:
         """Apply the turn window and the decision / character bounds."""
-        oldest = turn - self.history_turns + 1
-        while kept and kept[0][0] < oldest:
-            kept.popleft()
+        if self.history_turns is not None:
+            oldest = turn - self.history_turns + 1
+            while kept and kept[0][0] < oldest:
+                kept.popleft()
         if self.history_max_decisions is not None:
             while len(kept) > self.history_max_decisions:
                 kept.popleft()
