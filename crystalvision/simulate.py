@@ -89,9 +89,21 @@ def build_parser() -> ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--llm-backend",
+        choices=("ollama", "claude"),
+        default="ollama",
+        help=(
+            "Chat backend for --llm: a local Ollama server (default) or the "
+            "logged-in `claude` CLI"
+        ),
+    )
+    parser.add_argument(
         "--llm-model",
         default=None,
-        help="Ollama model for --llm (default: the project's Qwen4 IQ4_XS build)",
+        help=(
+            "Model for --llm (default: the project's Qwen4 IQ4_XS build on "
+            "Ollama, claude-haiku-5-5 on claude)"
+        ),
     )
     parser.add_argument(
         "--ollama-host",
@@ -186,15 +198,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.llm is not None:
         if args.human:
             parser.error("--llm cannot be combined with --human")
-        from crystalvision.simulation.llm import LLMAgent, OllamaChatModel
+        from crystalvision.simulation.llm import (
+            ClaudeCLIChatModel,
+            LLMAgent,
+            OllamaChatModel,
+        )
 
-        llm_agent = LLMAgent(
-            OllamaChatModel(
+        if args.llm_backend == "claude":
+            model = ClaudeCLIChatModel(args.llm_model)
+        else:
+            model = OllamaChatModel(
                 args.llm_model,
                 args.ollama_host,
                 num_gpu=args.ollama_num_gpu,
                 num_ctx=args.ollama_num_ctx,
-            ),
+            )
+        llm_agent = LLMAgent(
+            model,
             seed=args.seed + args.llm,
             max_calls=args.llm_max_calls,
             fallback=args.llm_fallback,

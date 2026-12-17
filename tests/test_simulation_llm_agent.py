@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 import urllib.error
 
 import pytest
@@ -18,6 +19,7 @@ from crystalvision.simulation.llm import (
     BackendError,
     FallbackAgent,
     LLMAgent,
+    ClaudeCLIChatModel,
     LLMChoiceError,
     OllamaChatModel,
     ScriptedChatModel,
@@ -698,3 +700,116 @@ def test_simulate_cli_reports_llm_failure_unless_fallback(monkeypatch, capsys):
 
     assert simulate.main([*argv, "--llm-fallback"]) == 0
     assert "LLM stats" in capsys.readouterr().out
+
+
+# ------------------------------------------------------- Claude CLI backend
+def completed(stdout="", returncode=0, stderr=""):
+    return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+def test_claude_cli_command_is_isolated_and_structured():
+    model = ClaudeCLIChatModel()
+    assert model.model == "claude-haiku-5-5"
+    argv = model.command("be brief", action_schema(3))
+    assert argv[:2] == ["claude", "-p"]
+    assert argv[argv.index("--model") + 1] == "claude-haiku-5-5"
+    assert argv[argv.index("--tools") + 1] == ""  # no tools
+    assert argv[argv.index("--setting-sources") + 1] == ""  # no project settings
+    assert "--no-session-persistence" in argv
+    assert argv[argv.index("--system-prompt") + 1] == "be brief"
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == action_schema(3)
+    assert "--json-schema" not in model.command("x")
+
+
+def test_claude_cli_renders_system_and_transcript():
+    messages = [
+        {"role": "system", "content": "SYS"},
+        {"role": "user", "content": "state"},
+    ]
+    assert ClaudeCLIChatModel.render_prompt(messages) == ("SYS", "state")
+    retry = [*messages, {"role": "assistant", "content": "oops"}]
+    retry.append({"role": "user", "content": "again"})
+    system, prompt = ClaudeCLIChatModel.render_prompt(retry)
+    assert system == "SYS"
+    assert prompt == "User: state\n\nAssistant: oops\n\nUser: again"
+
+
+def test_claude_cli_complete_returns_structured_output_or_text(monkeypatch):
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((argv, kwargs))
+        return completed(json.dumps({"is_error": False, "result": '{"action":1}',
+                                     "structured_output": {"action": 1}}))  # fmt: skip
+
+    monkeypatch.setattr("subprocess.run", run)
+    model = ClaudeCLIChatModel(timeout=7)
+    messages = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+    assert json.loads(model.complete(messages, schema=action_schema(2))) == {
+        "action": 1
+    }
+    argv, kwargs = seen[0]
+    assert kwargs["input"] == "U" and kwargs["timeout"] == 7
+    assert kwargs["cwd"] != "." and "CrystalVision" not in kwargs["cwd"]
+
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda *a, **k: completed(json.dumps({"result": "plain text"})),
+    )
+    assert model.complete(messages) == "plain text"
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        completed("", 1, "not logged in"),
+        completed("not json"),
+        completed(json.dumps({"is_error": True, "result": "overloaded"})),
+        completed(json.dumps({"is_error": False})),
+        subprocess.TimeoutExpired("claude", 1),
+        FileNotFoundError("claude"),
+    ],
+)
+def test_claude_cli_failures_raise_backend_error(monkeypatch, outcome):
+    def run(*_args, **_kwargs):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr("subprocess.run", run)
+    with pytest.raises(BackendError):
+        ClaudeCLIChatModel().complete([{"role": "user", "content": "x"}])
+
+
+def test_llm_agent_plays_a_game_through_the_claude_backend_offline(monkeypatch):
+    def run(argv, input, **_kwargs):
+        listed = re.findall(r"^\[(\d+)\]", input, re.M)
+        action = max(int(n) for n in listed)
+        return completed(json.dumps({"structured_output": {"action": action}}))
+
+    monkeypatch.setattr("subprocess.run", run)
+    game = real_game(seed=3, max_turns=25)
+    llm = LLMAgent(ClaudeCLIChatModel(), seed=1)
+    game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
+    assert game.over and llm.stats["llm"] > 0 and llm.stats["failed"] == 0
+
+
+def test_simulate_cli_claude_backend(monkeypatch, capsys):
+    from crystalvision import simulate
+
+    args = simulate.build_parser().parse_args(["a", "b", "--llm", "1"])
+    assert args.llm_backend == "ollama"
+
+    models = []
+
+    def run(argv, input, **_kwargs):
+        models.append(argv[argv.index("--model") + 1])
+        return completed(json.dumps({"structured_output": {"action": 0}}))
+
+    monkeypatch.setattr("subprocess.run", run)
+    code = simulate.main(
+        ["2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "2", "--llm-backend",
+         "claude", "--max-turns", "8"]
+    )  # fmt: skip
+    assert code == 0 and "LLM stats" in capsys.readouterr().out
+    assert set(models) == {"claude-haiku-5-5"}

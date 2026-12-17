@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 from typing import Callable, Protocol, Sequence
@@ -139,6 +141,102 @@ class OllamaChatModel:
             return str(data["message"]["content"])
         except (KeyError, TypeError) as err:
             raise BackendError(f"Unexpected Ollama reply: {data!r:.200}") from err
+
+
+DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
+
+
+class ClaudeCLIChatModel:
+    """Claude through the local ``claude`` CLI (``claude -p``, one call per reply).
+
+    Uses the logged-in Claude Code install, so it needs no API key or SDK. The
+    call is isolated from any project: no tools, no session saved, no settings,
+    memory or skills loaded (it runs in an empty temporary directory) and the
+    system prompt is exactly the one the agent sends. ``schema`` becomes
+    ``--json-schema``; the structured answer is returned as JSON text. Any
+    non-zero exit, error result, timeout or missing binary raises
+    :class:`BackendError`.
+    """
+
+    def __init__(
+        self,
+        model: str | None = None,
+        *,
+        binary: str | None = None,
+        timeout: float = 120.0,
+        effort: str | None = None,
+    ) -> None:
+        self.model = model or os.environ.get("CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL
+        self.binary = binary or os.environ.get("CLAUDE_BIN") or "claude"
+        self.timeout = timeout
+        self.effort = effort
+
+    def command(self, system: str, schema: dict | None = None) -> list[str]:
+        """The CLI argv for one call (the prompt itself goes on stdin)."""
+        argv = [
+            self.binary,
+            "-p",
+            "--model",
+            self.model,
+            "--tools",
+            "",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--setting-sources",
+            "",
+            "--output-format",
+            "json",
+            "--system-prompt",
+            system,
+        ]
+        if schema is not None:
+            argv += ["--json-schema", json.dumps(schema)]
+        if self.effort is not None:
+            argv += ["--effort", self.effort]
+        return argv
+
+    @staticmethod
+    def render_prompt(messages: Sequence[dict]) -> tuple[str, str]:
+        """``(system prompt, transcript)`` for the CLI's single-prompt input."""
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        turns = [m for m in messages if m["role"] != "system"]
+        if len(turns) == 1:
+            return system, turns[0]["content"]
+        labels = {"user": "User", "assistant": "Assistant"}
+        return system, "\n\n".join(
+            f"{labels.get(m['role'], m['role'])}: {m['content']}" for m in turns
+        )
+
+    def complete(self, messages: Sequence[dict], *, schema: dict | None = None) -> str:
+        system, prompt = self.render_prompt(messages)
+        try:
+            with tempfile.TemporaryDirectory() as workdir:
+                done = subprocess.run(
+                    self.command(system, schema),
+                    input=prompt,
+                    capture_output=True,
+                    text=True,
+                    timeout=self.timeout,
+                    cwd=workdir,
+                )
+        except (OSError, subprocess.SubprocessError) as err:
+            raise BackendError(f"claude CLI failed: {err}") from err
+        if done.returncode != 0:
+            detail = (done.stderr or done.stdout).strip()[:300]
+            raise BackendError(f"claude CLI exited {done.returncode}: {detail}")
+        try:
+            data = json.loads(done.stdout)
+        except ValueError as err:
+            raise BackendError(
+                f"claude CLI gave non-JSON: {done.stdout[:200]!r}"
+            ) from err
+        if not isinstance(data, dict) or data.get("is_error"):
+            raise BackendError(f"claude CLI error: {str(data)[:300]}")
+        if data.get("structured_output") is not None:
+            return json.dumps(data["structured_output"])
+        if "result" not in data:
+            raise BackendError(f"Unexpected claude CLI reply: {str(data)[:200]}")
+        return str(data["result"])
 
 
 class ScriptedChatModel:

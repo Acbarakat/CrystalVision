@@ -434,6 +434,16 @@ of one of the legal actions.
   offline fake used by `tests/test_simulation_llm_agent.py`, so the core suite
   never needs Ollama or the network.
 
+Claude backend: `ClaudeCLIChatModel` calls the logged-in `claude` CLI
+(`claude -p`, default model `claude-haiku-5-5`) with no tools, no saved session
+and no project settings, so it needs no API key or SDK. Ollama can crash on
+large local models, and this is the lighter option:
+
+```bash
+python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
+    --llm-backend claude --max-turns 40      # --llm-model to pick another model
+```
+
 Run it against a local Ollama (model name from `ollama list`; the "XS" Qwen
 here is the IQ4_XS quant of Qwen4-35B-A3B):
 

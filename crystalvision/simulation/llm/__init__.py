@@ -10,18 +10,22 @@ from .agent import (
     play_aec,
 )
 from .backends import (
+    DEFAULT_CLAUDE_MODEL,
     DEFAULT_OLLAMA_MODEL,
     BackendError,
     ChatModel,
+    ClaudeCLIChatModel,
     OllamaChatModel,
     ScriptedChatModel,
 )
 from .observation import describe_actions, describe_state, label_action
 
 __all__ = [
+    "DEFAULT_CLAUDE_MODEL",
     "DEFAULT_OLLAMA_MODEL",
     "BackendError",
     "ChatModel",
+    "ClaudeCLIChatModel",
     "FallbackAgent",
     "LLMChoiceError",
     "LLMAgent",
