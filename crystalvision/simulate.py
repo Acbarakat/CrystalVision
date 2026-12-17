@@ -291,8 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     agents = [RandomAgent(args.seed), RandomAgent(args.seed + 1)]
     llm_agent = None
     if args.llm is not None:
-        if args.human:
-            parser.error("--llm cannot be combined with --human")
+        if args.human and args.llm == 1:
+            parser.error("--llm and --human cannot control the same seat")
         from crystalvision.simulation.llm import (
             ChatClaudeCLI,
             LLMAgent,
@@ -370,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
             ai_delay_ms=300,
             max_steps=args.max_steps,
             reveal_mode=args.reveal,
+            ai_agent=llm_agent,
         )
         ui.start_with_mulligan()  # dialogue; game.start() inside
         ui.play()
