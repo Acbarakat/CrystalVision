@@ -393,6 +393,31 @@ class PygameUI:
 
         game.search_choice_selector = select_search_card
 
+        original_discard_selector = game.discard_selector
+
+        def select_discard(game, player_index, hand):
+            # Only "you may discard" effects prompt; mandatory discards keep
+            # the previous selector so existing flows are unchanged.
+            if (
+                game.discard_optional
+                and player_index == self.human_player
+                and self.choice_agent is None
+                and hand
+            ):
+                picked = self._choose_card(
+                    hand,
+                    game.discard_source,
+                    "discard",
+                    allow_fail=True,
+                    action="optional discard",
+                    instruction="You may discard 1 card from your hand.",
+                    fail_label="Do not discard",
+                )
+                return None if picked is None else tuple(hand).index(picked)
+            return original_discard_selector(game, player_index, hand)
+
+        game.discard_selector = select_discard
+
         original_ex_burst_selector = game.ex_burst_selector
 
         def select_ex_burst(game, player_index, card):
@@ -878,6 +903,10 @@ class PygameUI:
         source,
         requirement: str,
         allow_fail: bool,
+        *,
+        action: str = "search",
+        instruction: str | None = None,
+        fail_label: str = "Choose not to find",
     ) -> list:
         pygame = self.renderer.pygame
         screen = self.renderer.inner.screen
@@ -898,10 +927,11 @@ class PygameUI:
         panel.fill((0, 0, 0, 220))
         screen.blit(panel, (x, y))
         self.renderer.inner.blit_text(
-            f"{source_code} {source_name} - search", x + 16, y + 10, size=22
+            f"{source_code} {source_name} - {action}", x + 16, y + 10, size=22
         )
         self.renderer.inner.blit_text(
-            f"Choose matching card for {requirement}; only proper cards are listed.",
+            instruction
+            or f"Choose matching card for {requirement}; only proper cards are listed.",
             x + 16,
             y + 38,
             size=15,
@@ -944,13 +974,16 @@ class PygameUI:
             rows.append(row)
             if selected == index:
                 pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
-            self.renderer.inner.blit_text(
-                "Choose not to find", row.x + 8, row.y + 5, size=17
-            )
+            self.renderer.inner.blit_text(fail_label, row.x + 8, row.y + 5, size=17)
         return rows
 
     def _choose_card(
-        self, choices: Sequence, source, requirement: str, allow_fail: bool = True
+        self,
+        choices: Sequence,
+        source,
+        requirement: str,
+        allow_fail: bool = True,
+        **panel_options,
     ) -> object | None:
         """Let controller pick a matching deck card or choose not to find."""
         choices = tuple(choices)
@@ -963,7 +996,7 @@ class PygameUI:
         while True:
             self._draw()
             rows = self._draw_card_choice_panel(
-                choices, selected, source, requirement, allow_fail
+                choices, selected, source, requirement, allow_fail, **panel_options
             )
             pygame.display.flip()
             event = pygame.event.wait()

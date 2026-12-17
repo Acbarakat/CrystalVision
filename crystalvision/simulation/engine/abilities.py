@@ -1497,9 +1497,17 @@ class LuaEffectContext:
         player = self.game.state.players[self.controller]
         if not player.hand:
             return False
-        index = self.game.discard_selector(
-            self.game, self.controller, tuple(player.hand)
-        )
+        # "You may discard": selectors read ``discard_optional`` to offer a
+        # way to decline (a ``None`` answer), unlike mandatory discards.
+        self.game.discard_optional = True
+        self.game.discard_source = self.source_card
+        try:
+            index = self.game.discard_selector(
+                self.game, self.controller, tuple(player.hand)
+            )
+        finally:
+            self.game.discard_optional = False
+            self.game.discard_source = None
         if index is None or not 0 <= int(index) < len(player.hand):
             return False
         card = player.hand.pop(int(index))

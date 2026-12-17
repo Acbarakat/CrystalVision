@@ -349,6 +349,10 @@ class Game:
             lambda _game, _player, _card: True
         )
         self.discard_selector = discard_selector or (lambda _game, _player, _hand: None)
+        # True only while a scripted "you may discard" asks the selector, so
+        # interactive/LLM selectors can offer to decline (return ``None``).
+        self.discard_optional = False
+        self.discard_source: Card | None = None
         self.optional_selector = optional_selector or (
             lambda _game, _player, _source: True
         )

@@ -160,6 +160,46 @@ def test_ifrit_golem_and_bahamut_fury_summon_and_ex_effects():
     assert forward.damage == 5000
 
 
+def test_bahamut_fury_ex_burst_from_damage_offers_decline_to_discard():
+    """Revealed via damage, the optional discard asks the selector to decline."""
+    seen = []
+
+    def discard(game, player, hand):
+        seen.append((game.discard_optional, game.discard_source.code, len(hand)))
+        return 1 if len(seen) == 1 else None  # discard once, then decline
+
+    game = make_game(discard_selector=discard)
+    fury = CARDS.get("1-190S")
+    assert fury.ex_burst and fury.card_type == "Summon"
+    defender = game.state.players[1]
+    defender.hand = [CARDS.get("1-014C"), CARDS.get("1-004C")]
+    target = add_forward(game, 0, "1-014C")
+
+    defender.deck = [fury] + defender.deck
+    game._damage_player(1)
+    assert target.damage == 7000  # discarded: 7000
+    assert [card.code for card in defender.hand] == ["1-014C"]
+    assert defender.break_zone[-1].code == "1-004C"
+    assert not game.discard_optional and game.discard_source is None
+    assert seen == [(True, "1-190S", 2)]
+
+    target.damage = 0
+    defender.deck = [fury] + defender.deck
+    game._damage_player(1)
+    assert target.damage == 5000  # declined: 5000, hand untouched
+    assert len(defender.hand) == 1
+
+
+def test_mandatory_discard_does_not_flag_optional():
+    flags = []
+    game = make_game(
+        discard_selector=lambda g, _p, _h: flags.append(g.discard_optional) or 0
+    )
+    game.state.players[1].hand = [CARDS.get("1-014C")]
+    game.discard_from_hand(1)
+    assert flags == [False]
+
+
 def test_sylph_leviathan_valefor_and_shiva_effects():
     game = make_game()
     first = add_forward(game, code="1-014C", dull=True)

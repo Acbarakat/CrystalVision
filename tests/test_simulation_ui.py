@@ -634,6 +634,40 @@ def test_card_choice_panel_keyboard_fail_and_render(monkeypatch):
         ui.renderer.pygame.quit()
 
 
+def test_optional_discard_human_prompt_and_decline(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        hand = (make_card("H0"), make_card("H1"))
+        asked = []
+
+        def fake_choose(choices, source, requirement, allow_fail=True, **options):
+            asked.append((tuple(choices), requirement, allow_fail, options))
+            return answers.pop(0)
+
+        monkeypatch.setattr(ui, "_choose_card", fake_choose)
+        game.discard_optional = True
+        answers = [hand[1]]
+        assert game.discard_selector(game, ui.human_player, hand) == 1
+        answers = [None]
+        assert game.discard_selector(game, ui.human_player, hand) is None
+        assert asked[0][2] is True
+        assert asked[0][3]["fail_label"] == "Do not discard"
+
+        # The opponent seat and mandatory discards never open the dialogue.
+        asked.clear()
+        assert game.discard_selector(game, 1 - ui.human_player, hand) is None
+        game.discard_optional = False
+        assert game.discard_selector(game, ui.human_player, hand) is None
+        assert not asked
+    finally:
+        ui.renderer.pygame.quit()
+
+
 def test_backup_overflow_human_routing_and_opponent_fallback(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     pytest.importorskip("pygame")
