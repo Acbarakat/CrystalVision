@@ -498,21 +498,23 @@ no async variant, few-shot examples or chain-of-thought mode, and no strength
 evaluation beyond smoke runs. Pass/priority and trigger ordering reach the
 model as ordinary actions whenever the engine lists them (issue #16).
 
-#### Langfuse tracing and prompt management (optional)
+#### Langfuse tracing and prompt management
 
 The LLM player can record every decision in a self-hosted
 [Langfuse](https://langfuse.com) (default `http://localhost:3000`) and read its
-system prompt from Langfuse Prompts. It is off unless asked for and never
-breaks a game: without the SDK, keys or a reachable server the player runs
-untraced with the local prompt, and a Langfuse error mid-game logs one warning
-and switches tracing off.
+system prompt from Langfuse Prompts. The `langfuse` SDK (>= 5.0, pinned in
+`poetry.lock`) is a normal dependency of the `simulation` Poetry group
+(`poetry install --with simulation`) and is imported directly by
+`llm/tracing.py`, like gymnasium or pettingzoo. What is optional is the
+*configuration*: tracing is off unless asked for (`--langfuse` /
+`tracer=default_tracer()`) and needs keys; without keys, with
+`LANGFUSE_TRACING_ENABLED=false`, or when the server is unreachable or rejects
+the keys, the player runs untraced with the local prompt. A Langfuse error
+mid-game logs one warning and switches tracing off; telemetry never ends a game.
 
 Enable it:
 
-1. Install the SDK with the project's `simulation` Poetry group
-   (`poetry install --with simulation`; `langfuse >= 5.0` is pinned in
-   `poetry.lock`). It is still imported lazily, so the player and every test
-   work without it.
+1. Install the dependencies: `poetry install --with simulation`.
 2. In the Langfuse UI create an organization/project (for example
    `CrystalVision`) and copy its API keys (Project settings, API keys).
 3. Export the standard SDK variables (nothing is hard-coded or read from files):
@@ -521,12 +523,12 @@ Enable it:
 | --- | --- |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Project API keys; tracing stays off unless both are set |
 | `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | Server URL, default `http://localhost:3000` |
-| `LANGFUSE_TRACING_ENVIRONMENT` | Optional environment label (`dev`, `eval`, ...) |
+| `LANGFUSE_TRACING_ENVIRONMENT` | Optional environment label (`dev`, `eval`, ...), read by the SDK |
 | `LANGFUSE_TRACING_ENABLED=false` | Force tracing off even with keys set |
 
 ```bash
 export LANGFUSE_PUBLIC_KEY=pk-lf-... LANGFUSE_SECRET_KEY=sk-lf-...
-python -m crystalvision.simulation.llm.tracing --seed-prompts   # check keys, create prompts
+python -m crystalvision.simulation.llm --seed-prompts   # check keys, create prompts
 python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
     --llm-backend claude --langfuse
 ```

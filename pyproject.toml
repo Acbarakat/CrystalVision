@@ -61,7 +61,7 @@ pettingzoo = ">=1.25.0"
 pygame-ce = ">=2.5.0"
 rlcard = ">=1.0.7"
 lupa = ">=2.8"
-langfuse = ">=5.0.0"  # optional LLM-player tracing and prompts
+langfuse = ">=5.0.0"  # LLM-player tracing and prompt management
 
 [tool.poetry.group.dev]
 optional = true

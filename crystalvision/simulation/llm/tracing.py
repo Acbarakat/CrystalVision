@@ -1,23 +1,23 @@
-"""Optional Langfuse tracing and prompt management for the LLM player.
+"""Langfuse tracing and prompt management for the LLM player.
 
-Everything here is opt-in and never breaks a game. The Langfuse SDK is
-imported lazily (``poetry install --with simulation``; written against 5.x) and used only
-when ``LANGFUSE_PUBLIC_KEY`` and ``LANGFUSE_SECRET_KEY`` are set (the SDK's
-standard variables; ``LANGFUSE_HOST``/``LANGFUSE_BASE_URL`` default to
-``http://localhost:3000`` here, ``LANGFUSE_TRACING_ENVIRONMENT`` and
-``LANGFUSE_TRACING_ENABLED=false`` are honoured by the SDK). Without the
-package, keys, a reachable server or valid credentials :func:`default_tracer`
-returns a disabled :class:`Tracer` and every method is a no-op. A failing
-Langfuse call logs one warning and disables tracing for the rest of the run.
+``langfuse`` is a regular dependency (Poetry group ``simulation``, written
+against 5.x) and is used directly. What is optional is the *configuration*:
+:func:`default_tracer` returns a live :class:`LangfuseTracer` only when
+``LANGFUSE_PUBLIC_KEY`` and ``LANGFUSE_SECRET_KEY`` are set, tracing is not
+switched off with ``LANGFUSE_TRACING_ENABLED=false`` and the server accepts
+the keys (``LANGFUSE_BASE_URL`` or ``LANGFUSE_HOST``, default
+``http://localhost:3000``; ``LANGFUSE_TRACING_ENVIRONMENT`` is read by the
+SDK). Otherwise it returns the no-op :data:`NULL_TRACER`, and an agent simply
+runs with the local prompt. A Langfuse call that fails mid-game (server down,
+...) logs one warning and disables tracing for the rest of the run: telemetry
+never ends a game.
 
 What is recorded, per model decision (``kind`` is ``action``, ``payment`` or
 ``choice``): one trace (name ``fftcg-<kind>``) holding an ``agent``
-observation with the options and game context as input/metadata and the chosen
-index and label as output, plus one ``generation`` per model call with the
-model, parameters, messages, reply, usage/cost when the backend reports it
-and the linked Langfuse prompt version. Traces of one game share a Langfuse
-``session_id`` (``Tracer.start_session``); tags mark the game and the
-environment.
+observation with the messages and game context as input/metadata and the
+chosen index and label as output, plus one ``generation`` per model call with
+the model, parameters, messages, reply and the linked Langfuse prompt version.
+Traces of one game share a Langfuse ``session_id`` (:meth:`Tracer.start_session`).
 """
 
 from __future__ import annotations
@@ -26,7 +26,10 @@ import logging
 import os
 import time
 from contextlib import ExitStack, contextmanager
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Iterator, Sequence
+
+from langfuse import Langfuse, propagate_attributes
+from langfuse.api import NotFoundError
 
 logger = logging.getLogger(__name__)
 
@@ -55,15 +58,6 @@ class PromptRef:
     @property
     def source(self) -> str:
         return "langfuse" if self.linked is not None else "local"
-
-
-def _import_langfuse():
-    """The ``langfuse`` module, or None when the SDK is not installed."""
-    try:
-        import langfuse
-    except ImportError:
-        return None
-    return langfuse
 
 
 class _NullHandle:
@@ -149,26 +143,13 @@ class _Observation:
 
 
 class LangfuseTracer(Tracer):
-    """Tracer backed by a Langfuse client (injectable for tests).
-
-    ``propagate`` is ``langfuse.propagate_attributes`` (session, tags and
-    metadata shared by every observation of a trace).
-    """
+    """Tracer backed by a :class:`langfuse.Langfuse` client."""
 
     enabled = True
 
-    def __init__(
-        self,
-        client,
-        propagate: Callable[..., Any],
-        *,
-        tags: Sequence[str] = DEFAULT_TAGS,
-        environment: str | None = None,
-    ) -> None:
+    def __init__(self, client: Langfuse, *, tags: Sequence[str] = DEFAULT_TAGS) -> None:
         self.client = client
-        self.propagate = propagate
         self.tags = list(tags)
-        self.environment = environment
         self.session_id: str | None = None
         self.context: dict[str, Any] = {}
         self.enabled = True
@@ -255,12 +236,11 @@ class LangfuseTracer(Tracer):
         stack = ExitStack()
         try:
             stack.enter_context(
-                self.propagate(
+                propagate_attributes(
                     session_id=self.session_id,
                     trace_name=name,
                     tags=self._tags(tags),
                     metadata=self._metadata(metadata),
-                    environment=self.environment,
                 )
             )
         except Exception as err:  # noqa: BLE001
@@ -328,12 +308,8 @@ class LangfuseTracer(Tracer):
                 max_retries=0,
                 fetch_timeout_seconds=PROMPT_FETCH_TIMEOUT,
             )
-        except Exception as err:  # noqa: BLE001
-            # The SDK raises NotFoundError (404) when the prompt is absent;
-            # anything else (network, auth) must not trigger a create.
-            if type(err).__name__ == "NotFoundError" or "not found" in str(err).lower():
-                return False
-            raise
+        except NotFoundError:  # 404: absent; other errors (network, auth) propagate
+            return False
         return True
 
     def flush(self) -> None:
@@ -346,10 +322,11 @@ _default: Tracer | None = None
 def default_tracer(refresh: bool = False) -> Tracer:
     """The process-wide tracer from the environment (disabled unless configured).
 
-    Enabled only when the SDK is installed, ``LANGFUSE_PUBLIC_KEY`` and
-    ``LANGFUSE_SECRET_KEY`` are set and ``auth_check`` succeeds against
-    ``LANGFUSE_HOST`` (default ``http://localhost:3000``). Any problem logs a
-    warning and returns the disabled tracer.
+    Enabled only when ``LANGFUSE_PUBLIC_KEY`` and ``LANGFUSE_SECRET_KEY`` are
+    set, ``LANGFUSE_TRACING_ENABLED`` is not false and ``auth_check`` succeeds
+    against ``LANGFUSE_BASE_URL``/``LANGFUSE_HOST`` (default
+    ``http://localhost:3000``). An unreachable server or rejected keys log a
+    warning and give the disabled tracer.
     """
     global _default
     if _default is not None and not refresh:
@@ -365,28 +342,20 @@ def _tracer_from_env() -> Tracer:
         return NULL_TRACER
     if os.environ.get("LANGFUSE_TRACING_ENABLED", "").lower() in ("0", "false", "no"):
         return NULL_TRACER
-    module = _import_langfuse()
-    if module is None:
-        logger.warning("Langfuse keys are set but the langfuse package is missing")
-        return NULL_TRACER
+    host = (
+        os.environ.get("LANGFUSE_BASE_URL")
+        or os.environ.get("LANGFUSE_HOST")
+        or DEFAULT_HOST
+    )
     try:
-        host = (
-            os.environ.get("LANGFUSE_BASE_URL")
-            or os.environ.get("LANGFUSE_HOST")
-            or DEFAULT_HOST
-        )
-        client = module.Langfuse(host=host)
+        client = Langfuse(base_url=host)  # keys come from the environment
         if not client.auth_check():
             logger.warning("Langfuse auth check failed at %s; tracing disabled", host)
             return NULL_TRACER
     except Exception as err:  # noqa: BLE001 - unreachable server, bad config, ...
         logger.warning("Langfuse unavailable, tracing disabled: %r", err)
         return NULL_TRACER
-    return LangfuseTracer(
-        client,
-        module.propagate_attributes,
-        environment=os.environ.get("LANGFUSE_TRACING_ENVIRONMENT"),
-    )
+    return LangfuseTracer(client)
 
 
 def default_prompts() -> dict[str, str]:
@@ -397,7 +366,7 @@ def default_prompts() -> dict[str, str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """``python -m crystalvision.simulation.llm.tracing``: check/seed Langfuse."""
+    """``python -m crystalvision.simulation.llm``: check/seed Langfuse."""
     import argparse
 
     parser = argparse.ArgumentParser(
@@ -412,9 +381,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     tracer = default_tracer(refresh=True)
     if not tracer.enabled:
         print(
-            "Langfuse is not enabled: install 'langfuse' and set LANGFUSE_PUBLIC_KEY "
-            "and LANGFUSE_SECRET_KEY (LANGFUSE_HOST defaults to "
-            f"{DEFAULT_HOST}); see docs/simulation.md."
+            "Langfuse is not enabled: set LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY "
+            f"for a reachable server (LANGFUSE_BASE_URL defaults to {DEFAULT_HOST}); "
+            "see docs/simulation.md."
         )
         return 1
     print("Langfuse connection OK")

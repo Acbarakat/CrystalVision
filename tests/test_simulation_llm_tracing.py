@@ -5,8 +5,11 @@ small recording fakes below.
 """
 
 import json
-import types
 from contextlib import contextmanager
+
+from langfuse import Langfuse
+from langfuse import propagate_attributes as real_propagate
+from langfuse.api import NotFoundError
 
 import pytest
 
@@ -46,8 +49,12 @@ def clean_env(monkeypatch):
     monkeypatch.setattr(tracing, "_default", None)
 
 
-class NotFoundError(Exception):
-    """Same class name as the SDK's 404 error (matched by name)."""
+@pytest.fixture(autouse=True)
+def fake_propagation(monkeypatch):
+    """Route ``propagate_attributes`` to the newest FakeClient (no OTel context)."""
+    monkeypatch.setattr(
+        tracing, "propagate_attributes", lambda **kw: FakeClient.current.propagate(**kw)
+    )
 
 
 class FakeObservation:
@@ -69,6 +76,8 @@ class FakePrompt:
 class FakeClient:
     """Records observations, propagated attributes and prompt traffic."""
 
+    current = None
+
     def __init__(self, prompts=None, fail_on=None):
         self.observations = []
         self.propagated = []
@@ -77,6 +86,7 @@ class FakeClient:
         self.flushed = 0
         self.fail_on = fail_on  # method name that raises
         self.depth = 0
+        FakeClient.current = self
 
     @contextmanager
     def start_as_current_observation(self, **fields):
@@ -107,7 +117,7 @@ class FakeClient:
             return FakePrompt(self.prompts[name])
         if fallback is not None:
             return FakePrompt(fallback, is_fallback=True)
-        raise NotFoundError(f"Prompt {name} not found")
+        raise NotFoundError(body={"message": f"Prompt {name} not found"})
 
     def create_prompt(self, *, name, prompt, labels, type):
         self.created.append((name, prompt, labels, type))
@@ -123,7 +133,7 @@ class FakeClient:
 
 def traced(client=None, **agent_args):
     client = client or FakeClient()
-    tracer = LangfuseTracer(client, client.propagate, environment="test")
+    tracer = LangfuseTracer(client)
     agent_args.setdefault("seed", 1)
     return LLMAgent(ScriptedChatModel(first_index), tracer=tracer, **agent_args), (
         client,
@@ -153,85 +163,75 @@ def test_disabled_tracer_methods_are_noops():
     tracer.flush()
 
 
+def forbid_client(monkeypatch):
+    def refuse(**_kwargs):
+        pytest.fail("no Langfuse client may be built when tracing is not configured")
+
+    monkeypatch.setattr(tracing, "Langfuse", refuse)
+
+
 def test_default_tracer_is_disabled_without_keys(monkeypatch):
-    monkeypatch.setattr(
-        tracing, "_import_langfuse", lambda: pytest.fail("must not import the SDK")
-    )
+    forbid_client(monkeypatch)
     assert default_tracer(refresh=True) is NULL_TRACER
 
 
 def test_default_tracer_needs_both_keys(monkeypatch):
+    forbid_client(monkeypatch)
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
     assert default_tracer(refresh=True) is NULL_TRACER
-
-
-def test_default_tracer_disabled_when_sdk_missing(monkeypatch, caplog):
-    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
-    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
-    monkeypatch.setattr(tracing, "_import_langfuse", lambda: None)
-    assert default_tracer(refresh=True) is NULL_TRACER
-    assert "langfuse package is missing" in caplog.text
 
 
 def test_default_tracer_respects_tracing_enabled_false(monkeypatch):
+    forbid_client(monkeypatch)
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
     monkeypatch.setenv("LANGFUSE_TRACING_ENABLED", "false")
-    monkeypatch.setattr(
-        tracing, "_import_langfuse", lambda: pytest.fail("must not import the SDK")
-    )
     assert default_tracer(refresh=True) is NULL_TRACER
 
 
-def fake_sdk(auth=True, boom=False):
+def fake_langfuse(monkeypatch, auth=True, boom=False):
+    """Replace the ``Langfuse`` class used by ``default_tracer``; returns its kwargs."""
     created = []
 
-    class Langfuse:
+    class FakeLangfuse(FakeClient):
         def __init__(self, **kwargs):
             if boom:
                 raise RuntimeError("connection refused")
+            super().__init__()
             created.append(kwargs)
-            self.kwargs = kwargs
 
         def auth_check(self):
             return auth
 
-    return (
-        types.SimpleNamespace(
-            Langfuse=Langfuse, propagate_attributes=lambda **kw: None
-        ),
-        created,
-    )
+    monkeypatch.setattr(tracing, "Langfuse", FakeLangfuse)
+    return created
 
 
 def test_default_tracer_enabled_with_keys_uses_default_host(monkeypatch):
-    sdk, created = fake_sdk()
+    created = fake_langfuse(monkeypatch)
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
-    monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", "dev")
-    monkeypatch.setattr(tracing, "_import_langfuse", lambda: sdk)
     tracer = default_tracer(refresh=True)
-    assert tracer.enabled and tracer.environment == "dev"
-    assert created == [{"host": "http://localhost:3000"}]  # keys come from env only
+    assert tracer.enabled and isinstance(tracer, LangfuseTracer)
+    assert created == [{"base_url": "http://localhost:3000"}]  # keys: env only
     assert default_tracer() is tracer  # cached
 
 
-def test_default_tracer_honours_langfuse_host(monkeypatch):
-    sdk, created = fake_sdk()
+@pytest.mark.parametrize("variable", ["LANGFUSE_HOST", "LANGFUSE_BASE_URL"])
+def test_default_tracer_honours_host_variables(monkeypatch, variable):
+    created = fake_langfuse(monkeypatch)
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
-    monkeypatch.setenv("LANGFUSE_HOST", "http://langfuse.example:3000")
-    monkeypatch.setattr(tracing, "_import_langfuse", lambda: sdk)
+    monkeypatch.setenv(variable, "http://langfuse.example:3000")
     assert default_tracer(refresh=True).enabled
-    assert created == [{"host": "http://langfuse.example:3000"}]
+    assert created == [{"base_url": "http://langfuse.example:3000"}]
 
 
 @pytest.mark.parametrize("auth, boom", [(False, False), (True, True)])
 def test_default_tracer_disabled_when_server_unusable(monkeypatch, caplog, auth, boom):
-    sdk, _ = fake_sdk(auth=auth, boom=boom)
+    fake_langfuse(monkeypatch, auth=auth, boom=boom)
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
-    monkeypatch.setattr(tracing, "_import_langfuse", lambda: sdk)
     assert default_tracer(refresh=True) is NULL_TRACER
     assert "tracing disabled" in caplog.text
 
@@ -251,7 +251,6 @@ def test_action_decision_is_one_trace_with_a_generation():
 
     assert client.propagated[0]["session_id"] == "game-1"
     assert client.propagated[0]["trace_name"] == "fftcg-action"
-    assert client.propagated[0]["environment"] == "test"
     assert {"crystalvision", "fftcg", "seed:3", "kind:action"} <= set(
         client.propagated[0]["tags"]
     )
@@ -312,7 +311,7 @@ def test_engine_choice_is_traced_with_header_and_source():
 
 def test_retry_after_an_invalid_reply_records_two_generations():
     client = FakeClient()
-    tracer = LangfuseTracer(client, client.propagate)
+    tracer = LangfuseTracer(client)
     llm = LLMAgent(
         ScriptedChatModel(["nonsense", '{"action": 1}']), seed=1, tracer=tracer
     )
@@ -328,7 +327,7 @@ def test_retry_after_an_invalid_reply_records_two_generations():
 
 def test_failed_decision_is_marked_error_and_still_raises():
     client = FakeClient()
-    tracer = LangfuseTracer(client, client.propagate)
+    tracer = LangfuseTracer(client)
     llm = LLMAgent(ScriptedChatModel(["nope", "still nope"]), seed=1, tracer=tracer)
     game = real_game()
     with pytest.raises(LLMChoiceError):
@@ -344,7 +343,7 @@ def test_backend_error_is_recorded_on_the_generation():
         raise RuntimeError("ollama down")
 
     client = FakeClient()
-    tracer = LangfuseTracer(client, client.propagate)
+    tracer = LangfuseTracer(client)
     llm = LLMAgent(ScriptedChatModel(boom), seed=1, tracer=tracer, max_retries=0)
     game = real_game()
     with pytest.raises(LLMChoiceError):
@@ -364,7 +363,7 @@ def test_forced_single_action_makes_no_trace():
 
 def test_metadata_values_are_short_strings():
     client = FakeClient()
-    tracer = LangfuseTracer(client, client.propagate)
+    tracer = LangfuseTracer(client)
     tracer.start_session(seed=7, long="x" * 1000, none=None)
     with tracer.decision("d", metadata={"n": 3}):
         pass
@@ -392,14 +391,14 @@ def test_langfuse_errors_never_break_the_game(fail_on, caplog):
 def test_flush_failure_is_swallowed():
     client = FakeClient()
     client.flush = lambda: (_ for _ in ()).throw(RuntimeError("x"))
-    tracer = LangfuseTracer(client, client.propagate)
+    tracer = LangfuseTracer(client)
     tracer.flush()
     assert not tracer.enabled
 
 
 def test_flush_reaches_the_client():
     client = FakeClient()
-    LangfuseTracer(client, client.propagate).flush()
+    LangfuseTracer(client).flush()
     assert client.flushed == 1
 
 
@@ -462,7 +461,7 @@ def test_prompt_is_fetched_by_label():
             return super().get_prompt(name, **kwargs)
 
     client = Client()
-    LangfuseTracer(client, client.propagate).get_prompt("system", "local")
+    LangfuseTracer(client).get_prompt("system", "local")
     ((name, kwargs),) = seen
     assert name == "crystalvision-system"
     assert kwargs["label"] == "production" and kwargs["fallback"] == "local"
@@ -471,7 +470,7 @@ def test_prompt_is_fetched_by_label():
 
 def test_seed_prompts_creates_only_the_missing_ones():
     client = FakeClient(prompts={"crystalvision-existing": "edited in the UI"})
-    tracer = LangfuseTracer(client, client.propagate)
+    tracer = LangfuseTracer(client)
     created = tracer.seed_prompts({"existing": "default", "system": "S"})
 
     assert created == ["crystalvision-system"]
@@ -482,7 +481,7 @@ def test_seed_prompts_creates_only_the_missing_ones():
 
 def test_seed_prompts_does_not_create_on_other_errors():
     client = FakeClient(fail_on="get_prompt")
-    tracer = LangfuseTracer(client, client.propagate)
+    tracer = LangfuseTracer(client)
     assert tracer.seed_prompts({"system": "S"}) == [] and client.created == []
 
 
@@ -492,7 +491,7 @@ def test_default_prompts_hold_the_local_system_prompt():
 
 def test_main_seeds_prompts(monkeypatch, capsys):
     client = FakeClient()
-    tracer = LangfuseTracer(client, client.propagate)
+    tracer = LangfuseTracer(client)
     monkeypatch.setattr(tracing, "default_tracer", lambda refresh=False: tracer)
     assert tracing.main(["--seed-prompts"]) == 0
     assert "crystalvision-system" in capsys.readouterr().out
@@ -541,3 +540,44 @@ def test_simulate_cli_langfuse_needs_an_llm_player(capsys):
     with pytest.raises(SystemExit):
         simulate.main(["2016_FFVII", "2016_FFX", "--langfuse"])
     assert "needs --llm" in capsys.readouterr().err
+
+
+# ------------------------------------------------------ the real SDK, offline
+def test_real_sdk_client_accepts_every_call_the_tracer_makes(monkeypatch):
+    """A real ``Langfuse`` client with tracing off: same code path, no network.
+
+    Guards the SDK call signatures (``start_as_current_observation``,
+    ``propagate_attributes``, ``update``) that the fakes above cannot check.
+    """
+    monkeypatch.setattr(tracing, "propagate_attributes", real_propagate)
+    client = Langfuse(
+        public_key="pk-test",
+        secret_key="sk-test",
+        base_url="http://localhost:1",
+        tracing_enabled=False,
+    )
+    tracer = LangfuseTracer(client)
+    tracer.start_session(seed=3, decks="A vs B")
+    llm = LLMAgent(ScriptedChatModel(first_index), seed=1, tracer=tracer)
+    game = real_game()
+
+    assert llm.pick_index(game, game.legal_actions()) == 0
+    assert llm.ask_choice(game, 0, "Pick", ["a", "b"], "src") == 0
+    pay_game, action = payment_game()
+    assert llm.choose_payment(pay_game, action).payment is not None
+    tracer.flush()
+    assert tracer.enabled  # no call was rejected by the SDK
+
+
+def test_package_main_runs_the_langfuse_check(capsys):
+    import runpy
+    import sys
+
+    sys.argv, saved = ["llm"], sys.argv
+    try:
+        with pytest.raises(SystemExit) as exit_info:
+            runpy.run_module("crystalvision.simulation.llm", run_name="__main__")
+    finally:
+        sys.argv = saved
+    assert exit_info.value.code == 1  # not configured in the test environment
+    assert "LANGFUSE_PUBLIC_KEY" in capsys.readouterr().out
