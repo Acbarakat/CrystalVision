@@ -637,28 +637,42 @@ def test_main_seeds_all_prompts(monkeypatch, capsys):
 
 
 # ------------------------------------------------------------ simulate CLI
-def test_simulate_cli_langfuse_flag_runs_untraced_without_langfuse(capsys):
+def run_cli(*flags):
     from crystalvision import simulate
 
-    code = simulate.main(
-        [
-            "2016_FFVII",
-            "2016_FFX",
-            "--seed",
-            "1",
-            "--max-turns",
-            "2",
-            "--llm",
-            "1",
-            "--llm-fallback",
-            "--llm-max-calls",
-            "0",
-            "--langfuse",
-        ]
-    )
+    return simulate.main(
+        ["2016_FFVII", "2016_FFX", "--seed", "1", "--max-turns", "2", "--llm", "1",
+         "--llm-fallback", "--llm-max-calls", "0", *flags]
+    )  # fmt: skip
+
+
+def test_simulate_cli_traces_by_default_and_runs_untraced_without_langfuse(capsys):
+    from crystalvision import simulate
+
+    assert simulate.build_parser().parse_args(["a", "b"]).langfuse is True
+    assert run_cli() in (0, 1)  # no --langfuse flag: tracing is still attempted
     out = capsys.readouterr().out
-    assert code in (0, 1)
     assert "Langfuse tracing is not available" in out
+    assert "--no-langfuse" in out
+    assert run_cli("--langfuse") in (0, 1)  # the old explicit flag still works
+    assert "Langfuse tracing is not available" in capsys.readouterr().out
+
+
+def test_simulate_cli_traces_a_game_when_langfuse_is_configured(monkeypatch, capsys):
+    created = fake_langfuse(monkeypatch)
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    assert run_cli() in (0, 1)
+    assert created == [{"base_url": "http://localhost:3000"}]
+    assert "Langfuse tracing is not available" not in capsys.readouterr().out
+
+
+def test_simulate_cli_no_langfuse_opts_out_even_when_configured(monkeypatch, capsys):
+    forbid_client(monkeypatch)
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    assert run_cli("--no-langfuse") in (0, 1)
+    assert "Langfuse" not in capsys.readouterr().out
 
 
 def test_play_card_payment_unaffected_by_tracer_choice():
@@ -672,12 +686,18 @@ def test_play_card_payment_unaffected_by_tracer_choice():
     assert isinstance(action, PlayCard)
 
 
-def test_simulate_cli_langfuse_needs_an_llm_player(capsys):
-    from crystalvision import simulate
+def test_agent_traces_by_default_and_can_opt_out(monkeypatch):
+    model = ScriptedChatModel(first_index)
+    assert LLMAgent(model).tracer is NULL_TRACER  # no keys: graceful, untraced
 
-    with pytest.raises(SystemExit):
-        simulate.main(["2016_FFVII", "2016_FFX", "--langfuse"])
-    assert "needs --llm" in capsys.readouterr().err
+    created = fake_langfuse(monkeypatch)
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    tracing._default = None
+    agent = LLMAgent(model)
+    assert agent.tracer.enabled and created  # configured: on without any argument
+    assert LLMAgent(model, tracer=False).tracer is NULL_TRACER
+    assert LLMAgent(model, tracer=NULL_TRACER).tracer is NULL_TRACER
 
 
 # ------------------------------------------------------ the real SDK, offline

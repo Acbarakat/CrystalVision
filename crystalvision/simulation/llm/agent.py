@@ -37,7 +37,7 @@ from .observation import (
     label_action,
 )
 from .prompts import PromptBook
-from .tracing import NULL_TRACER
+from .tracing import NULL_TRACER, default_tracer
 from .usage import UsageTotals
 
 logger = logging.getLogger(__name__)
@@ -218,7 +218,12 @@ class LLMAgent:
         Jinja template in ``templates/`` (see :mod:`.prompts`).
     tracer:
         A :class:`~crystalvision.simulation.llm.tracing.Tracer` recording each
-        decision and model call in Langfuse (default: disabled no-op tracer).
+        decision and model call in Langfuse. Default (None): tracing is on,
+        i.e. :func:`~crystalvision.simulation.llm.tracing.default_tracer`,
+        which reads ``LANGFUSE_*`` from the environment and, when Langfuse is
+        not configured or reachable, is the disabled no-op tracer (the agent
+        runs untraced, never fails). Opt out with ``tracer=False`` (or
+        ``NULL_TRACER``).
     history_turns:
         Chat mode: keep the conversation of the last N *game turns* of each
         seat (default 0 = single-turn, every call is fresh). A game turn is
@@ -303,7 +308,9 @@ class LLMAgent:
         # seat -> kept (game turn, prompt, reply) decisions, oldest first
         self._memory: dict[int, deque] = {}
         self._memory_game: Game | None = None
-        self.tracer = tracer if tracer is not None else NULL_TRACER
+        if tracer is None:
+            tracer = default_tracer()  # tracing is on by default
+        self.tracer = tracer or NULL_TRACER  # False: explicit opt-out
         # Each prompt: Langfuse's "production" version when configured, else the
         # local Jinja template (see prompts.py)
         self.prompts = PromptBook(self.tracer, system_prompt)

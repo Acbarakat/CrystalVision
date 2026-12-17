@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import secrets
-from argparse import ArgumentParser
+from argparse import ArgumentParser, BooleanOptionalAction
 from dataclasses import replace
 
 from crystalvision.simulation.decks import load_deck
@@ -178,12 +178,14 @@ def build_parser() -> ArgumentParser:
     )
     parser.add_argument(
         "--langfuse",
-        action="store_true",
+        action=BooleanOptionalAction,
+        default=True,
         help=(
-            "Trace the --llm player in Langfuse and fetch its prompt from "
-            "Langfuse Prompts (needs LANGFUSE_PUBLIC_KEY/"
-            "LANGFUSE_SECRET_KEY, LANGFUSE_HOST defaults to http://localhost:3000; "
-            "without them the game runs untraced)"
+            "Trace the --llm player in Langfuse and fetch its prompts from "
+            "Langfuse Prompts (default: on; use --no-langfuse to opt out). "
+            "Needs LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY, LANGFUSE_HOST "
+            "defaults to http://localhost:3000; when Langfuse is not "
+            "configured or reachable the game runs untraced and says so"
         ),
     )
     return parser
@@ -243,8 +245,6 @@ def main(argv: list[str] | None = None) -> int:
         except KeyError as err:
             parser.error(f"Deck {name} references an unknown card: {err}")
 
-    if args.langfuse and args.llm is None:
-        parser.error("--langfuse traces the LLM player, so it needs --llm")
     if args.llm_history < 0:
         parser.error("--llm-history must be >= 0")
     if args.llm_history_max_decisions < 0 or args.llm_history_max_chars < 0:
@@ -275,13 +275,17 @@ def main(argv: list[str] | None = None) -> int:
                 num_gpu=args.ollama_num_gpu,
                 num_ctx=args.ollama_num_ctx,
             )
-        tracer = None
+        tracer = False  # --no-langfuse
         if args.langfuse:
             from crystalvision.simulation.llm import default_tracer
 
             tracer = default_tracer()
             if not tracer.enabled:
-                print("Langfuse tracing is not available; running untraced.")
+                print(
+                    "Langfuse tracing is not available (set LANGFUSE_PUBLIC_KEY "
+                    "and LANGFUSE_SECRET_KEY and start the server, or pass "
+                    "--no-langfuse); running untraced."
+                )
             else:
                 tracer.start_session(
                     seed=args.seed,

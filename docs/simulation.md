@@ -541,11 +541,15 @@ system prompt from Langfuse Prompts. The `langfuse` SDK (>= 5.0, pinned in
 `poetry.lock`) is a normal dependency of the `simulation` Poetry group
 (`poetry install --with simulation`) and is imported directly by
 `llm/tracing.py`, like gymnasium or pettingzoo. What is optional is the
-*configuration*: tracing is off unless asked for (`--langfuse` /
-`tracer=default_tracer()`) and needs keys; without keys, with
-`LANGFUSE_TRACING_ENABLED=false`, or when the server is unreachable or rejects
-the keys, the player runs untraced with the local prompt. A Langfuse error
-mid-game logs one warning and switches tracing off; telemetry never ends a game.
+*configuration*: **tracing is on by default** (`simulate.py --llm` and
+`LLMAgent(...)` both use `default_tracer()` unless told otherwise) and needs
+keys. Opt out with `--no-langfuse` or `LLMAgent(model, tracer=False)`
+(`LANGFUSE_TRACING_ENABLED=false` also turns it off). Tracing is never
+invented: without the keys, when the server is unreachable or rejects them, the
+player runs untraced with the local prompt (`simulate.py` prints one line
+saying so and how to configure or opt out; the library logs a warning for an
+unreachable server or bad keys). A Langfuse error mid-game logs one warning and
+switches tracing off; telemetry never ends a game.
 
 Enable it:
 
@@ -556,7 +560,7 @@ Enable it:
 
 | Variable | Meaning |
 | --- | --- |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Project API keys; tracing stays off unless both are set |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Project API keys; without both the player runs untraced |
 | `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | Server URL, default `http://localhost:3000` |
 | `LANGFUSE_TRACING_ENVIRONMENT` | Optional environment label (`dev`, `eval`, ...), read by the SDK |
 | `LANGFUSE_TRACING_ENABLED=false` | Force tracing off even with keys set |
@@ -565,11 +569,13 @@ Enable it:
 export LANGFUSE_PUBLIC_KEY=pk-lf-... LANGFUSE_SECRET_KEY=sk-lf-...
 python -m crystalvision.simulation.llm --seed-prompts   # check keys, create prompts
 python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
-    --llm-backend claude --langfuse
+    --llm-backend claude            # traced; add --no-langfuse to opt out
 ```
 
-From code: `LLMAgent(model, tracer=default_tracer())` (the tracer argument is
-explicit, so tests never reach the network even if the variables are set);
+From code: `LLMAgent(model)` is traced when configured (it calls
+`default_tracer()`; `tracer=False` opts out and any `Tracer` can be passed). The
+repo's tests clear the `LANGFUSE_*` keys (`tests/conftest.py`) and use fakes, so
+they never reach the network even if your shell has the variables set;
 `tracer.start_session(seed=..., decks=...)` groups a game's traces into one
 Langfuse session and `tracer.flush()` sends them before the process exits
 (`simulate.py` does both).
