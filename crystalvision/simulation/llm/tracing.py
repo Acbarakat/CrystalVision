@@ -31,33 +31,23 @@ from typing import Any, Iterator, Sequence
 from langfuse import Langfuse, propagate_attributes
 from langfuse.api import NotFoundError
 
+from .prompts import (
+    PROMPT_LABEL,
+    PROMPT_PREFIX,
+    PromptRef,
+    default_prompts,
+    prompt_config,
+    prompt_name,
+    prompt_tags,
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "http://localhost:3000"
 DEFAULT_TAGS = ("crystalvision", "fftcg")
 MAX_METADATA_CHARS = 200  # Langfuse propagated metadata values are short strings
-PROMPT_PREFIX = "crystalvision-"
-PROMPT_LABEL = "production"  # the stable label agents fetch
-SYSTEM_PROMPT_NAME = f"{PROMPT_PREFIX}system"
+SYSTEM_PROMPT_NAME = prompt_name("system")
 PROMPT_FETCH_TIMEOUT = 3  # seconds; a slow server must not stall a game
-
-
-def prompt_name(name: str) -> str:
-    """``name`` with the ``crystalvision-`` prefix every managed prompt has."""
-    return name if name.startswith(PROMPT_PREFIX) else f"{PROMPT_PREFIX}{name}"
-
-
-class PromptRef:
-    """Prompt text plus the Langfuse prompt object to link generations to."""
-
-    def __init__(self, text: str, linked=None, name: str | None = None) -> None:
-        self.text = text
-        self.linked = linked  # None for the local default
-        self.name = name
-
-    @property
-    def source(self) -> str:
-        return "langfuse" if self.linked is not None else "local"
 
 
 class _NullHandle:
@@ -95,7 +85,7 @@ class Tracer:
 
     def get_prompt(self, name: str, fallback: str) -> PromptRef:
         """The ``production`` prompt ``name`` from Langfuse, else ``fallback``."""
-        return PromptRef(fallback)
+        return PromptRef(fallback, name=prompt_name(name))
 
     def seed_prompts(self, defaults: dict[str, str]) -> list[str]:
         """Create prompts missing in Langfuse (nothing when disabled)."""
@@ -276,7 +266,8 @@ class LangfuseTracer(Tracer):
         return PromptRef(text, fetched, full)
 
     def seed_prompts(self, defaults: dict[str, str]) -> list[str]:
-        """Create (label ``production``) the prompts Langfuse does not have yet.
+        """Create (label ``production``, project tags, variables in ``config``)
+        the prompts Langfuse does not have yet.
 
         Existing prompts are left alone, so edits made in the Langfuse UI are
         never overwritten. Returns the names created.
@@ -290,7 +281,12 @@ class LangfuseTracer(Tracer):
             if (
                 self._guard(
                     lambda full=full, text=text: self.client.create_prompt(
-                        name=full, prompt=text, labels=[PROMPT_LABEL], type="text"
+                        name=full,
+                        prompt=text,
+                        labels=[PROMPT_LABEL],
+                        tags=prompt_tags(full),
+                        config=prompt_config(full),
+                        type="text",
                     )
                 )
                 is not None
@@ -356,13 +352,6 @@ def _tracer_from_env() -> Tracer:
         logger.warning("Langfuse unavailable, tracing disabled: %r", err)
         return NULL_TRACER
     return LangfuseTracer(client)
-
-
-def default_prompts() -> dict[str, str]:
-    """The local default of every managed prompt, by (unprefixed) name."""
-    from .observation import SYSTEM_PROMPT
-
-    return {"system": SYSTEM_PROMPT}
 
 
 def main(argv: Sequence[str] | None = None) -> int:

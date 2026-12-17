@@ -553,15 +553,42 @@ traces contain what the model saw, so the hidden-information policy (reveal
 modes) applies to them too: the opponent's hand never appears in the default
 `forget` mode. Forced single-option decisions are not asked and so not traced.
 
-Prompt management: the system prompt is fetched as the `production`-labelled
-version of `crystalvision-system` (all managed prompts are prefixed
-`crystalvision-`) and falls back to the local `SYSTEM_PROMPT` when Langfuse is
-off, the prompt does not exist, or the fetch fails/times out (3 s).
-`--seed-prompts` creates the missing prompts from the local defaults and never
-overwrites ones edited in the UI; to iterate, create a new version in the UI
-and move the `production` label to it. `LLMAgent(system_prompt=...)` overrides
-everything. Generations link to the exact prompt version used, so Langfuse can
-compare versions.
+Prompt management: every prompt the model sees is a Jinja template file in
+`crystalvision/simulation/llm/templates/*.j2`; nothing is spelled out in
+Python. Each one can be replaced from Langfuse Prompts by the
+`production`-labelled version of the same name (all prefixed `crystalvision-`);
+the file is the fallback when Langfuse is off, has no such prompt, or the fetch
+fails or times out (3 s). A Langfuse version that does not parse or uses a
+variable the decision does not provide is skipped with a warning (the local
+template is used), so a bad edit cannot break a game.
+
+| Langfuse prompt (= file) | Role | Variables |
+| --- | --- | --- |
+| `crystalvision-system` | system message of every request: rules, reply format | none |
+| `crystalvision-action` | user message: choose a legal action, reply `{"action": N}` | `state`, `actions`, `last_index` |
+| `crystalvision-payment` | user message: choose how to pay, reply `{"payment": N}` | `state`, `action`, `options`, `last_index` |
+| `crystalvision-choice` | user message: mid-effect choice (target, search, discard, ...), reply `{"choice": N}` | `state`, `header`, `source`, `options`, `last_index` |
+| `crystalvision-retry` | corrective user message after an unusable reply | `key`, `last_index` |
+
+`state` is the acting seat's view of the game (`describe_state`, subject to the
+reveal mode), `actions` / `options` the numbered `[N] ...` list, `action` the
+label of the action being paid for, `header` / `source` the engine's question
+and the asking card (`source` may be empty), `last_index` the highest valid
+number and `key` the reply key (`action`, `payment` or `choice`). Local files
+and Langfuse versions go through the same sandboxed Jinja renderer with strict
+(undefined is an error) variables, so a decision reads the same wherever its
+template came from. Use plain `{{variable}}` placeholders in the Langfuse
+editor; `{% if source %}...{% endif %}` also works (see `choice.j2`).
+
+`--seed-prompts` creates the missing prompts from the local files as text
+prompts labelled `production`, tagged `crystalvision`, `fftcg`, `llm-player`
+and `kind:<name>`, with the variable list in the prompt `config`. It never
+overwrites ones that exist (edits made in the UI survive); to iterate, create a
+new version in the UI and move the `production` label to it.
+`LLMAgent(system_prompt=...)` overrides the system prompt outright. Each
+generation links to the Langfuse version of its user template (the trace
+metadata also names `prompt`, `prompt_version`, `prompt_source` and
+`system_prompt_version`), so Langfuse can compare versions.
 
 ### Test coverage
 

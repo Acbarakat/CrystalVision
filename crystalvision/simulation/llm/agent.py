@@ -26,14 +26,14 @@ from ..engine.rules import Game
 from .backends import ChatModel
 from .observation import (
     REVEAL_MODES,
-    SYSTEM_PROMPT,
     describe_actions,
     describe_payment,
     describe_payment_options,
     describe_state,
     label_action,
 )
-from .tracing import NULL_HANDLE, NULL_TRACER, PromptRef
+from .prompts import PromptBook
+from .tracing import NULL_HANDLE, NULL_TRACER
 
 logger = logging.getLogger(__name__)
 
@@ -203,9 +203,10 @@ class LLMAgent:
     max_actions:
         Longest action list shown; longer lists are cut (shown ones are legal).
     system_prompt:
-        Overrides the system prompt. By default the ``crystalvision-system``
-        prompt (label ``production``) is fetched from Langfuse when ``tracer``
-        is enabled, else the local :data:`SYSTEM_PROMPT` is used.
+        Overrides the system prompt. By default every prompt (system, action,
+        payment, choice, retry) is the ``crystalvision-*`` prompt labelled
+        ``production`` in Langfuse when ``tracer`` is enabled, else the local
+        Jinja template in ``templates/`` (see :mod:`.prompts`).
     tracer:
         A :class:`~crystalvision.simulation.llm.tracing.Tracer` recording each
         decision and model call in Langfuse (default: disabled no-op tracer).
@@ -253,12 +254,10 @@ class LLMAgent:
         self.log_lines = log_lines
         self.card_text_chars = card_text_chars
         self.tracer = tracer if tracer is not None else NULL_TRACER
-        if system_prompt is None:
-            # Langfuse's "production" prompt when configured, else the local default
-            self.prompt_ref = self.tracer.get_prompt("system", SYSTEM_PROMPT)
-        else:
-            self.prompt_ref = PromptRef(system_prompt)
-        self.system_prompt = self.prompt_ref.text
+        # Each prompt: Langfuse's "production" version when configured, else the
+        # local Jinja template (see prompts.py)
+        self.prompts = PromptBook(self.tracer, system_prompt)
+        self.system_prompt = self.prompts.system
         self.stats: Counter = Counter()
         self.seconds = 0.0
         self.last_error: str | None = None
@@ -352,12 +351,13 @@ class LLMAgent:
                 log_lines=self.log_lines,
                 card_text_chars=self.card_text_chars,
             )
-            lines = "\n".join(f"[{i}] {text}" for i, text in enumerate(options))
-            asked = f"\nEffect asking: {source}" if source else ""
-            user = (
-                f"{state_text}\n\n{header}{asked}\nOptions:\n{lines}\n\n"
-                f'Choose one. Reply with only {{"choice": N}}, N from 0 to '
-                f"{len(options) - 1}."
+            user = self.prompts.render(
+                "choice",
+                state=state_text,
+                header=header,
+                source=source,
+                options="\n".join(f"[{i}] {text}" for i, text in enumerate(options)),
+                last_index=len(options) - 1,
             )
             messages = [
                 {"role": "system", "content": self.system_prompt},
@@ -454,8 +454,11 @@ class LLMAgent:
         metadata = {"kind": key, "options": shown, "model": self._model_name()}
         metadata.update(self._game_context(game, seat))
         metadata.update(extra or {})
-        metadata["prompt"] = self.prompt_ref.name or "local"
-        metadata["prompt_source"] = self.prompt_ref.source
+        prompt = self.prompts.ref(key)
+        metadata["prompt"] = prompt.name
+        metadata["prompt_version"] = prompt.version
+        metadata["prompt_source"] = prompt.source
+        metadata["system_prompt_version"] = self.prompts.ref("system").version
         with self.tracer.decision(
             f"fftcg-{key}",
             input=[dict(message) for message in messages],
@@ -519,7 +522,7 @@ class LLMAgent:
                     model=self._model_name(),
                     messages=messages,
                     model_parameters=self._model_parameters(),
-                    prompt=self.prompt_ref.linked,
+                    prompt=self.prompts.ref(key).linked,
                     metadata={"kind": key, "attempt": attempt},
                 ) as generation:
                     reply = self.model.complete(messages, schema=schema)
@@ -542,9 +545,8 @@ class LLMAgent:
                 {"role": "assistant", "content": str(reply)},
                 {
                     "role": "user",
-                    "content": (
-                        f"That was not a valid choice. Reply with only "
-                        f'{{"{key}": N}} where N is an integer from 0 to {shown - 1}.'
+                    "content": self.prompts.render(
+                        "retry", key=key, last_index=shown - 1
                     ),
                 },
             ]
@@ -575,9 +577,8 @@ class LLMAgent:
             card_text_chars=self.card_text_chars,
         )
         action_text, shown = describe_actions(game, actions, self.max_actions)
-        user = (
-            f"{state_text}\n\nLegal actions:\n{action_text}\n\n"
-            f'Choose one. Reply with only {{"action": N}}, N from 0 to {shown - 1}.'
+        user = self.prompts.render(
+            "action", state=state_text, actions=action_text, last_index=shown - 1
         )
         return [
             {"role": "system", "content": self.system_prompt},
@@ -595,10 +596,12 @@ class LLMAgent:
             log_lines=self.log_lines,
             card_text_chars=self.card_text_chars,
         )
-        user = (
-            f"{state_text}\n\nYou chose: {label_action(game, action)}\n"
-            f"Now choose how to pay. Legal payments, cheapest first:\n{options_text}\n\n"
-            f'Choose one. Reply with only {{"payment": N}}, N from 0 to {shown - 1}.'
+        user = self.prompts.render(
+            "payment",
+            state=state_text,
+            action=label_action(game, action),
+            options=options_text,
+            last_index=shown - 1,
         )
         return [
             {"role": "system", "content": self.system_prompt},

@@ -20,45 +20,15 @@ from ..engine.cards import Card
 from ..engine.rules import Game
 from ..engine.state import Permanent
 from ..engine.ui import action_label, pass_hint, window_title
+from .prompts import local_template
 
 KEYWORDS = ("Haste", "Brave", "First Strike", "Back Attack")
 REVEAL_MODES = ("forget", "persist", "all")
 
-# Pinned to the rules the engine implements; kept short on purpose (the
-# model sees it on every decision). Card text is added per card in play.
-RULES_VERSION = "FFTCG Comprehensive Rules v3.3"
-RULES_SUMMARY = f"""\
-Rules ({RULES_VERSION}), 1v1:
-- A turn: Active, Draw, Main 1, Attack, Main 2, End. Only the turn player attacks.
-- Cards cost CP. Each active Backup you dull makes 1 CP of its Element; \
-discarding a hand card makes 2 CP of one of its Elements. Unspent CP expires.
-- Forwards you control can attack once active (not dull, not summoned this turn \
-unless Haste); attacking dulls them (unless Brave). The defender may Block with \
-an active Forward. Damage is dealt at once: a Forward is broken when its damage \
-reaches its power; an unblocked attack deals 1 damage to the player (a card from \
-their deck goes to the Damage Zone).
-- You lose at 7 damage. Backups make CP and cannot attack; Monsters are Characters \
-that are not Forwards unless an effect says so; Summons resolve once and go to the \
-Break Zone.
-- Pass means: decline to block, take no further action, or let the stack resolve. \
-End turn moves to the opponent. Respond to what is on the stack before passing.
-- Use only the numbered legal actions; the engine enforces every rule."""
-
-SYSTEM_PROMPT = f"""\
-You are a strong Final Fantasy Trading Card Game (FFTCG) player.
-You see your own view of the game and a numbered list of every legal action.
-Pick exactly ONE action from that list. Think about winning: break the \
-opponent's Forwards, deal damage to the player, keep your own Forwards safe, \
-develop Backups early, and block when an unblocked hit would be lethal.
-Reply with ONLY a JSON object of the form {{"action": <index>}}, where <index> \
-is the number of the chosen action. No other text.
-When you are asked how to pay for a card or ability, you get a numbered list of \
-the legal payments; reply with ONLY {{"payment": <index>}}. Paying is a real \
-decision: discarding a hand card costs you that card, so prefer dulling Backups \
-and discarding your least useful cards, keep strong Forwards and Summons in \
-hand, and avoid wasting CP.
-
-{RULES_SUMMARY}"""
+# The system prompt (rules summary pinned to Comprehensive Rules v3.3, kept short
+# on purpose: the model sees it on every decision) is the local Jinja template
+# templates/system.j2; card text is added per card in play.
+SYSTEM_PROMPT = local_template("system")
 
 
 def _element_text(elements) -> str:
