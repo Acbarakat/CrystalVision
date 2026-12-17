@@ -220,10 +220,15 @@ class LLMAgent:
         A :class:`~crystalvision.simulation.llm.tracing.Tracer` recording each
         decision and model call in Langfuse (default: disabled no-op tracer).
     history_turns:
-        Chat mode: keep the last N decisions of each seat as conversation
-        history (default 0 = single-turn, every call is fresh). Each past
-        decision is a user message (the kind's prompt: legal actions, payment
-        options or choice options) and the assistant's reply (the accepted
+        Chat mode: keep the conversation of the last N *game turns* of each
+        seat (default 0 = single-turn, every call is fresh). A game turn is
+        ``game.state.turn``: the current turn counts as one, so N=1 keeps only
+        what already happened in the current turn and everything from before
+        the start of the current turn drops out when a new turn begins (N=3
+        keeps this turn and the two before it; opponent turns count too, since
+        the seat decides blocks and payments there). Each kept decision is a
+        user message (the kind's prompt: legal actions, payment options or
+        choice options) and the assistant's reply (the accepted
         ``{"action": N}``-style answer, canonicalised), placed after the system
         prompt and before the current prompt; actions, payments and engine
         choices all count. Rejected replies and retries are not kept. History
@@ -232,10 +237,14 @@ class LLMAgent:
     history_state:
         Keep the full game state in past user messages (default False: they
         carry a short placeholder instead, since the current prompt already has
-        the up-to-date state; True costs a state's worth of tokens per turn).
+        the up-to-date state; True costs a state's worth of tokens per decision).
+    history_max_decisions:
+        Safety bound on the decisions kept per seat inside the turn window,
+        oldest dropped first (default 60; None for no bound), so a long turn
+        cannot grow the context without limit.
     history_max_chars:
-        Also bound the history to this many characters, dropping the oldest
-        turns first (default 20000; None for no character bound).
+        Also bound the kept history to this many characters, oldest decisions
+        first (default 20000; None for no character bound).
     """
 
     name = "llm"
@@ -261,10 +270,13 @@ class LLMAgent:
         tracer=None,
         history_turns: int = 0,
         history_state: bool = False,
+        history_max_decisions: int | None = 60,
         history_max_chars: int | None = 20000,
     ) -> None:
         if history_turns < 0:
             raise ValueError("history_turns must be >= 0")
+        if history_max_decisions is not None and history_max_decisions < 1:
+            raise ValueError("history_max_decisions must be >= 1 (or None)")
         if reveal_mode not in REVEAL_MODES:
             raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
         self.model = model
@@ -286,8 +298,10 @@ class LLMAgent:
         self.card_text_chars = card_text_chars
         self.history_turns = history_turns
         self.history_state = history_state
+        self.history_max_decisions = history_max_decisions
         self.history_max_chars = history_max_chars
-        self._memory: dict[int, deque] = {}  # seat -> past (prompt, reply) turns
+        # seat -> kept (game turn, prompt, reply) decisions, oldest first
+        self._memory: dict[int, deque] = {}
         self._memory_game: Game | None = None
         self.tracer = tracer if tracer is not None else NULL_TRACER
         # Each prompt: Langfuse's "production" version when configured, else the
@@ -489,9 +503,10 @@ class LLMAgent:
         the decision is one Langfuse trace (``labels`` names the options for
         the trace output; ``extra`` is added to its metadata).
         """
-        past, turns = self._past(game, seat)
+        past, kept = self._past(game, seat)
+        turn = game.state.turn if game is not None else 0
         if not self.tracer.enabled:
-            return self._ask(key, state_inputs, variables, shown, (), past, turns)
+            return self._ask(key, state_inputs, variables, shown, (), past, kept, turn)
         metadata = {"kind": key, "options": shown, "model": self._model_name()}
         metadata.update(self._game_context(game, seat))
         metadata.update(extra or {})
@@ -515,7 +530,8 @@ class LLMAgent:
                 shown,
                 self.tracer.callbacks(),
                 past,
-                turns,
+                kept,
+                turn,
             )
             output: dict[str, Any] = {key: index}
             if index is not None:
@@ -532,29 +548,42 @@ class LLMAgent:
         self._memory_game = None
 
     def _past(self, game: Game | None, seat: int | None) -> tuple[list, deque | None]:
-        """``(past messages, the seat's turn store)``; ``([], None)`` when off."""
+        """``(past messages, the seat's decision store)``; ``([], None)`` when off.
+
+        Drops what fell out of the window first: decisions from game turns
+        before ``turn - history_turns + 1``, then the oldest beyond the
+        decision and character bounds.
+        """
         if self.history_turns <= 0 or game is None:
             return [], None
         if game is not self._memory_game:  # a new game: nothing carries over
             self._memory.clear()
             self._memory_game = game
         seat = game.decision_player if seat is None else seat
-        turns = self._memory.setdefault(seat, deque())
-        while len(turns) > self.history_turns:
-            turns.popleft()
-        if self.history_max_chars is not None:
-            while len(turns) > 1 and self._chars(turns) > self.history_max_chars:
-                turns.popleft()
-            if turns and self._chars(turns) > self.history_max_chars:
-                turns.clear()  # one turn alone is over the bound
+        kept = self._memory.setdefault(seat, deque())
+        self._trim(kept, game.state.turn)
         messages: list = []
-        for prompt, reply in turns:
+        for _, prompt, reply in kept:
             messages += [HumanMessage(content=prompt), AIMessage(content=reply)]
-        return messages, turns
+        return messages, kept
+
+    def _trim(self, kept: deque, turn: int) -> None:
+        """Apply the turn window and the decision / character bounds."""
+        oldest = turn - self.history_turns + 1
+        while kept and kept[0][0] < oldest:
+            kept.popleft()
+        if self.history_max_decisions is not None:
+            while len(kept) > self.history_max_decisions:
+                kept.popleft()
+        if self.history_max_chars is not None:
+            while len(kept) > 1 and self._chars(kept) > self.history_max_chars:
+                kept.popleft()
+            if kept and self._chars(kept) > self.history_max_chars:
+                kept.clear()  # one decision alone is over the bound
 
     @staticmethod
-    def _chars(turns) -> int:
-        return sum(len(prompt) + len(reply) for prompt, reply in turns)
+    def _chars(kept) -> int:
+        return sum(len(prompt) + len(reply) for _, prompt, reply in kept)
 
     def _model_name(self) -> str:
         return str(getattr(self.model, "model", None) or type(self.model).__name__)
@@ -595,7 +624,8 @@ class LLMAgent:
         shown: int,
         callbacks,
         past: Sequence = (),
-        turns: deque | None = None,
+        kept: deque | None = None,
+        turn: int = 0,
     ) -> int | None:
         """The retry loop of :meth:`_decide`: one LangChain run per attempt."""
         try:
@@ -643,20 +673,20 @@ class LLMAgent:
                 self.seconds += time.monotonic() - started
             index = parse_action_index(reply, shown, key)
             if index is not None:
-                if turns is not None:  # chat mode: remember this decision
+                if kept is not None:  # chat mode: remember this decision
                     shown_state = state if self.history_state else OMITTED_STATE
-                    turns.append(
+                    kept.append(
                         (
+                            turn,
                             self.prompts.render(
                                 key, **{**variables, "state": shown_state}
                             ),
                             json.dumps({key: index}),
                         )
                     )
-                    while len(turns) > self.history_turns:
-                        turns.popleft()
-                    self.stats["history_turns"] = sum(
-                        len(t) for t in self._memory.values()
+                    self._trim(kept, turn)
+                    self.stats["history_decisions"] = sum(
+                        len(k) for k in self._memory.values()
                     )
                 return index
             self.last_error = f"unusable reply: {str(reply)[:80]!r}"

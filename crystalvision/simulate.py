@@ -142,17 +142,38 @@ def build_parser() -> ArgumentParser:
         default=0,
         metavar="N",
         help=(
-            "Chat mode for --llm: keep the last N decisions (legal options and "
-            "the model's replies) as conversation history (default 0: every "
-            "call is a fresh single turn)"
+            "Chat mode for --llm: keep the conversation (legal options and the "
+            "model's replies) of the last N game turns, the current one "
+            "included, as message history (default 0: every call is a fresh "
+            "single turn)"
         ),
     )
     parser.add_argument(
         "--llm-history-state",
         action="store_true",
         help=(
-            "With --llm-history, keep the full game state in past turns too "
+            "With --llm-history, keep the full game state in past decisions too "
             "(more tokens; default: a short placeholder)"
+        ),
+    )
+    parser.add_argument(
+        "--llm-history-max-decisions",
+        type=int,
+        default=60,
+        metavar="N",
+        help=(
+            "With --llm-history, keep at most N past decisions inside the turn "
+            "window, oldest dropped first (default 60; 0 = no bound)"
+        ),
+    )
+    parser.add_argument(
+        "--llm-history-max-chars",
+        type=int,
+        default=20000,
+        metavar="N",
+        help=(
+            "With --llm-history, bound the kept history to N characters, oldest "
+            "decisions dropped first (default 20000; 0 = no bound)"
         ),
     )
     parser.add_argument(
@@ -226,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--langfuse traces the LLM player, so it needs --llm")
     if args.llm_history < 0:
         parser.error("--llm-history must be >= 0")
+    if args.llm_history_max_decisions < 0 or args.llm_history_max_chars < 0:
+        parser.error("--llm-history-max-decisions/-chars must be >= 0")
     if (args.llm_history or args.llm_history_state) and args.llm is None:
         parser.error("--llm-history and --llm-history-state need --llm")
     agents = [RandomAgent(args.seed), RandomAgent(args.seed + 1)]
@@ -274,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
             tracer=tracer,
             history_turns=args.llm_history,
             history_state=args.llm_history_state,
+            history_max_decisions=args.llm_history_max_decisions or None,
+            history_max_chars=args.llm_history_max_chars or None,
         )
         agents[args.llm - 1] = llm_agent
     if args.human and not args.pygame:
