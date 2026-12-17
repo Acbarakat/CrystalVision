@@ -1087,12 +1087,16 @@ class PygameUI:
             if index == selected:
                 pygame.draw.rect(screen, (70, 110, 150), row, border_radius=4)
             state = "dull" if permanent.dull else "active"
+            owner = "yours" if reference.player == self.human_player else "opponent's"
             label = (
-                f"P{reference.player + 1} {reference.zone} - {card.code} {card.name} "
-                f"- {card.card_type} - {state}"
+                f"P{reference.player + 1} {reference.zone} - {card.code} "
+                f"{card.name} - {card.card_type} - {state}"
             )
             if permanent.card.is_forward:
                 label += f" - power {self.game.power_of(permanent)}"
+                if permanent.damage:
+                    label += f" - damage {permanent.damage}"
+            label += f" - {owner}"
             if marked is not None:
                 label = ("[x] " if reference in marked else "[ ] ") + label
             self.renderer.inner.blit_text(label[:110], row.x + 8, row.y + 5, size=17)
