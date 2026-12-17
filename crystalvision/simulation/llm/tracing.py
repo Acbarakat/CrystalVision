@@ -34,6 +34,7 @@ from langfuse import Langfuse, propagate_attributes
 from langfuse.api import NotFoundError
 from langfuse.langchain import CallbackHandler
 
+from .usage import result_usage, without_usage
 from .prompts import (
     PROMPT_LABEL,
     PROMPT_PREFIX,
@@ -51,6 +52,66 @@ DEFAULT_TAGS = ("crystalvision", "fftcg")
 MAX_METADATA_CHARS = 200  # Langfuse propagated metadata values are short strings
 SYSTEM_PROMPT_NAME = prompt_name("system")
 PROMPT_FETCH_TIMEOUT = 3  # seconds; a slow server must not stall a game
+
+
+class _WithCost:
+    """A Langfuse observation whose next ``update`` also carries ``cost_details``."""
+
+    def __init__(self, observation, cost: float) -> None:
+        self._observation = observation
+        self._cost = cost
+
+    def update(self, **fields):
+        return self._observation.update(**fields, cost_details={"total": self._cost})
+
+    def __getattr__(self, name):
+        return getattr(self._observation, name)
+
+
+class UsageReporting:
+    """Mixin for Langfuse's LangChain handler: report usage the way Langfuse wants.
+
+    On every model run it turns LangChain's ``usage_metadata`` into Langfuse
+    ``usage_details`` with mutually exclusive buckets and matching key names
+    (:func:`~crystalvision.simulation.llm.usage.normalize_usage`) and hands
+    them to the handler as ``llm_output["usage"]`` (all other usage fields are
+    stripped from the copy it sees, so nothing is counted twice). A cost the
+    chat model reports (``response_metadata["cost_usd"]``, e.g. the ``claude``
+    CLI's ``total_cost_usd``) is ingested as ``cost_details``; without one
+    Langfuse infers cost from the model name and a matching model definition.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._reported_costs: dict = {}
+
+    def on_llm_end(self, response, *, run_id, parent_run_id=None, **kwargs):
+        patched = response
+        try:
+            usage, cost, _model = result_usage(response)
+            if usage is not None or cost is not None:
+                patched = without_usage(response)
+                if usage is not None:
+                    patched.llm_output = {**(patched.llm_output or {}), "usage": usage}
+                if cost is not None:
+                    self._reported_costs[run_id] = cost
+        except Exception as err:  # noqa: BLE001 - usage is decoration only
+            logger.warning("Could not normalize LLM usage for Langfuse: %r", err)
+            patched = response
+        return super().on_llm_end(
+            patched, run_id=run_id, parent_run_id=parent_run_id, **kwargs
+        )
+
+    def _detach_observation(self, run_id):
+        observation = super()._detach_observation(run_id)
+        cost = self._reported_costs.pop(run_id, None)
+        if observation is None or cost is None:
+            return observation
+        return _WithCost(observation, cost)
+
+
+class LangfuseUsageHandler(UsageReporting, CallbackHandler):
+    """Langfuse's LangChain callback handler with :class:`UsageReporting`."""
 
 
 class _NullHandle:
@@ -233,7 +294,7 @@ class LangfuseTracer(Tracer):
     def callbacks(self) -> list:
         """A fresh Langfuse LangChain handler: nests the model runs of the
         current decision observation (and links managed prompts)."""
-        return self._guard(lambda: [CallbackHandler()]) or []
+        return self._guard(lambda: [LangfuseUsageHandler()]) or []
 
     # -- prompt management --------------------------------------------------
     def get_prompt(self, name: str, fallback: str) -> PromptRef:

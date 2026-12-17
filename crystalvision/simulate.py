@@ -351,6 +351,8 @@ def main(argv: list[str] | None = None) -> int:
     except LLMChoiceError as err:
         print(game.render())
         print(f"LLM stats: {dict(llm_agent.stats)}")
+        if len(llm_agent.usage.summary()) > 1:
+            print(f"LLM usage: {llm_agent.usage.summary()}")
         print(f"{err} (turn {game.state.turn}; use --llm-fallback to play on)")
         return 2
     finally:
@@ -362,6 +364,9 @@ def main(argv: list[str] | None = None) -> int:
     print(game.render())
     if llm_agent is not None:
         print(f"LLM stats: {dict(llm_agent.stats)} ({llm_agent.seconds:.1f}s in model)")
+        usage = llm_agent.usage.summary()
+        if len(usage) > 1:  # the backend reported tokens
+            print(f"LLM usage: {usage}")
     if game.state.draw:
         print("Draw")
     elif game.state.winner is not None:

@@ -38,6 +38,7 @@ from .observation import (
 )
 from .prompts import PromptBook
 from .tracing import NULL_TRACER
+from .usage import UsageTotals
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +295,7 @@ class LLMAgent:
         self.prompts = PromptBook(self.tracer, system_prompt)
         self.system_prompt = self.prompts.system
         self.stats: Counter = Counter()
+        self.usage = UsageTotals()  # tokens (Langfuse buckets) and cost of all calls
         self.seconds = 0.0
         self.last_error: str | None = None
 
@@ -627,7 +629,7 @@ class LLMAgent:
                 reply = chain.invoke(
                     {**variables, "conversation": list(past), "history": history},
                     config={
-                        "callbacks": list(callbacks),
+                        "callbacks": [*callbacks, self.usage],
                         "run_name": f"fftcg-{key}",
                         "metadata": {"kind": key, "attempt": attempt},
                     },

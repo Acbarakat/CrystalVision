@@ -9,7 +9,9 @@ from contextlib import contextmanager
 
 from langfuse import Langfuse
 from langfuse import propagate_attributes as real_propagate
-from langfuse.langchain import CallbackHandler as RealCallbackHandler
+from crystalvision.simulation.llm.tracing import (
+    LangfuseUsageHandler as RealUsageHandler,
+)
 from langfuse.api import NotFoundError
 from langchain_core.callbacks import BaseCallbackHandler
 
@@ -103,7 +105,7 @@ class RecordingHandler(BaseCallbackHandler):
 
 @pytest.fixture(autouse=True)
 def fake_callbacks(monkeypatch):
-    monkeypatch.setattr(tracing, "CallbackHandler", RecordingHandler)
+    monkeypatch.setattr(tracing, "LangfuseUsageHandler", RecordingHandler)
 
 
 class FakeObservation:
@@ -686,7 +688,7 @@ def test_real_sdk_client_accepts_every_call_the_tracer_makes(monkeypatch):
     ``propagate_attributes``, ``update``, the LangChain ``CallbackHandler``) that the fakes above cannot check.
     """
     monkeypatch.setattr(tracing, "propagate_attributes", real_propagate)
-    monkeypatch.setattr(tracing, "CallbackHandler", RealCallbackHandler)
+    monkeypatch.setattr(tracing, "LangfuseUsageHandler", RealUsageHandler)
     client = Langfuse(
         public_key="pk-test",
         secret_key="sk-test",
@@ -695,7 +697,17 @@ def test_real_sdk_client_accepts_every_call_the_tracer_makes(monkeypatch):
     )
     tracer = LangfuseTracer(client)
     tracer.start_session(seed=3, decks="A vs B")
-    llm = LLMAgent(ScriptedChatModel(first_index), seed=1, tracer=tracer)
+    model = ScriptedChatModel(
+        first_index,
+        model="claude-haiku-5-5",
+        usage={
+            "input_tokens": 50,
+            "output_tokens": 3,
+            "input_token_details": {"cache_read": 30},
+        },
+        cost=0.0002,
+    )
+    llm = LLMAgent(model, seed=1, tracer=tracer)
     game = real_game()
 
     assert llm.pick_index(game, game.legal_actions()) == 0
@@ -704,6 +716,7 @@ def test_real_sdk_client_accepts_every_call_the_tracer_makes(monkeypatch):
     assert llm.choose_payment(pay_game, action).payment is not None
     tracer.flush()
     assert tracer.enabled  # no call was rejected by the SDK
+    assert llm.usage.summary()["cache_read_input_tokens"] == 90  # 3 calls x 30
 
 
 def test_package_main_runs_the_langfuse_check(capsys):

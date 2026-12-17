@@ -33,6 +33,8 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_ollama import ChatOllama
 from pydantic import ConfigDict, Field, PrivateAttr
 
+from .usage import COST_KEY
+
 # The owner's "qwen xs one" in the local ``ollama list``: the IQ4_XS quant of
 # Qwen4-35B-A3B (the other qwen entries are Q4_K_M / IQ3_S / Q2_K builds).
 DEFAULT_OLLAMA_MODEL = "smtek/Qwen4-35B-A3B:IQ4_XS"
@@ -184,6 +186,12 @@ class ChatClaudeCLI(BaseChatModel):
         self, messages: Sequence[BaseMessage], schema: dict | None = None
     ) -> str:
         """Run the CLI once and return the reply text."""
+        return self.call(messages, schema)[0]
+
+    def call(
+        self, messages: Sequence[BaseMessage], schema: dict | None = None
+    ) -> tuple[str, dict]:
+        """Run the CLI once: ``(reply text, the CLI's JSON result)``."""
         system, prompt = self.render_prompt(messages)
         try:
             with tempfile.TemporaryDirectory() as workdir:
@@ -209,10 +217,38 @@ class ChatClaudeCLI(BaseChatModel):
         if not isinstance(data, dict) or data.get("is_error"):
             raise BackendError(f"claude CLI error: {str(data)[:300]}")
         if data.get("structured_output") is not None:
-            return json.dumps(data["structured_output"])
+            return json.dumps(data["structured_output"]), data
         if "result" not in data:
             raise BackendError(f"Unexpected claude CLI reply: {str(data)[:200]}")
-        return str(data["result"])
+        return str(data["result"]), data
+
+    def _message(self, text: str, data: dict) -> AIMessage:
+        """The reply with the CLI's usage and cost (when it reports them).
+
+        Usage follows the LangChain convention: ``input_tokens`` counts the
+        whole prompt, the cache reads/writes are broken out in
+        ``input_token_details`` (the CLI's own ``input_tokens`` excludes them).
+        """
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        fresh = int(usage.get("input_tokens") or 0)
+        read = int(usage.get("cache_read_input_tokens") or 0)
+        written = int(usage.get("cache_creation_input_tokens") or 0)
+        output = int(usage.get("output_tokens") or 0)
+        metadata: dict[str, Any] = {
+            "model_name": next(iter(data.get("modelUsage") or {}), self.model)
+        }
+        cost = data.get("total_cost_usd")
+        if isinstance(cost, (int, float)):
+            metadata[COST_KEY] = float(cost)
+        kwargs: dict[str, Any] = {}
+        if usage:
+            kwargs["usage_metadata"] = {
+                "input_tokens": fresh + read + written,
+                "output_tokens": output,
+                "total_tokens": fresh + read + written + output,
+                "input_token_details": {"cache_read": read, "cache_creation": written},
+            }
+        return AIMessage(content=text, response_metadata=metadata, **kwargs)
 
     def _generate(
         self,
@@ -221,8 +257,9 @@ class ChatClaudeCLI(BaseChatModel):
         run_manager: Any = None,
         **kwargs: Any,
     ) -> ChatResult:
-        text = self.complete(messages, kwargs.get("format"))
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
+        text, data = self.call(messages, kwargs.get("format"))
+        message = self._message(text, data)
+        return ChatResult(generations=[ChatGeneration(message=message)])
 
 
 class ScriptedChatModel(BaseChatModel):
@@ -232,13 +269,17 @@ class ScriptedChatModel(BaseChatModel):
     consumed in order; once exhausted the last one repeats. Alternatively pass a
     callable ``reply(messages, schema) -> str`` where ``messages`` are
     ``{"role", "content"}`` dicts. Every call is recorded in ``calls`` as
-    ``(messages, schema)``.
+    ``(messages, schema)``. ``usage`` (a LangChain ``usage_metadata`` mapping,
+    or a list of them per call, the last repeating) and ``cost`` (USD per call)
+    are attached to the replies to exercise token/cost reporting.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     model: str = "scripted"
     calls: list = Field(default_factory=list)
+    usage: Any = None
+    cost: float | None = None
     _script: Any = PrivateAttr(default=None)
 
     def __init__(
@@ -273,6 +314,19 @@ class ScriptedChatModel(BaseChatModel):
             reply = self._script[min(len(self.calls) - 1, len(self._script) - 1)]
             if isinstance(reply, BaseException):
                 raise reply
-        return ChatResult(
-            generations=[ChatGeneration(message=AIMessage(content=reply))]
-        )
+        extra: dict[str, Any] = {}
+        usage = self.usage
+        if isinstance(usage, (list, tuple)):
+            usage = usage[min(len(self.calls) - 1, len(usage) - 1)]
+        if usage:
+            usage = dict(usage)
+            usage.setdefault(
+                "total_tokens",
+                usage.get("input_tokens", 0) + usage.get("output_tokens", 0),
+            )
+            extra["usage_metadata"] = usage
+        metadata = {"model_name": self.model}
+        if self.cost is not None:
+            metadata[COST_KEY] = self.cost
+        message = AIMessage(content=reply, response_metadata=metadata, **extra)
+        return ChatResult(generations=[ChatGeneration(message=message)])

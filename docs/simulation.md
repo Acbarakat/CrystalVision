@@ -583,6 +583,35 @@ traces contain what the model saw, so the hidden-information policy (reveal
 modes) applies to them too: the opponent's hand never appears in the default
 `forget` mode. Forced single-option decisions are not asked and so not traced.
 
+Tokens and cost: each `generation` carries `usage_details` as Langfuse wants them
+([token & cost tracking](https://langfuse.com/docs/observability/features/token-and-cost-tracking)):
+mutually exclusive buckets, so no token is counted twice and `total` is their sum.
+LangChain reports the whole prompt in `input_tokens` with the cached part in
+`input_token_details`; `llm/usage.py` converts that to the keys below and a
+`UsageReporting` mixin on Langfuse's LangChain handler (`LangfuseUsageHandler`) hands them
+to the SDK (the SDK's own default names, such as `input_cache_read`, would not match
+Langfuse's price definitions).
+
+| `usage_details` key | Tokens |
+| --- | --- |
+| `input` | prompt tokens that were neither cache reads nor cache writes |
+| `output` | completion tokens (minus `output_reasoning_tokens` when reported) |
+| `cache_read_input_tokens`, `cache_creation_input_tokens` | Claude models (name contains `claude`/`anthropic`): cache hits / cache writes |
+| `input_cached_tokens` | other providers (OpenAI-style): cache hits (e.g. 17,903 prompt tokens with 17,817 cached are stored as `input` 86 + `input_cached_tokens` 17,817) |
+| `output_reasoning_tokens` | reasoning/thinking tokens, when the provider breaks them out |
+| `total` | sum of the buckets |
+
+Sources: `make_ollama` models report `prompt_eval_count` / `eval_count` (`input` / `output`,
+no cache); `ChatClaudeCLI` reports the `claude` CLI's `usage` (fresh input, cache reads and
+writes, output) and its `total_cost_usd`. Langfuse infers cost from the generation's `model`
+(and the model parameters the handler records) when a matching model definition has prices; it
+does not guess token counts. `cost_details` (`{"total": USD}`) is ingested only when the model
+reports a real cost, which today is the `claude` CLI; local Ollama models report none. A model
+name Langfuse has no definition for (the Qwen build, and recent Claude models on older Langfuse
+releases) shows tokens but no inferred cost until you add a model definition in Project
+Settings > Models. Independently of Langfuse, `agent.usage.summary()` adds up the same buckets
+and cost over all calls, including retries, and `simulate.py` prints it as `LLM usage:`.
+
 Prompt management: every prompt the model sees is a Jinja template file in
 `crystalvision/simulation/llm/templates/*.j2`; nothing is spelled out in
 Python. Each one can be replaced from Langfuse Prompts by the
