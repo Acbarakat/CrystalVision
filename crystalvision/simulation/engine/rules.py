@@ -402,6 +402,31 @@ class Game:
         self._started = True
         self._start_turn(first=True)
 
+    @property
+    def started(self) -> bool:
+        """Whether the first turn has begun (mulligans are only legal before)."""
+        return self._started
+
+    def offer_mulligans(self, agent) -> list[bool]:
+        """Offer every player the opening-hand mulligan (turn 0, CR 8.2.1.4).
+
+        The first-turn player decides first, then the other; a player that
+        says yes gets :meth:`mulligan`. ``agent.choose_mulligan(game,
+        player_index)`` decides (a seat-routing agent such as ``SeatedAgents``
+        serves both seats); an agent without ``choose_mulligan`` keeps every
+        hand. Does not start the game. Returns whether each seat mulliganed.
+        """
+        if self._started:
+            raise IllegalAction("Mulligan must happen before the first turn")
+        choose = getattr(agent, "choose_mulligan", None)
+        taken = [False, False]
+        first = self.state.turn_player
+        for player_index in (first, 1 - first):
+            if choose is not None and choose(self, player_index):
+                self.mulligan(player_index)
+                taken[player_index] = True
+        return taken
+
     def mulligan(self, player_index: int) -> None:
         """Put the whole opening hand on the deck bottom in hand order, then redraw.
 

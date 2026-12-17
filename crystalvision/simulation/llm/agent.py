@@ -33,6 +33,7 @@ from .observation import (
     describe_actions,
     describe_payment,
     describe_payment_options,
+    mulligan_variables,
     state_variables,
     label_action,
 )
@@ -45,9 +46,6 @@ logger = logging.getLogger(__name__)
 # Safety bounds of the chat history (the turn window itself is uncapped by default)
 HISTORY_MAX_DECISIONS = 200
 HISTORY_MAX_CHARS = 100000
-
-# Stands in for the game state in past user messages of the chat history.
-OMITTED_STATE = "(earlier game state omitted)"
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _JSON_OBJECT = re.compile(r"\{[^{}]*\}")
@@ -202,8 +200,15 @@ class LLMAgent:
         ``{"payment": N}``. A single legal payment is applied without a call.
     payment_agent:
         Opt out of model payments: when given, this agent chooses payments
-        (``choose_payment``) and ``llm_payments`` is ignored. Mulligans always
-        use a seeded ``RandomAgent`` rule (``choose_mulligan``).
+        (``choose_payment``) and ``llm_payments`` is ignored.
+    llm_mulligan:
+        Let the model decide the opening-hand mulligan (turn 0, default True):
+        the engine offers every seat keep-or-mulligan before the game starts
+        (:meth:`~crystalvision.simulation.engine.rules.Game.offer_mulligans`)
+        and :meth:`choose_mulligan` asks the model for ``{"mulligan": N}``
+        (``0`` keeps, ``1`` mulligans) with the same retry, budget and strict
+        failure rules as every other decision. False: the payment agent's
+        seeded ``RandomAgent`` rule (mulligan a hand with no zero-cost card).
     max_payments:
         Longest payment list shown (cheapest first; shown ones are legal).
     max_retries:
@@ -216,10 +221,12 @@ class LLMAgent:
     max_actions:
         Longest action list shown; longer lists are cut (shown ones are legal).
     system_prompt:
-        Overrides the system prompt. By default every prompt (system, action,
-        payment, choice, retry) is the ``crystalvision-*`` prompt labelled
-        ``production`` in Langfuse when ``tracer`` is enabled, else the local
-        Jinja template in ``templates/`` (see :mod:`.prompts`).
+        Overrides the system prompt. By default every prompt (system, state,
+        action, payment, choice, mulligan, retry) is the Langfuse prompt
+        ``crystalvision/<mode>/<kind>`` labelled ``production`` when ``tracer``
+        is enabled, else the local Jinja template ``templates/<mode>/<kind>.j2``
+        (see :mod:`.prompts`). ``<mode>`` is ``history`` for chat mode (the
+        default) and ``single`` when ``history_turns=0``; :attr:`prompt_mode`.
     tracer:
         A :class:`~crystalvision.simulation.llm.tracing.Tracer` recording each
         decision and model call in Langfuse. Default (None): tracing is on,
@@ -247,8 +254,9 @@ class LLMAgent:
         :meth:`reset_history`.
     history_state:
         Keep the full game state in past user messages (default False: they
-        carry a short placeholder instead, since the current prompt already has
-        the up-to-date state; True costs a state's worth of tokens per decision).
+        carry only a one-line header (turn and decision window) and the options,
+        since the current prompt already has the up-to-date state; True costs a
+        state's worth of tokens per decision).
     history_max_decisions:
         Safety bound on the decisions kept per seat inside the turn window,
         oldest dropped first (default 200; None for no bound), so the context
@@ -269,6 +277,7 @@ class LLMAgent:
         fallback=None,
         payment_agent=None,
         llm_payments: bool = True,
+        llm_mulligan: bool = True,
         max_payments: int = 40,
         seed: int | None = None,
         reveal_mode: str = "forget",
@@ -300,6 +309,7 @@ class LLMAgent:
             payment_agent if payment_agent is not None else RandomAgent(seed)
         )
         self.llm_payments = llm_payments and payment_agent is None
+        self.llm_mulligan = llm_mulligan
         self.max_payments = max_payments
         self.reveal_mode = reveal_mode
         self.max_retries = max(0, max_retries)
@@ -320,8 +330,13 @@ class LLMAgent:
             tracer = default_tracer()  # tracing is on by default
         self.tracer = tracer or NULL_TRACER  # False: explicit opt-out
         # Each prompt: Langfuse's "production" version when configured, else the
-        # local Jinja template (see prompts.py)
-        self.prompts = PromptBook(self.tracer, system_prompt)
+        # local Jinja template (see prompts.py); chat mode and single-turn mode
+        # have their own prompt folders
+        self.prompts = PromptBook(
+            self.tracer,
+            system_prompt,
+            mode="single" if history_turns == 0 else "history",
+        )
         self.system_prompt = self.prompts.system
         self.stats: Counter = Counter()
         self.usage = UsageTotals()  # tokens (Langfuse buckets) and cost of all calls
@@ -385,8 +400,50 @@ class LLMAgent:
         self.stats["payment_llm"] += 1
         return replace(action, payment=shown[index])
 
+    @property
+    def prompt_mode(self) -> str:
+        """``"history"`` (chat mode) or ``"single"``: the prompt folder in use."""
+        return self.prompts.mode
+
     def choose_mulligan(self, game: Game, player_index: int) -> bool:
-        return self.payment_agent.choose_mulligan(game, player_index)
+        """Whether ``player_index`` replaces its opening hand (turn 0).
+
+        The model sees the seat's opening hand, its card text and whether it
+        goes first or second, and answers ``{"mulligan": 0}`` (keep) or
+        ``{"mulligan": 1}`` (mulligan). A failure raises :class:`LLMChoiceError`
+        like any decision; only an opt-in ``fallback`` lets another player
+        decide (its own ``choose_mulligan``, else the seeded random rule).
+        """
+        if not self.llm_mulligan:
+            return self.payment_agent.choose_mulligan(game, player_index)
+        self.stats["mulligan_decisions"] += 1
+        try:
+            variables = mulligan_variables(
+                game, player_index, card_text_chars=self.card_text_chars
+            )
+        except Exception as err:  # noqa: BLE001
+            self.last_error = f"observation failed: {err!r}"
+            self._failed()
+            return self._fallback_mulligan(game, player_index)
+        hand = [card.code for card in game.state.players[player_index].hand]
+        index = self._decide(
+            "mulligan",
+            None,
+            variables,
+            2,
+            game,
+            player_index,
+            lambda: ["keep", "mulligan"],
+            {"going": variables["going"], "hand": " ".join(hand)},
+        )
+        if index is None:  # only with an opt-in fallback
+            return self._fallback_mulligan(game, player_index)
+        self.stats["mulligan_llm"] += 1
+        return index == 1
+
+    def _fallback_mulligan(self, game: Game, player_index: int) -> bool:
+        chooser = getattr(self.fallback, "choose_mulligan", None)
+        return (chooser or self.payment_agent.choose_mulligan)(game, player_index)
 
     def attach(self, game: Game, seat: int | None = None) -> None:
         """Take over the engine's in-resolution choices for ``seat`` (or both).
@@ -499,7 +556,7 @@ class LLMAgent:
     def _decide(
         self,
         key: str,
-        state_inputs: dict,
+        state_inputs: dict | None,
         variables: dict,
         shown: int,
         game: Game | None = None,
@@ -509,21 +566,26 @@ class LLMAgent:
     ) -> int | None:
         """Ask the model for ``{key: N}`` (N < ``shown``), retrying once.
 
-        ``key`` is the decision kind (``action``, ``payment`` or ``choice``),
-        ``state_inputs`` fill the ``state`` prompt (rendered once, its text is
-        the ``state`` variable of the kind's prompt and of ``retry``) and
-        ``variables`` fill the kind's own prompt template. Returns the index, or None
+        ``key`` is the decision kind (``action``, ``payment``, ``choice`` or
+        ``mulligan``), ``state_inputs`` fill the ``state`` prompt (rendered
+        once, its text is the ``state`` variable of the kind's prompt and of
+        ``retry``; None for the mulligan, which happens before turn 0 has a
+        state) and ``variables`` fill the kind's own prompt template. Returns the index, or None
         with an opt-in fallback; otherwise a failure raises
         :class:`LLMChoiceError` (see :meth:`_failed`). With an enabled tracer
         the decision is one Langfuse trace (``labels`` names the options for
         the trace output; ``extra`` is added to its metadata).
         """
         past, kept = self._past(game, seat)
-        turn = game.state.turn if game is not None else 0
+        turn = 0  # the mulligan is turn 0: the game has not started
+        if game is not None and getattr(game, "started", True):
+            turn = game.state.turn
         if not self.tracer.enabled:
             return self._ask(key, state_inputs, variables, shown, (), past, kept, turn)
         metadata = {"kind": key, "options": shown, "model": self._model_name()}
+        metadata["prompt_mode"] = self.prompts.mode
         metadata.update(self._game_context(game, seat))
+        metadata["turn"] = turn
         metadata.update(extra or {})
         prompt = self.prompts.ref(key)
         metadata["prompt"] = prompt.name
@@ -534,7 +596,11 @@ class LLMAgent:
         metadata["history_messages"] = len(past)
         with self.tracer.decision(
             f"fftcg-{key}",
-            input={"state": state_inputs, **variables},
+            input=(
+                variables
+                if state_inputs is None
+                else {"state": state_inputs, **variables}
+            ),
             metadata=metadata,
             tags=(f"kind:{key}",),
         ) as handle:
@@ -635,7 +701,7 @@ class LLMAgent:
     def _ask(
         self,
         key: str,
-        state_inputs: dict,
+        state_inputs: dict | None,
         variables: dict,
         shown: int,
         callbacks,
@@ -644,15 +710,25 @@ class LLMAgent:
         turn: int = 0,
     ) -> int | None:
         """The retry loop of :meth:`_decide`: one LangChain run per attempt."""
-        try:
-            state = self.prompts.state_chain().invoke(
-                state_inputs,
-                config={"callbacks": list(callbacks), "run_name": "fftcg-state"},
-            )
-        except Exception as err:  # noqa: BLE001 - a template that cannot be filled
-            self.last_error = f"observation failed: {err!r}"
-            return self._failed()
-        variables = {**variables, "state": state}
+        state = ""  # the mulligan (turn 0) has no game state
+        if state_inputs is not None:
+            try:
+                state = self.prompts.state_chain().invoke(
+                    state_inputs,
+                    config={"callbacks": list(callbacks), "run_name": "fftcg-state"},
+                )
+            except Exception as err:  # noqa: BLE001 - a template that cannot be filled
+                self.last_error = f"observation failed: {err!r}"
+                return self._failed()
+        # Every variable any prompt of either mode may use; a template takes its own
+        values = {
+            **variables,
+            "state": state,
+            "past": False,
+            "turn": (state_inputs or {}).get("turn", turn),
+            "decision": (state_inputs or {}).get("decision", ""),
+        }
+        variables = self.prompts.pick(key, values)
         chain = (
             self.prompts.chat_prompt(key)
             | self.model.bind(
@@ -690,12 +766,17 @@ class LLMAgent:
             index = parse_action_index(reply, shown, key)
             if index is not None:
                 if kept is not None:  # chat mode: remember this decision
-                    shown_state = state if self.history_state else OMITTED_STATE
+                    # a remembered decision: a header instead of the (outdated) state
+                    remembered = {
+                        **values,
+                        "past": True,
+                        "state": state if self.history_state else "",
+                    }
                     kept.append(
                         (
                             turn,
                             self.prompts.render(
-                                key, **{**variables, "state": shown_state}
+                                key, **self.prompts.pick(key, remembered)
                             ),
                             json.dumps({key: index}),
                         )
@@ -713,7 +794,11 @@ class LLMAgent:
                 AIMessage(content=str(reply)),
                 HumanMessage(
                     content=self.prompts.render(
-                        "retry", key=key, last_index=shown - 1, state=state
+                        "retry",
+                        **self.prompts.pick(
+                            "retry",
+                            {**values, "key": key, "last_index": shown - 1},
+                        ),
                     )
                 ),
             ]
@@ -755,7 +840,8 @@ class SeatedAgents:
         return self.agents[game.decision_player].choose_payment(game, action)
 
     def choose_mulligan(self, game: Game, player_index: int) -> bool:
-        return self.agents[player_index].choose_mulligan(game, player_index)
+        choose = getattr(self.agents[player_index], "choose_mulligan", None)
+        return bool(choose(game, player_index)) if choose is not None else False
 
     def attach(self, game: Game) -> None:
         """Route in-resolution choices to each seat's agent that supports it."""

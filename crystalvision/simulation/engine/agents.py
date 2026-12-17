@@ -92,6 +92,19 @@ class RandomAgent:
 class HumanAgent:
     """Prompt for an action on the terminal."""
 
+    def choose_mulligan(self, game, player_index: int) -> bool:
+        """Show the opening hand and ask whether to mulligan it (turn 0)."""
+        player = game.state.players[player_index]
+        print(f"Opening hand of {player.name}:")
+        for card in player.hand:
+            print(f"  {card.code} {card.name} (cost {card.cost})")
+        while True:
+            answer = input("Mulligan this hand? [y/N]: ").strip().lower()
+            if answer in ("", "n", "no"):
+                return False
+            if answer in ("y", "yes"):
+                return True
+
     def choose(self, game, actions: Sequence[Action]) -> Action:
         print(game.render())
         if actions and all(isinstance(a, DiscardToHandLimit) for a in actions):

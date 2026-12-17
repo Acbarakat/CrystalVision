@@ -380,6 +380,7 @@ class FFTCGAECEnv(AECEnv):
         sequential_parties: bool = True,
         first_player: int = 0,
         payment_agent: RandomAgent | None = None,
+        mulligan_agent=None,
     ) -> None:
         super().__init__()
         if action_mode not in ACTION_MODES:
@@ -396,6 +397,11 @@ class FFTCGAECEnv(AECEnv):
         # the game seed on reset unless the caller supplied one.
         self._own_payment_agent = payment_agent is None
         self.payment_agent = payment_agent or RandomAgent(seed)
+        # Offers each seat the opening-hand mulligan on reset (turn 0, first
+        # player first) through ``mulligan_agent.choose_mulligan(game, seat)``
+        # (``SeatedAgents`` routes it per seat). None (default): no mulligans,
+        # the game starts with the dealt hands.
+        self.mulligan_agent = mulligan_agent
         self._picked_discards: list[int] = []
         # Party being formed under ``sequential_parties``: None when not
         # forming one, else the picked Forward indices; the legal parties
@@ -524,8 +530,12 @@ class FFTCGAECEnv(AECEnv):
             seed=self.seed,
             rules=self.rules,
             first_player=self.first_player,
+            auto_start=self.mulligan_agent is None,
             **selector_kwargs,
         )
+        if self.mulligan_agent is not None:
+            self.game.offer_mulligans(self.mulligan_agent)
+            self.game.start()
         self.agents = self.possible_agents[:]
         self.rewards = {agent: 0 for agent in self.agents}
         self._cumulative_rewards = {agent: 0 for agent in self.agents}

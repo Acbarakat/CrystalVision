@@ -14,6 +14,7 @@ from crystalvision.simulation.llm.agent import (
     HISTORY_MAX_CHARS,
     HISTORY_MAX_DECISIONS,
     LLMChoiceError,
+    SeatedAgents,
 )
 from crystalvision.simulation.llm.env import load_env
 
@@ -241,6 +242,21 @@ def _start_showdown(game: Game) -> None:
     game.start()
 
 
+def _start_game(game: Game, agents, showdown: bool) -> None:
+    """Turn 0, then the first turn: mulligans, showdown damage, start.
+
+    Every seat's agent decides whether to mulligan its opening hand (the
+    first-turn player first, CR 8.2.1.4; an LLM seat asks its model and may
+    raise ``LLMChoiceError``). Showdown damage is dealt after the opening hand
+    is settled but before the game begins.
+    """
+    game.offer_mulligans(SeatedAgents(agents))
+    if showdown:
+        _start_showdown(game)
+    else:
+        game.start()
+
+
 def main(argv: list[str] | None = None) -> int:
     load_env()  # a .env may hold LANGFUSE_* / OLLAMA_* (existing variables win)
     parser = build_parser()
@@ -334,22 +350,17 @@ def main(argv: list[str] | None = None) -> int:
         names=args.decks,
         seed=args.seed,
         rules=GameRules(max_turns=args.max_turns),
-        # defer starting so mulligans can be offered before turn 1
-        # Defer the first draw so showdown damage is dealt after the opening
-        # hand but before the game begins, matching the legacy mode.
-        auto_start=not ((args.pygame and args.human) or args.showdown),
+        # Defer starting: turn 0 offers every seat its mulligan (and showdown
+        # damage is dealt after the opening hand) before the first turn begins.
+        auto_start=False,
     )
     if llm_agent is not None:
         # In-resolution choices (targets, searches, ...) go to the model too.
         llm_agent.attach(game, args.llm - 1)
 
-    if args.showdown:
-        if not (args.pygame and args.human):
-            _start_showdown(game)
-        else:
-            _deal_showdown_damage(game)
-
     if args.pygame and args.human:
+        if args.showdown:
+            _deal_showdown_damage(game)
         from crystalvision.simulation.engine.ui import PygameUI
 
         ui = PygameUI(
@@ -365,17 +376,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if game.over else 1
 
     renderer = None
-    if args.pygame:
-        from crystalvision.simulation.engine.render import PygameRenderer
-
-        renderer = PygameRenderer(
-            game,
-            render_mode="human",
-            reveal_mode=args.reveal,
-            viewer=0 if viewer is None else viewer,
-        )
-
     try:
+        _start_game(game, agents, args.showdown)
+        if args.pygame:
+            from crystalvision.simulation.engine.render import PygameRenderer
+
+            renderer = PygameRenderer(
+                game,
+                render_mode="human",
+                reveal_mode=args.reveal,
+                viewer=0 if viewer is None else viewer,
+            )
         steps = 0
         while not game.over and steps < args.max_steps:
             actions = game.legal_actions()
@@ -403,7 +414,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"LLM stats: {dict(llm_agent.stats)}")
         if len(llm_agent.usage.summary()) > 1:
             print(f"LLM usage: {llm_agent.usage.summary()}")
-        print(f"{err} (turn {game.state.turn}; use --llm-fallback to play on)")
+        turn = game.state.turn if game.started else 0  # 0: the opening mulligan
+        print(f"{err} (turn {turn}; use --llm-fallback to play on)")
         return 2
     finally:
         if renderer is not None:

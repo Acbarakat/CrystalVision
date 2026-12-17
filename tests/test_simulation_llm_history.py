@@ -6,8 +6,6 @@ import pytest
 
 from crystalvision.simulation.engine.agents import RandomAgent
 from crystalvision.simulation.llm import LLMAgent, ScriptedChatModel, SeatedAgents
-from crystalvision.simulation.llm.agent import OMITTED_STATE
-
 from .test_simulation_llm_agent import first_index, payment_game, real_game
 
 
@@ -66,10 +64,15 @@ def test_chat_mode_replays_earlier_decisions_as_conversation():
     assert roles(model.calls[3]) == ["system"] + ["user", "assistant"] * 3 + ["user"]
     messages = model.calls[3][0]
     past_user, past_reply = messages[1]["content"], messages[2]["content"]
-    assert "Legal actions:" in past_user and "Choose one." in past_user
+    assert "Legal actions:" in past_user and "Reply with only" not in past_user
     assert past_reply == json.dumps({"action": 0})  # canonical accepted reply
-    assert OMITTED_STATE in past_user and "YOU (" not in past_user
-    assert "YOU (" in messages[-1]["content"]  # the current prompt has the state
+    # an earlier message: a short header and the options, no state, no footer
+    assert past_user.startswith("[Earlier decision, turn 1: ")
+    assert "expired" in past_user and "YOU (" not in past_user
+    assert "Turn 1; it is" not in past_user and "Recent events" not in past_user
+    current = messages[-1]["content"]  # the current prompt has the state
+    assert "YOU (" in current and "Reply with only" in current
+    assert "Earlier decision" not in current
     assert llm.stats["history_decisions"] == 4
 
 
@@ -112,7 +115,7 @@ def test_history_state_keeps_the_full_state_in_past_turns():
     llm.pick_index(game, game.legal_actions())
     llm.pick_index(game, game.legal_actions())
     past_user = model.calls[1][0][1]["content"]
-    assert "YOU (" in past_user and OMITTED_STATE not in past_user
+    assert "YOU (" in past_user and past_user.startswith("[Earlier decision")
 
 
 def test_history_is_bounded_by_characters_oldest_first():
@@ -247,3 +250,65 @@ def test_cli_history_defaults_and_flags(monkeypatch, capsys):
     ):
         with pytest.raises(SystemExit):
             simulate.main(["2016_FFVII", "2016_FFX", *extra])
+
+
+def test_chat_mode_uses_the_history_prompts_and_single_turn_the_single_ones():
+    llm, model = agent()
+    single, single_model = agent(history_turns=0)
+    assert (llm.prompt_mode, single.prompt_mode) == ("history", "single")
+    game = real_game()
+    for who in (llm, single):
+        who.pick_index(game, game.legal_actions())
+        who.pick_index(game, game.legal_actions())
+
+    history_system = model.calls[1][0][0]["content"]
+    single_system = single_model.calls[1][0][0]["content"]
+    assert "continuous conversation" in history_system
+    assert "continuous conversation" not in single_system
+    # single-turn: every call is one self-contained request
+    assert all(roles(call) == ["system", "user"] for call in single_model.calls)
+    first, second = (call[0][-1]["content"] for call in single_model.calls)
+    assert first == second and 'Reply with only {"action": N}' in first
+    assert "Choose one." in first  # the single-turn wording
+    assert "Choose one from this list." in model.calls[1][0][-1]["content"]
+
+
+def test_history_messages_do_not_repeat_the_state_of_earlier_decisions():
+    llm, model = agent()
+    game = real_game()
+    for _ in range(4):
+        llm.pick_index(game, game.legal_actions())
+    messages = model.calls[3][0]
+    users = [m["content"] for m in messages if m["role"] == "user"]
+    assert sum("YOU (" in text for text in users) == 1  # the last one only
+    assert sum("Reply with only" in text for text in users) == 1
+    saved = sum(len(text) for text in users[:-1])
+    assert saved < 3 * len(users[-1]) // 2  # a header + options, not a state each
+
+
+def test_retry_in_chat_mode_points_at_the_latest_options_only():
+    model = ScriptedChatModel(["nonsense", '{"action": 0}'])
+    llm = LLMAgent(model, seed=1)
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+    retry = model.calls[1][0][-1]["content"]
+    assert "latest options" in retry
+    single_model = ScriptedChatModel(["nonsense", '{"action": 0}'])
+    LLMAgent(single_model, seed=1, history_turns=0).pick_index(
+        game, game.legal_actions()
+    )
+    assert "latest options" not in single_model.calls[1][0][-1]["content"]
+
+
+def test_payment_and_choice_decisions_are_remembered_with_their_own_headers():
+    llm, model = agent()
+    game, action = payment_game()
+    llm.choose_payment(game, action)
+    llm.ask_choice(game, 0, "Pick one", ["a", "b"], "Card X")
+    llm.ask_choice(game, 0, "Pick again", ["a", "b"], "")
+    remembered = [m["content"] for m in model.calls[2][0] if m["role"] == "user"]
+    payment, choice = remembered[0], remembered[1]
+    assert payment.startswith("[Earlier decision") and "You chose: " in payment
+    assert "Now choose how to pay" in payment and "Reply with only" not in payment
+    assert choice.startswith("[Earlier decision") and "Pick one" in choice
+    assert "Effect asking: Card X" in choice and "Reply with only" not in choice

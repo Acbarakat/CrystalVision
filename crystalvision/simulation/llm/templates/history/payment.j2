@@ -1,0 +1,9 @@
+{% if past %}[Earlier decision, turn {{turn}}: {{decision}}. These numbers have expired.]
+
+{% endif %}{% if state %}{{state}}
+
+{% endif %}You chose: {{action}}
+Now choose how to pay. Legal payments, cheapest first:
+{{options}}{% if not past %}
+
+Choose one from this list. Reply with only {"payment": N}, N from 0 to {{last_index}}.{% endif %}

@@ -27,8 +27,15 @@ REVEAL_MODES = ("forget", "persist", "all")
 
 # The system prompt (rules summary pinned to Comprehensive Rules v3.3, kept short
 # on purpose: the model sees it on every decision) is the local Jinja template
-# templates/system.j2; card text is added per card in play.
-SYSTEM_PROMPT = local_template("system")
+# templates/history/system.j2 (the default chat-history mode; single-turn mode
+# has templates/single/system.j2); card text is added per card in play.
+SYSTEM_PROMPT = local_template("history/system")
+
+MULLIGAN_KEEP = "Keep this hand"
+MULLIGAN_REPLACE = (
+    "Mulligan: put all {count} cards on the bottom of your deck, then draw "
+    "{count} new cards (allowed once, final)"
+)
 
 
 def _element_text(elements) -> str:
@@ -264,7 +271,32 @@ def describe_state(game: Game, seat: int | None = None, **options) -> str:
     agent renders the same template, possibly a Langfuse version of it, once
     per decision and passes the text to the action/payment/choice prompts.
     """
-    return render(local_template("state"), **state_variables(game, seat, **options))
+    return render(
+        local_template("history/state"), **state_variables(game, seat, **options)
+    )
+
+
+def mulligan_variables(
+    game: Game, seat: int, *, card_text_chars: int = 400
+) -> dict[str, object]:
+    """The facts of the ``mulligan`` prompt (turn 0): ``seat``'s opening hand.
+
+    Before the game starts there is no board, so this is the seat's own hand
+    (the only information it has), whether it goes first or second, the text of
+    its cards and the two numbered options (``[0]`` keep, ``[1]`` mulligan).
+    The opponent's hand is never shown.
+    """
+    me = game.state.players[seat]
+    count = len(me.hand)
+    texts = _card_text_lines(me.hand, card_text_chars) if card_text_chars > 0 else []
+    return {
+        "going": "first" if game.state.turn_player == seat else "second",
+        "hand": f"  Hand ({count} cards, deck {len(me.deck)}):\n"
+        + "\n".join(f"    - {_card_summary(card)}" for card in me.hand),
+        "card_text": "Card text:\n" + "\n".join(texts) if texts else "",
+        "options": f"[0] {MULLIGAN_KEEP}\n[1] {MULLIGAN_REPLACE.format(count=count)}",
+        "last_index": 1,
+    }
 
 
 def label_action(game: Game, action) -> str:

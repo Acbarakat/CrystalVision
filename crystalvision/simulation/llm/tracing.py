@@ -12,8 +12,8 @@ runs with the local prompt. A Langfuse call that fails mid-game (server down,
 ...) logs one warning and disables tracing for the rest of the run: telemetry
 never ends a game.
 
-What is recorded, per model decision (``kind`` is ``action``, ``payment`` or
-``choice``): one trace (name ``fftcg-<kind>``) holding an ``agent``
+What is recorded, per model decision (``kind`` is ``action``, ``payment``,
+``choice`` or ``mulligan``, the turn-0 keep-or-mulligan decision): one trace (name ``fftcg-<kind>``) holding an ``agent``
 observation with the messages and game context as input/metadata and the
 chosen index and label as output. The model calls are LangChain runs reported by
 Langfuse's LangChain callback handler (:meth:`Tracer.callbacks`): a chain
@@ -54,7 +54,7 @@ DEFAULT_TAGS = ("crystalvision", "fftcg")
 # Langfuse propagated metadata values: at most this many characters *after* the
 # SDK JSON-encodes them (quotes and escapes count), else it drops the value
 MAX_METADATA_CHARS = 200
-SYSTEM_PROMPT_NAME = prompt_name("system")
+SYSTEM_PROMPT_NAME = prompt_name("history/system")
 PROMPT_FETCH_TIMEOUT = 3  # seconds; a slow server must not stall a game
 
 
@@ -162,7 +162,8 @@ class Tracer:
         return []
 
     def get_prompt(self, name: str, fallback: str) -> PromptRef:
-        """The ``production`` prompt ``name`` from Langfuse, else ``fallback``."""
+        """The ``production`` prompt ``name`` (``<mode>/<kind>``, in the
+        ``crystalvision/`` folder) from Langfuse, else ``fallback``."""
         return PromptRef(fallback, name=prompt_name(name))
 
     def seed_prompts(self, defaults: dict[str, str]) -> list[str]:
@@ -427,7 +428,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--seed-prompts",
         action="store_true",
-        help=f"create the missing '{PROMPT_PREFIX}*' prompts with label '{PROMPT_LABEL}'",
+        help=(
+            f"create the missing '{PROMPT_PREFIX}history/*' and "
+            f"'{PROMPT_PREFIX}single/*' prompts with label '{PROMPT_LABEL}'"
+        ),
     )
     args = parser.parse_args(argv)
     load_env()
