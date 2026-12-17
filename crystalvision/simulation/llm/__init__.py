@@ -18,6 +18,7 @@ from .backends import (
     OllamaChatModel,
     ScriptedChatModel,
 )
+from .choices import attach_choices
 from .observation import describe_actions, describe_state, label_action
 
 __all__ = [
@@ -33,6 +34,7 @@ __all__ = [
     "ScriptedChatModel",
     "SeatedAgents",
     "action_schema",
+    "attach_choices",
     "describe_actions",
     "describe_state",
     "label_action",

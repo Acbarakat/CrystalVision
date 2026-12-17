@@ -293,6 +293,60 @@ class LLMAgent:
     def choose_mulligan(self, game: Game, player_index: int) -> bool:
         return self.payment_agent.choose_mulligan(game, player_index)
 
+    def attach(self, game: Game, seat: int | None = None) -> None:
+        """Take over the engine's in-resolution choices for ``seat`` (or both).
+
+        Targets, searched/played cards, discards, "you may" effects, EX
+        Burst, Elements, Backup overflow and damage division are then asked
+        of the model (see :mod:`~crystalvision.simulation.llm.choices`).
+        """
+        from .choices import attach_choices
+
+        attach_choices(
+            game, [self if seat in (None, index) else None for index in (0, 1)]
+        )
+
+    def ask_choice(
+        self,
+        game: Game,
+        seat: int,
+        header: str,
+        options: Sequence[str],
+        source: str = "",
+    ) -> int | None:
+        """Index of the model's pick among numbered ``options`` (a mid-effect choice).
+
+        Same retry / strict-failure / budget rules as every decision; None
+        only with an opt-in fallback, so the caller uses the engine default.
+        """
+        self.stats["choices"] += 1
+        try:
+            state_text = describe_state(
+                game,
+                seat,
+                reveal_mode=self.reveal_mode,
+                log_lines=self.log_lines,
+                card_text_chars=self.card_text_chars,
+            )
+            lines = "\n".join(f"[{i}] {text}" for i, text in enumerate(options))
+            asked = f"\nEffect asking: {source}" if source else ""
+            user = (
+                f"{state_text}\n\n{header}{asked}\nOptions:\n{lines}\n\n"
+                f'Choose one. Reply with only {{"choice": N}}, N from 0 to '
+                f"{len(options) - 1}."
+            )
+            messages = [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": user},
+            ]
+        except Exception as err:  # noqa: BLE001
+            self.last_error = f"observation failed: {err!r}"
+            return self._failed()
+        index = self._decide(messages, len(options), "choice")
+        if index is not None:
+            self.stats["choices_llm"] += 1
+        return index
+
     # -- AEC env / learning harness interface -------------------------------
     def choose_index(self, env, seat: int) -> int:
         actions = env.legal_actions
@@ -462,6 +516,14 @@ class SeatedAgents:
     def choose_mulligan(self, game: Game, player_index: int) -> bool:
         return self.agents[player_index].choose_mulligan(game, player_index)
 
+    def attach(self, game: Game) -> None:
+        """Route in-resolution choices to each seat's agent that supports it."""
+        from .choices import attach_choices
+
+        attach_choices(
+            game, [a if hasattr(a, "ask_choice") else None for a in self.agents]
+        )
+
 
 class _SeatPayments:
     """Env ``payment_agent`` that asks the paying seat's own agent how to pay."""
@@ -490,9 +552,14 @@ def play_aec(env, agents: Sequence, max_steps: int = 5000) -> int | None:
     (recommended for LLMs: one action per play) the env pays for a chosen
     PlayCard/ActivateAbility itself; here that payment is delegated to the
     paying seat's agent when it has ``choose_payment`` (so an ``LLMAgent``
-    chooses how to pay) and to the env's own payment agent otherwise. In
+    chooses how to pay) and to the env's own payment agent otherwise. The
+    engine's in-resolution choices (targets, searches, ...) are routed to
+    every seat's agent that has ``ask_choice``. In
     ``"payment"`` mode every legal payment is already a separate action.
     """
+    from .choices import attach_choices
+
+    attach_choices(env.game, [a if hasattr(a, "ask_choice") else None for a in agents])
     original = env.payment_agent
     if getattr(env, "action_mode", None) == "base":
         env.payment_agent = _SeatPayments(agents, original)

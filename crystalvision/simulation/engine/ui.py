@@ -402,6 +402,12 @@ class PygameUI:
 
         game.ex_burst_selector = select_ex_burst
 
+        # LLM agents take over the in-resolution choices (targets, searches,
+        # discards, ...) for their own seat, on top of the hooks set above.
+        for agent, seat in ((choice_agent, human_player), (ai_agent, 1 - human_player)):
+            if hasattr(agent, "attach"):
+                agent.attach(game, seat)
+
     # ------------------------------------------------------------------
     # Drawing
     # ------------------------------------------------------------------

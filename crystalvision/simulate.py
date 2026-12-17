@@ -233,6 +233,9 @@ def main(argv: list[str] | None = None) -> int:
         # hand but before the game begins, matching the legacy mode.
         auto_start=not ((args.pygame and args.human) or args.showdown),
     )
+    if llm_agent is not None:
+        # In-resolution choices (targets, searches, ...) go to the model too.
+        llm_agent.attach(game, args.llm - 1)
 
     if args.showdown:
         if not (args.pygame and args.human):

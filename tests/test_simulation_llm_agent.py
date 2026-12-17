@@ -1018,3 +1018,266 @@ def test_aec_base_mode_routes_payment_to_the_llm_seat():
     assert env.game.over
     assert "payment" in kinds and llm.stats["payment_llm"] > 0
     assert env.payment_agent is original  # restored afterwards
+
+
+# ------------------------------------------------ engine choices (targets, ...)
+def choice_game():
+    """Seat 0 (LLM) with a source card; seat 1 has three Forwards to target."""
+    game = Game([make_deck("A"), make_deck("B")], seed=1)
+    me, them = game.state.players
+    me.hand = [make_card("H0", cost=3), make_card("H1", cost=5), make_card("H2")]
+    me.forwards = [Permanent(make_card("SRC", power=3000), entered_turn=0)]
+    them.hand = [make_card("SECRETHAND")]
+    them.forwards = [
+        Permanent(make_card(f"THEIR{i}", power=1000 * (i + 1)), entered_turn=0)
+        for i in range(3)
+    ]
+    return game, me.forwards[0]
+
+
+def attached(game, script, seat=0, **options):
+    """An LLMAgent driving ``seat``'s engine choices; returns (agent, prompts)."""
+    prompts = []
+
+    def model(messages, schema):
+        prompts.append((messages[-1]["content"], schema))
+        return script(messages, schema) if callable(script) else script
+
+    llm = LLMAgent(ScriptedChatModel(model), seed=1, **options)
+    llm.attach(game, seat)
+    return llm, prompts
+
+
+def pick(index):
+    return lambda _messages, _schema: json.dumps({"choice": index})
+
+
+def refs_of(game, player=1):
+    from crystalvision.simulation.engine.abilities import PermanentRef
+
+    return tuple(PermanentRef(player, "forwards", i) for i in range(3))
+
+
+def test_target_choice_is_presented_and_the_selection_applied():
+    game, source = choice_game()
+    refs = refs_of(game)
+    llm, prompts = attached(game, pick(1))
+
+    chosen = game.ability_resolver.target_selector(game, 0, source, refs)
+
+    assert chosen == refs[1]
+    text, schema = prompts[0]
+    assert reply_key(schema) == "choice"
+    assert "Choose a target" in text and "Effect asking: SRC" in text
+    for i in range(3):
+        assert f"[{i}] opponent's forward: THEIR{i}" in text or f"Card THEIR{i}" in text
+    assert "SECRETHAND" not in text  # hidden information stays hidden
+    assert llm.stats["choices_llm"] == 1
+
+
+def test_target_choice_forced_declinable_and_other_seat():
+    game, source = choice_game()
+    refs = refs_of(game)
+    llm, prompts = attached(game, pick(3))
+
+    assert game.ability_resolver.target_selector(game, 0, source, refs[:1]) == refs[0]
+    assert not prompts and llm.stats["choices_forced"] == 1
+
+    game.ability_resolver.target_declinable = True
+    assert game.ability_resolver.target_selector(game, 0, source, refs) is None
+    assert "No target (stop choosing)" in prompts[0][0]
+    game.ability_resolver.target_declinable = False
+
+    # The other seat keeps the engine's default (first legal): no model call.
+    assert game.ability_resolver.target_selector(game, 1, source, refs) == refs[0]
+    assert len(prompts) == 1
+
+
+def test_multi_target_choice_with_early_stop():
+    game, source = choice_game()
+    refs = refs_of(game)
+    replies = iter([2, 2])  # first THEIR2, then "Done choosing" (index 2 of 2 left)
+    llm, prompts = attached(game, lambda *_: json.dumps({"choice": next(replies)}))
+    chosen = game.ability_resolver.multi_target_selector(game, 0, source, refs, 1, 3)
+    assert chosen == (refs[2],)
+    assert "Done choosing targets" in prompts[1][0]
+    assert "Done choosing targets" not in prompts[0][0]  # min 1 not met yet
+    assert llm.stats["choices_llm"] == 2
+
+    # min == len(refs): every target is required, nothing to ask.
+    llm, prompts = attached(game, pick(0))
+    both = game.ability_resolver.multi_target_selector(game, 0, source, refs[:2], 2, 2)
+    assert both == refs[:2] and not prompts
+
+
+def test_search_choice_lists_cards_and_returns_the_offered_one():
+    game, source = choice_game()
+    cards = tuple(game.state.players[0].deck[:3])
+    llm, prompts = attached(game, pick(2))
+
+    got = game.search_choice_selector(game, 0, source.card, cards, "Forward", True)
+    assert got is cards[2]
+    text = prompts[0][0]
+    assert "Choose a card (Forward)" in text
+    assert all(f"[{i}] {cards[i].code}" in text for i in range(3))
+    assert "None (do not choose" not in text  # required: no opt-out
+
+    # Optional search offers an explicit "none" and honours it.
+    llm, prompts = attached(game, pick(3))
+    assert game.search_choice_selector(game, 0, source.card, cards, "x", False) is None
+    assert "None (do not choose any card)" in prompts[0][0]
+
+    # A required single candidate is forced; the opponent seat takes the default.
+    assert (
+        game.search_choice_selector(game, 0, source.card, cards[:1], "x", True)
+        is cards[0]
+    )
+    assert (
+        game.search_choice_selector(game, 1, source.card, cards, "x", True) is cards[0]
+    )
+
+
+def test_search_choice_collapses_identical_copies():
+    game, source = choice_game()
+    copy_a, copy_b = make_card("TWIN"), make_card("TWIN")
+    other = make_card("OTHER")
+    llm, prompts = attached(game, pick(0))
+    got = game.search_choice_selector(
+        game, 0, source.card, (copy_a, copy_b, other), "x", True
+    )
+    assert got is copy_a  # an offered object, the first copy
+    options = prompts[0][0].split("Options:")[1]
+    assert "[0] TWIN Card TWIN" in options and "x2 copies" in options
+    assert "[1] OTHER" in options and "[2]" not in options.split("Choose one")[0]
+
+
+def test_discard_choice_applies_the_chosen_hand_index():
+    game, _ = choice_game()
+    hand = tuple(game.state.players[0].hand)
+    llm, prompts = attached(game, pick(2))
+    assert game.discard_selector(game, 0, hand) == 2
+    text = prompts[0][0]
+    assert "Choose a card to discard" in text and "[2] " in text
+    assert game.discard_selector(game, 1, tuple(game.state.players[1].hand)) is None
+
+
+def test_optional_and_ex_burst_yes_no():
+    game, source = choice_game()
+    for index, expected in ((0, True), (1, False)):
+        llm, prompts = attached(game, pick(index))
+        assert game.optional_selector(game, 0, source) is expected
+        assert "you may" in prompts[0][0] and "Effect asking: SRC" in prompts[0][0]
+        assert game.ex_burst_selector(game, 0, source.card) is expected
+        assert "EX Burst" in prompts[1][0]
+    # The other seat keeps the engine default (use the effect / trigger it).
+    assert game.optional_selector(game, 1, source) is True
+    assert game.ex_burst_selector(game, 1, source.card) is True
+
+
+def test_element_and_backup_overflow_choices():
+    game, source = choice_game()
+    llm, prompts = attached(game, pick(2))
+    elements = ["Fire", "Ice", "Wind", "Earth"]
+    assert game.element_selector(game, 0, source, elements) == "Wind"
+    assert "[2] Wind" in prompts[0][0]
+
+    backups = tuple(
+        Permanent(make_card(f"BK{i}", card_type="Backup")) for i in range(3)
+    )
+    assert game.backup_overflow_selector(game, 0, backups) is backups[2]
+    assert "put into the Break Zone" in prompts[1][0]
+
+
+def test_damage_division_lists_legal_splits():
+    game, source = choice_game()
+    targets = tuple(game.state.players[1].forwards[:2])
+    llm, prompts = attached(game, pick(2))
+    amounts = game.damage_division_selector(game, 0, source.card, targets, 4000, 1000)
+    assert amounts == [3000, 1000]
+    text = prompts[0][0]
+    assert "Divide 4000 damage" in text
+    assert "[0] Card THEIR0 1000, Card THEIR1 3000" in text
+    assert sum(amounts) == 4000
+    # The opponent seat keeps the engine's round-robin split.
+    assert game.damage_division_selector(game, 1, source.card, targets, 4000, 1000) == [
+        2000,
+        2000,
+    ]
+
+
+def test_choice_failures_are_strict_unless_fallback_opted_in():
+    game, source = choice_game()
+    refs = refs_of(game)
+    llm, _ = attached(game, "not json")
+    with pytest.raises(LLMChoiceError, match="unusable reply"):
+        game.ability_resolver.target_selector(game, 0, source, refs)
+    assert llm.stats["failed"] == 1
+
+    game, source = choice_game()
+    llm, _ = attached(game, "not json", fallback=True)
+    assert game.ability_resolver.target_selector(game, 0, source, refs) == refs[0]
+    assert (
+        game.search_choice_selector(game, 0, source.card, (source.card,), "x", False)
+        is source.card
+    )
+    assert llm.stats["fallback"] == 2
+
+
+def test_choices_wrong_key_is_invalid():
+    game, source = choice_game()
+    llm, _ = attached(game, '{"action": 1}')
+    with pytest.raises(LLMChoiceError):
+        game.ability_resolver.target_selector(game, 0, source, refs_of(game))
+
+
+def test_full_game_routes_engine_choices_to_both_llm_seats():
+    kinds = []
+
+    def script(messages, schema):
+        text = messages[-1]["content"]
+        kinds.append((reply_key(schema), text))
+        if reply_key(schema) == "action":  # be active: anything but Pass/End turn
+            lines = re.findall(r"^\[(\d+)\] (.*)$", text, re.M)
+            busy = [
+                int(n) for n, label in lines if not label.startswith(("Pass", "End"))
+            ]
+            return json.dumps({"action": busy[0] if busy else int(lines[-1][0])})
+        return last_index(messages, schema)
+
+    game = real_game(seed=3, max_turns=30)
+    llms = [LLMAgent(ScriptedChatModel(script), seed=i) for i in (1, 2)]
+    seated = SeatedAgents(llms)
+    seated.attach(game)
+    game.play_out(seated, max_steps=3000)
+
+    assert game.over
+    assert (
+        sum(llm.stats["choices_llm"] + llm.stats["choices_forced"] for llm in llms) > 0
+    )
+    assert sum(llm.stats["failed"] for llm in llms) == 0
+    choice_prompts = [text for key, text in kinds if key == "choice"]
+    assert choice_prompts and all("Options:" in text for text in choice_prompts)
+
+
+def test_play_aec_and_pygame_ui_attach_the_choice_hooks(monkeypatch):
+    from crystalvision.simulation.learning.policies import RandomPolicy
+
+    env = make_env(action_mode="base")
+    llm = LLMAgent(ScriptedChatModel(last_index), seed=1)
+    play_aec(env, [llm, RandomPolicy(2)], max_steps=3000)
+    assert env.game.over
+    assert type(env.game.search_choice_selector.__self__).__name__ == "_Choices"
+
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = real_game(seed=3, max_turns=20)
+    human = LLMAgent(ScriptedChatModel(last_index), seed=1)
+    ui = PygameUI(game, choice_agent=human, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        hooks = game.ability_resolver.target_selector.__self__
+        assert type(hooks).__name__ == "_Choices"
+        assert hooks.agents == [human, None]  # the human seat only
+    finally:
+        ui.renderer.pygame.quit()

@@ -429,6 +429,25 @@ of one of the legal actions.
   env's payment to the paying seat's agent); `"payment"` mode lists every
   payment as its own action and the shown list is cut at `max_actions`.
   (`learning.harness.play_game` pays with the env's own random payment agent.)
+* **Engine choices are model decisions too.** While an effect resolves the
+  engine asks its controller through selector hooks on `Game` (default: first
+  legal option). `LLMAgent.attach(game, seat)` / `SeatedAgents.attach(game)` /
+  `attach_choices(game, agents)` (also called by `simulate.py --llm`,
+  `PygameUI` for its `choice_agent` / `ai_agent`, and `play_aec`) route them
+  for the LLM's seats: each question becomes a numbered list of the engine's
+  legal options plus the asking card's text, answered with `{"choice": N}`,
+  and the chosen legal option goes back to the engine. LLM-controlled:
+  **targets** (single, and multi/"up to N" with a "done choosing" option),
+  **searched / played / returned cards** (deck search, play from hand, play
+  from Break Zone, cancel a Summon, with a "choose none" option when the card
+  may be declined), **discards** from hand, **"you may" optional effects**,
+  **EX Burst** triggering, **named Elements**, **which Backup to break on
+  overflow** and **how to divide damage**. A single legal option is applied
+  with no call (`stats["choices_forced"]`); the same retry / strict failure /
+  budget rules apply (`choices`, `choices_llm`). Seats without an LLM keep
+  their previous hooks. Not wired: trigger ordering (the engine has no choice
+  step for it yet, issue #16), the mulligan (fixed rule), and
+  `learning.harness.play_game` (does not attach).
 * **Seating.** `Game.play_out(agent)` drives both seats with one agent, so
   seat an LLM against another agent with
   `SeatedAgents([LLMAgent(model), RandomAgent(1)])`. The pygame UI takes
