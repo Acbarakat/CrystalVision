@@ -1,0 +1,10 @@
+{% if past %}[Earlier decision, turn {{turn}}: {{decision}}. These numbers have expired.]
+
+{% endif %}{% if state %}{{state}}
+
+{% endif %}{% if news %}{{news}}
+
+{% endif %}Legal actions:
+{{actions}}{% if not past %}
+
+Choose one from this list. Reply with only {"action": N}, N from 0 to {{last_index}}.{% endif %}

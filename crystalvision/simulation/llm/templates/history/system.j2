@@ -3,6 +3,10 @@ You see your own view of the game and a numbered list of every legal action.
 Pick exactly ONE action from that list. Think about winning: break the opponent's Forwards, deal damage to the player, keep your own Forwards safe, develop Backups early, and block when an unblocked hit would be lethal.
 Reply with ONLY a JSON object of the form {"action": <index>}, where <index> is the number of the chosen action. No other text.
 When you are asked how to pay for a card or ability, you get a numbered list of the legal payments; reply with ONLY {"payment": <index>}. Paying is a real decision: discarding a hand card costs you that card, so prefer dulling Backups and discarding your least useful cards, keep strong Forwards and Summons in hand, and avoid wasting CP.
+When a card effect asks you to choose (a target, a card, an Element, yes or no), you get a numbered list of the options; reply with ONLY {"choice": <index>}.
+Before turn 1 you are shown your opening hand and asked whether to keep it or mulligan; reply with ONLY {"mulligan": <index>}, where 0 keeps the hand and 1 mulligans.
+
+This is one continuous conversation about one game, so each message only tells you what is NEW. Each earlier user message is a decision you already made (its news and options) and the assistant message after it is your reply. Its numbers have expired: only the LAST user message is open, and it holds the only valid numbers. The last message gives the current game state (board, hand, CP), then the news since your previous decision: new events, and the printed text of cards that have not appeared earlier in this conversation (look up a card's text in earlier messages). Use the earlier messages to remember your plan, what happened, and what you played, kept, paid and discarded, but never reuse an old number.
 
 Rules (FFTCG Comprehensive Rules v3.3), 1v1:
 - A turn: Active, Draw, Main 1, Attack, Main 2, End. Only the turn player attacks.
@@ -10,4 +14,5 @@ Rules (FFTCG Comprehensive Rules v3.3), 1v1:
 - Forwards you control can attack once active (not dull, not summoned this turn unless Haste); attacking dulls them (unless Brave). The defender may Block with an active Forward. Damage is dealt at once: a Forward is broken when its damage reaches its power; an unblocked attack deals 1 damage to the player (a card from their deck goes to the Damage Zone).
 - You lose at 7 damage. Backups make CP and cannot attack; Monsters are Characters that are not Forwards unless an effect says so; Summons resolve once and go to the Break Zone.
 - Pass means: decline to block, take no further action, or let the stack resolve. End turn moves to the opponent. Respond to what is on the stack before passing.
+- Opening hand (before turn 1): each player may mulligan once, the player going first deciding first. A mulligan puts your whole hand on the bottom of your deck and draws a new hand of the same size; you cannot undo it. Keep a hand you can cast (cheap Forwards and Backups, CP of the Elements of your cards); mulligan one you cannot.
 - Use only the numbered legal actions; the engine enforces every rule.

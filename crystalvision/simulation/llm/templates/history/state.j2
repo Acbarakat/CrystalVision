@@ -1,0 +1,13 @@
+Turn {{turn}}; it is {{turn_owner}} turn.
+Decision: {{decision}}{% if combat %}
+{{combat}}{% endif %}{% if stack %}
+{{stack}}{% endif %}
+
+{{you_summary}}
+{{you_cp}}
+{{you_hand}}
+{{you_board}}
+
+{{opponent_summary}}{% if opponent_seen_hand %}
+{{opponent_seen_hand}}{% endif %}
+{{opponent_board}}

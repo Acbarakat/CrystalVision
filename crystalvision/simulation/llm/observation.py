@@ -12,7 +12,7 @@ position in the list the engine/env returned) and the engine's own labels.
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Collection, Sequence
 
 from ..engine.abilities import ActivateAbility, has_keyword, plain_markup
 from ..engine.actions import Action, Payment, PlayCard
@@ -27,8 +27,15 @@ REVEAL_MODES = ("forget", "persist", "all")
 
 # The system prompt (rules summary pinned to Comprehensive Rules v3.3, kept short
 # on purpose: the model sees it on every decision) is the local Jinja template
-# templates/system.j2; card text is added per card in play.
-SYSTEM_PROMPT = local_template("system")
+# templates/history/system.j2 (the default chat-history mode; single-turn mode
+# has templates/single/system.j2); card text is added per card in play.
+SYSTEM_PROMPT = local_template("history/system")
+
+MULLIGAN_KEEP = "Keep this hand"
+MULLIGAN_REPLACE = (
+    "Mulligan: put all {count} cards on the bottom of your deck, then draw "
+    "{count} new cards (allowed once, final)"
+)
 
 
 def _element_text(elements) -> str:
@@ -98,9 +105,13 @@ def known_opponent_hand(game: Game, seat: int, reveal_mode: str) -> list[Card]:
     return []
 
 
-def _safe_log(game: Game, reveal_mode: str, limit: int) -> list[str]:
-    """The newest ``limit`` log entries, redacted like the board's log."""
-    entries = list(game.state.log[-limit:]) if limit > 0 else []
+def _safe_log(
+    game: Game, reveal_mode: str, limit: int, since: int | None = None
+) -> list[str]:
+    """The newest ``limit`` log entries (from index ``since`` on, when given),
+    redacted like the board's log."""
+    log = game.state.log if since is None else game.state.log[since:]
+    entries = list(log[-limit:]) if limit > 0 else []
     try:
         from ..render import visible_log_entries
     except ImportError:  # pygame is not installed: hidden-info wording unknown
@@ -156,13 +167,22 @@ def _combat_lines(game: Game, seat: int) -> list[str]:
     return lines
 
 
-def _card_text_lines(cards: Sequence[Card], max_chars: int) -> list[str]:
-    seen: set[str] = set()
+def _card_text_lines(
+    cards: Sequence[Card],
+    max_chars: int,
+    skip: Collection[str] = (),
+    printed: set | None = None,
+) -> list[str]:
+    """``code name: text`` per distinct card, except codes in ``skip``;
+    the codes printed are added to ``printed`` when given."""
+    seen: set[str] = set(skip)
     lines = []
     for card in cards:
         if card.code in seen or not card.text:
             continue
         seen.add(card.code)
+        if printed is not None:
+            printed.add(card.code)
         text = plain_markup(card.text)
         if len(text) > max_chars:
             text = text[: max_chars - 3] + "..."
@@ -177,6 +197,9 @@ def state_variables(
     reveal_mode: str = "forget",
     log_lines: int = 10,
     card_text_chars: int = 400,
+    log_since: int | None = None,
+    skip_text: Collection[str] = (),
+    text_codes: set | None = None,
 ) -> dict[str, object]:
     """The facts of the ``state`` prompt for ``seat``, as template variables.
 
@@ -186,6 +209,12 @@ def state_variables(
     are empty strings when absent. Contains only information that seat may
     know under ``reveal_mode``. ``log_lines`` bounds the recent-event list (0
     hides it); ``card_text_chars`` bounds each printed card text (0 omits it).
+
+    The two *news* parts, ``events`` and ``card_text``, can be limited to what
+    is new to a conversation that already holds the rest: ``log_since`` lists
+    only the events from that index of the game log on (titled "New events"),
+    ``skip_text`` names card codes whose text was already shown (omitted), and
+    ``text_codes`` (a set) receives the codes whose text is printed now.
     """
     if reveal_mode not in REVEAL_MODES:
         raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
@@ -226,8 +255,9 @@ def state_variables(
             *(p.card for p in them.forwards + them.backups + them.monsters),
             *(item.card for item in reversed(state.stack) if item.card is not None),
         ]
-        text_lines = _card_text_lines(in_play, card_text_chars)
-    log = _safe_log(game, reveal_mode, log_lines)
+        text_lines = _card_text_lines(in_play, card_text_chars, skip_text, text_codes)
+    log = _safe_log(game, reveal_mode, log_lines, log_since)
+    events_title = "Recent events:" if log_since is None else "New events:"
 
     return {
         "turn": state.turn,
@@ -251,7 +281,9 @@ def state_variables(
         "opponent_board": board(them),
         "card_text": "Card text:\n" + "\n".join(text_lines) if text_lines else "",
         "events": (
-            "Recent events:\n" + "\n".join(f"  {entry}" for entry in log) if log else ""
+            f"{events_title}\n" + "\n".join(f"  {entry}" for entry in log)
+            if log
+            else ""
         ),
     }
 
@@ -264,7 +296,32 @@ def describe_state(game: Game, seat: int | None = None, **options) -> str:
     agent renders the same template, possibly a Langfuse version of it, once
     per decision and passes the text to the action/payment/choice prompts.
     """
-    return render(local_template("state"), **state_variables(game, seat, **options))
+    return render(
+        local_template("single/state"), **state_variables(game, seat, **options)
+    )
+
+
+def mulligan_variables(
+    game: Game, seat: int, *, card_text_chars: int = 400
+) -> dict[str, object]:
+    """The facts of the ``mulligan`` prompt (turn 0): ``seat``'s opening hand.
+
+    Before the game starts there is no board, so this is the seat's own hand
+    (the only information it has), whether it goes first or second, the text of
+    its cards and the two numbered options (``[0]`` keep, ``[1]`` mulligan).
+    The opponent's hand is never shown.
+    """
+    me = game.state.players[seat]
+    count = len(me.hand)
+    texts = _card_text_lines(me.hand, card_text_chars) if card_text_chars > 0 else []
+    return {
+        "going": "first" if game.state.turn_player == seat else "second",
+        "hand": f"  Hand ({count} cards, deck {len(me.deck)}):\n"
+        + "\n".join(f"    - {_card_summary(card)}" for card in me.hand),
+        "card_text": "Card text:\n" + "\n".join(texts) if texts else "",
+        "options": f"[0] {MULLIGAN_KEEP}\n[1] {MULLIGAN_REPLACE.format(count=count)}",
+        "last_index": 1,
+    }
 
 
 def label_action(game: Game, action) -> str:

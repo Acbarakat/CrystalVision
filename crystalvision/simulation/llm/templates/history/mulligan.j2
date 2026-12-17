@@ -1,0 +1,11 @@
+{% if past %}[Earlier decision, before turn 1: the opening hand. These numbers have expired.]
+
+{% endif %}Opening hand (you go {{going}}):
+{{hand}}{% if card_text %}
+
+{{card_text}}{% endif %}
+
+Keep it or mulligan?
+{{options}}{% if not past %}
+
+Choose one from this list. Reply with only {"mulligan": N}, N from 0 to {{last_index}}.{% endif %}
