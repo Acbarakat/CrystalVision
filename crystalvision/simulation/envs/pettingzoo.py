@@ -518,14 +518,19 @@ class FFTCGAECEnv(AECEnv):
         self._party_pick = None
         self._party_options = []
         self._settled = None
+        mulligan_agents = (options or {}).get("mulligan_agents")
         self.game = Game(
             self.decks,
             names=self.possible_agents,
             seed=self.seed,
             rules=self.rules,
             first_player=self.first_player,
+            auto_start=mulligan_agents is None,
             **selector_kwargs,
         )
+        if mulligan_agents is not None:  # turn 0: each seat may mulligan once
+            self.game.offer_mulligans(mulligan_agents)
+            self.game.start()
         self.agents = self.possible_agents[:]
         self.rewards = {agent: 0 for agent in self.agents}
         self._cumulative_rewards = {agent: 0 for agent in self.agents}

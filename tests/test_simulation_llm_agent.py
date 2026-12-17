@@ -398,12 +398,122 @@ def test_fallback_agent_wraps_any_agent():
     assert good.fallbacks == 0
 
 
-def test_mulligan_decision_does_not_call_the_model():
-    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
+def mulligan_game(seed=1):
+    return Game([make_deck("A"), make_deck("B")], seed=seed, auto_start=False)
+
+
+def test_mulligan_is_a_model_decision_keep_or_mulligan():
+    game = mulligan_game()
+    seen = []
+
+    def answer(messages, schema):
+        seen.append((messages, schema))
+        return '{"mulligan": 1}' if len(seen) == 1 else '{"mulligan": 0}'
+
+    llm = LLMAgent(ScriptedChatModel(answer), tracer=False)
+    assert llm.choose_mulligan(game, 0) is True  # 1 = mulligan
+    assert llm.choose_mulligan(game, 1) is False  # 0 = keep
+    (messages, schema), _ = seen
+    assert reply_key(schema) == "mulligan"
+    assert schema["properties"]["mulligan"]["maximum"] == 1
+    prompt = messages[-1]["content"]
+    assert prompt.startswith("Game start, before turn 1: opening hand (you go first")
+    assert (
+        '{"mulligan": N}' in prompt
+        and "[0] Keep" in prompt
+        and "[1] Mulligan" in prompt
+    )
+    for card in game.state.players[0].hand:  # its own opening hand is listed
+        assert card.name in prompt
+    assert "YOU (" not in prompt  # turn 0 has no game state
+    assert '"mulligan"' in messages[0]["content"]  # the system prompt explains it
+    assert llm.stats["mulligan_decisions"] == 2 and llm.stats["mulligan_llm"] == 2
+
+
+def test_second_player_hears_what_the_first_player_decided_not_its_hand():
+    game = mulligan_game()
+    prompts = []
+
+    def answer(messages, schema):
+        prompts.append(messages[-1]["content"])
+        return '{"mulligan": 1}'
+
+    game_hand_of_first = [c.name for c in game.state.players[0].hand]
+    llm_first, llm_second = (LLMAgent(ScriptedChatModel(answer), tracer=False),) * 2
+    assert game.offer_mulligans([llm_first, llm_second]) == [True, True]
+    first, second = prompts
+    assert "you go first" in first and "opponent" not in first.split("[0] Keep")[0]
+    assert "you go second" in second
+    assert "they took a mulligan" in second
+    assert game_hand_of_first[0] not in second.split("Keep it or")[0]  # hidden
+
+
+def test_mulligan_reply_is_retried_then_fails_without_a_default():
+    game = mulligan_game()
+    model = ScriptedChatModel(["maybe", '{"action": 1}'])  # wrong key, out of range
+    llm = LLMAgent(model, tracer=False)
+    with pytest.raises(LLMChoiceError, match="unusable reply"):
+        llm.choose_mulligan(game, 0)
+    assert len(model.calls) == 2  # one corrective retry
+    assert '{"mulligan": N}' in model.calls[1][0][-1]["content"]
+    assert llm.stats["failed"] == 1 and llm.stats["mulligan_llm"] == 0
+    assert not any(game._mulligans)  # nothing was decided for the model
+
+    boom = LLMAgent(ScriptedChatModel([RuntimeError("down")]), tracer=False)
+    with pytest.raises(LLMChoiceError, match="backend error"):
+        boom.choose_mulligan(game, 0)
+
+
+def test_failed_mulligan_uses_a_fallback_only_when_opted_in():
+    game = mulligan_game()
+    llm = LLMAgent(
+        ScriptedChatModel([RuntimeError("down")]), fallback=RandomAgent(1), tracer=False
+    )
+    expected = RandomAgent().choose_mulligan(game, 0)
+    assert llm.choose_mulligan(game, 0) is expected
+    assert llm.stats["fallback"] == 1
+
+
+def test_mulligan_agent_opts_out_of_model_mulligans():
+    game = mulligan_game()
     model = ScriptedChatModel()
-    llm = LLMAgent(model)
-    assert llm.choose_mulligan(game, 0) in (True, False)
+    llm = LLMAgent(model, mulligan_agent=RandomAgent(1), tracer=False)
+    assert llm.choose_mulligan(game, 0) is RandomAgent().choose_mulligan(game, 0)
     assert not model.calls
+
+
+def test_offer_mulligans_goes_first_player_first_and_once_per_seat():
+    game = Game(
+        [make_deck("A"), make_deck("B")], seed=1, auto_start=False, first_player=1
+    )
+    order = []
+
+    class Agent:
+        def __init__(self, seat, answer):
+            self.seat, self.answer = seat, answer
+
+        def choose_mulligan(self, game, player_index):
+            order.append(player_index)
+            assert not game._started
+            return self.answer
+
+    class Keeps:  # no choose_mulligan: keeps its hand
+        pass
+
+    hand1 = [c.code for c in game.state.players[1].hand]
+    took = game.offer_mulligans([Keeps(), Agent(1, True)])
+    assert order == [1] and took == [False, True]
+    assert [c.code for c in game.state.players[1].deck[-5:]] == hand1  # bottom
+    with pytest.raises(Exception, match="Already mulliganed"):
+        game.mulligan(1)
+
+    one_agent = Game([make_deck("A"), make_deck("B")], seed=2, auto_start=False)
+    order.clear()
+    assert one_agent.offer_mulligans(Agent(0, False)) == [False, False]
+    assert order == [0, 1]  # the first player decides first
+    one_agent.start()
+    with pytest.raises(Exception, match="before the first turn"):
+        one_agent.mulligan(0)
 
 
 # --------------------------------------------------------------- Ollama backend
@@ -628,10 +738,11 @@ def test_pygame_ui_asks_the_choice_agent_for_the_mulligan(monkeypatch):
     from crystalvision.simulation.engine.ui import PygameUI
 
     game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
-    llm = LLMAgent(ScriptedChatModel(), seed=1)
+    llm = LLMAgent(ScriptedChatModel(['{"mulligan": 1}']), seed=1, tracer=False)
     ui = PygameUI(game, choice_agent=llm, ai_delay_ms=0, end_delay_ms=0)
     try:
-        assert ui._choose_mulligan(0) in (True, False)
+        assert ui._choose_mulligan(0) is True  # the model's call
+        assert llm.stats["mulligan_llm"] == 1
     finally:
         ui.renderer.pygame.quit()
 
@@ -696,6 +807,91 @@ def test_simulate_cli_reports_llm_failure_unless_fallback(monkeypatch, capsys):
 
     assert simulate.main([*argv, "--llm-fallback"]) == 0
     assert "LLM stats" in capsys.readouterr().out
+
+
+def test_simulate_cli_offers_the_llm_seat_its_mulligan_at_turn_zero(
+    monkeypatch, capsys
+):
+    from crystalvision import simulate
+
+    def reply(_messages, schema):
+        key = reply_key(schema)
+        return json.dumps({key: 1 if key == "mulligan" else 0})
+
+    sent = fake_ollama(monkeypatch, reply)
+    games = []
+
+    class Recording(simulate.Game):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            games.append(self)
+
+    monkeypatch.setattr(simulate, "Game", Recording)
+    argv = ["2016_FFVII", "2016_FFX", "--seed", "1", "--llm", "2", "--max-turns", "3"]
+    assert simulate.main(argv) == 0
+    out = capsys.readouterr().out
+    first = sent[0]  # the very first model call is the mulligan, before turn 1
+    assert next(iter(first["format"]["properties"])) == "mulligan"
+    assert "Game start, before turn 1" in first["messages"][-1]["content"]
+    (game,) = games
+    assert game._mulligans == [
+        True,
+        True,
+    ]  # random seat by its rule, the LLM seat by choice
+    assert "'mulligan_llm': 1" in out
+
+    sent.clear()
+    games.clear()
+    assert simulate.main([*argv, "--no-mulligan"]) == 0
+    assert all("mulligan" not in r["format"]["properties"] for r in sent)
+    assert games[0]._mulligans == [False, False]  # every opening hand is kept
+
+
+def test_simulate_cli_reports_a_failed_llm_mulligan_unless_fallback(
+    monkeypatch, capsys
+):
+    from crystalvision import simulate
+
+    fake_ollama(monkeypatch, lambda m, s: "not json")
+    argv = ["2016_FFVII", "2016_FFX", "--seed", "1", "--llm", "1", "--max-turns", "3"]
+    assert simulate.main(argv) == 2
+    out = capsys.readouterr().out
+    assert "LLM decision failed" in out and "unusable reply" in out
+    assert "turn 1" in out  # failed before the first turn, nothing played
+
+    assert simulate.main([*argv, "--llm-fallback"]) == 0  # opt-in only
+    capsys.readouterr()
+
+
+def test_fallback_agent_mulligan_uses_the_primary_then_the_fallback():
+    game = mulligan_game()
+    llm = LLMAgent(ScriptedChatModel(['{"mulligan": 0}']), tracer=False)
+    safe = FallbackAgent(llm, RandomAgent(1))
+    assert safe.choose_mulligan(game, 0) is False and safe.fallbacks == 0
+    broken = FallbackAgent(
+        LLMAgent(ScriptedChatModel([RuntimeError("down")]), tracer=False),
+        RandomAgent(1),
+    )
+    assert broken.choose_mulligan(game, 0) is RandomAgent().choose_mulligan(game, 0)
+    assert broken.fallbacks == 1
+
+
+def test_aec_env_offers_mulligans_before_the_first_turn_on_request():
+    env = make_env(action_mode="base")
+    env.reset(seed=1)
+    assert env.game._started and env.game._mulligans == [False, False]
+
+    asked = []
+
+    class Agent:
+        def choose_mulligan(self, game, player_index):
+            asked.append((player_index, game._started))
+            return player_index == 1
+
+    env.reset(seed=1, options={"mulligan_agents": [Agent(), Agent()]})
+    assert asked == [(0, False), (1, False)]
+    assert env.game._started and env.game._mulligans == [False, True]
+    assert env.legal_actions  # the game goes on after turn 0
 
 
 # ------------------------------------------------------- Claude CLI backend
@@ -865,7 +1061,7 @@ def test_model_is_asked_how_to_pay_and_its_choice_is_applied():
     prompt = messages[-1]["content"]
     assert reply_key(schema) == "payment"
     assert "You chose: Play TARGET" in prompt
-    assert "Now choose how to pay" in prompt and '{"payment": N}' in prompt
+    assert "Legal payments, cheapest first" in prompt and '{"payment": N}' in prompt
     assert "[0] " in prompt and f"[{len(options) - 1}] " in prompt
     assert '"payment"' in messages[0]["content"]  # system prompt explains it
     assert paid.payment in options and game.can_pay_action(paid, paid.payment)

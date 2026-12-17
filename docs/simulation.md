@@ -414,6 +414,27 @@ of one of the legal actions.
   Only one legal action? The model is not asked. `max_tokens`/`timeout` bound
   each call; `agent.stats` counts `llm`/`forced`/`payment_llm`/`payment_forced`/`invalid`/`errors`/`failed`
   (and `fallback` when opted in); `agent.last_error` has the last reason.
+* **The mulligan (turn 0) is a model decision.** Before the first turn each
+  player may replace the whole opening hand once (CR 8.2.1.4; the first player
+  decides first). `Game.offer_mulligans(agents)` (one agent per seat, or one
+  agent for both) asks each agent's `choose_mulligan(game, seat)` in that order
+  and applies `Game.mulligan` for a yes; an agent without the hook keeps its
+  hand. `LLMAgent.choose_mulligan` shows the model its own opening hand (cards,
+  card text, deck size), the turn order and, for the second player, what the
+  first player decided (never any hidden hand), and the model answers
+  `{"mulligan": N}` with `[0] Keep this hand` / `[1] Mulligan`. It is always
+  asked (never skipped as forced), retried once and fails like every decision
+  (`LLMChoiceError`, no default; `fallback=` is opt-in and then uses the
+  fallback agent's `choose_mulligan`, else the random-agent rule);
+  `LLMAgent(mulligan_agent=...)` opts out. `simulate.py` calls it for every
+  player before turn 1 (`--no-mulligan` keeps every opening hand: random seats
+  mulligan a hand with no zero-cost card, `--human` is asked on the terminal,
+  the pygame UI shows its Keep / Mulligan dialogue); the AEC env offers it with
+  `env.reset(options={"mulligan_agents": [agent0, agent1]})` (the plain
+  `reset()` still starts straight at turn 1). The decision is traced as
+  `fftcg-mulligan` with `turn` 0 and phase `MULLIGAN`, and is the first message
+  pair of the chat history (turn 0: it falls out of a `--llm-history 1` window
+  once turn 1 begins).
 * **Payments are a model decision.** `PlayCard` / `ActivateAbility` are listed
   without a payment; once chosen, the engine enumerates the legal payments
   (`payment_options_for_action`) and, when there is more than one, the model
@@ -424,7 +445,7 @@ of one of the legal actions.
   is applied with no call; an unusable reply is retried and raises like any
   other decision. The engine stays authoritative: only its legal payments are
   offered. `LLMAgent(payment_agent=RandomAgent(...))` or `llm_payments=False`
-  opts out; the mulligan stays a fixed rule (`choose_mulligan`).
+  opts out.
   In the PettingZoo env use `action_mode="base"` with `play_aec` (it routes the
   env's payment to the paying seat's agent); `"payment"` mode lists every
   payment as its own action and the shown list is cut at `max_actions`.
@@ -446,7 +467,7 @@ of one of the legal actions.
   with no call (`stats["choices_forced"]`); the same retry / strict failure /
   budget rules apply (`choices`, `choices_llm`). Seats without an LLM keep
   their previous hooks. Not wired: trigger ordering (the engine has no choice
-  step for it yet, issue #16), the mulligan (fixed rule), and
+  step for it yet, issue #16), and
   `learning.harness.play_game` (does not attach).
 * **Seating.** `Game.play_out(agent)` drives both seats with one agent, so
   seat an LLM against another agent with
@@ -499,8 +520,9 @@ with the numbering), and an assistant message, its accepted reply as canonical
 JSON (`{"action": 3}`). Actions, payments and engine choices all count, per
 seat; rejected replies, corrective retries and failed decisions are not kept,
 and the history is dropped when a different game starts (or
-`agent.reset_history()`). Past user messages carry a short placeholder instead
-of the game state, since the current prompt has the up-to-date one;
+`agent.reset_history()`). Past user messages carry a one-line note (turn, whose
+turn, decision window, "earlier game state omitted") instead of the game state,
+since the latest message has the up-to-date one;
 `--llm-history-state` / `history_state=True` keeps the full state in them too
 (roughly a state's worth of tokens per kept decision).
 
@@ -598,7 +620,7 @@ Langfuse session and `tracer.flush()` sends them before the process exits
 (`simulate.py` does both).
 
 What is recorded: one trace per model decision (`fftcg-action`,
-`fftcg-payment`, `fftcg-choice`) holding an `agent` observation (input: the
+`fftcg-payment`, `fftcg-choice`, `fftcg-mulligan`) holding an `agent` observation (input: the
 prompt variables; output: the chosen index and its label; metadata: kind, seat, turn,
 phase, player names, option count, model, prompt name and source, plus the
 chosen action for payments and the header/source for engine choices) with one
@@ -609,7 +631,7 @@ such as `num_gpu`/`num_ctx`, exact messages sent, raw reply, `ERROR` level on
 backend errors, the linked prompt version). A corrective retry is a second run in
 the same trace and a failed decision marks the trace `ERROR` before
 `LLMChoiceError` is raised. Tags:
-`crystalvision`, `fftcg`, `seed:<n>`, `kind:<action|payment|choice>`. The
+`crystalvision`, `fftcg`, `seed:<n>`, `kind:<action|payment|choice|mulligan>`. The
 traces contain what the model saw, so the hidden-information policy (reveal
 modes) applies to them too: the opponent's hand never appears in the default
 `forget` mode. Forced single-option decisions are not asked and so not traced.
@@ -643,23 +665,48 @@ releases) shows tokens but no inferred cost until you add a model definition in 
 Settings > Models. Independently of Langfuse, `agent.usage.summary()` adds up the same buckets
 and cost over all calls, including retries, and `simulate.py` prints it as `LLM usage:`.
 
-Prompt management: every prompt the model sees is a Jinja template file in
-`crystalvision/simulation/llm/templates/*.j2`; nothing is spelled out in
-Python. Each one can be replaced from Langfuse Prompts by the
-`production`-labelled version of the same name (all prefixed `crystalvision-`);
-the file is the fallback when Langfuse is off, has no such prompt, or the fetch
-fails or times out (3 s). A Langfuse version that does not parse or uses a
-variable the decision does not provide is skipped with a warning (the local
-template is used), so a bad edit cannot break a game.
+Prompt management: every prompt the model sees is a Jinja template file under
+`crystalvision/simulation/llm/templates/`; nothing is spelled out in Python.
+The files sit in folders, and so do the Langfuse prompts (a `/` in a Langfuse
+prompt name is a folder, so the UI groups them), one folder per conversation
+mode plus one for what both modes share:
 
-| Langfuse prompt (= file) | Role | Variables |
+| Folder (file / Langfuse name) | Used when | Prompts |
 | --- | --- | --- |
-| `crystalvision-system` | system message of every request: rules, reply format | none |
-| `crystalvision-state` | the acting seat's view of the game, rendered once per decision and passed to the prompts below as `state` | `turn`, `turn_owner`, `decision`, `combat`, `stack`, `you_summary`, `you_cp`, `you_hand`, `you_board`, `opponent_summary`, `opponent_seen_hand`, `opponent_board`, `card_text`, `events` |
-| `crystalvision-action` | user message: choose a legal action, reply `{"action": N}` | `state`, `actions`, `last_index` |
-| `crystalvision-payment` | user message: choose how to pay, reply `{"payment": N}` | `state`, `action`, `options`, `last_index` |
-| `crystalvision-choice` | user message: mid-effect choice (target, search, discard, ...), reply `{"choice": N}` | `state`, `header`, `source`, `options`, `last_index` |
-| `crystalvision-retry` | corrective user message after an unusable reply | `key`, `last_index`, `state` (unused by the local file) |
+| `chat/` = `crystalvision/chat/<name>` | the default chat mode (`--llm-history` not 0) | `system`, `action`, `payment`, `choice`, `mulligan` |
+| `single/` = `crystalvision/single/<name>` | single-turn mode (`--llm-history 0`) | `system`, `action`, `payment`, `choice`, `mulligan` |
+| `shared/` = `crystalvision/shared/<name>` | both | `state`, `retry` |
+
+The chat set is written for a conversation: its system prompt adds that the
+earlier messages are the seat's earlier decisions (their state is reduced to a
+one-line note, numbers belong to their own message, the latest message holds
+the current state), and its user messages are terse (state, the numbered list,
+one reply-format line) because they are replayed in every later request. The
+single-turn set has no history to lean on, so each user message is
+self-contained and ends with "Choose one. Reply with only ...", and the
+payment prompt says what is being asked ("Now choose how to pay"). Both
+system prompts carry the same rules text, reply formats and mulligan
+guidance (a test pins the chat one to start with the single one). Edit and
+tag them independently in Langfuse; the tags are `crystalvision`, `fftcg`,
+`llm-player`, `mode:<chat|single|shared>` and `kind:<name>`.
+
+Each prompt can be replaced from Langfuse Prompts by the `production`-labelled
+version of the same name; the file is the fallback when Langfuse is off, has
+no such prompt, or the fetch fails or times out (3 s). A Langfuse version that
+does not parse or uses a variable the decision does not provide is skipped
+with a warning (the local template is used), so a bad edit cannot break a
+game. The earlier flat `crystalvision-<name>` prompts are not read any more:
+run `--seed-prompts` to create the folder versions and copy over any edits.
+
+| Prompt (name in each folder) | Role | Variables |
+| --- | --- | --- |
+| `system` | system message of every request: rules, reply formats | none |
+| `state` | the acting seat's view of the game, rendered once per decision and passed to the prompts below as `state` | `turn`, `turn_owner`, `decision`, `combat`, `stack`, `you_summary`, `you_cp`, `you_hand`, `you_board`, `opponent_summary`, `opponent_seen_hand`, `opponent_board`, `card_text`, `events` |
+| `action` | user message: choose a legal action, reply `{"action": N}` | `state`, `actions`, `last_index` |
+| `payment` | user message: choose how to pay, reply `{"payment": N}` | `state`, `action`, `options`, `last_index` |
+| `choice` | user message: mid-effect choice (target, search, discard, ...), reply `{"choice": N}` | `state`, `header`, `source`, `options`, `last_index` |
+| `mulligan` | user message at turn 0: keep or mulligan the opening hand, reply `{"mulligan": N}`; no `state` (it lists the hand itself) | `turn_order`, `hand`, `card_text`, `opponent_decision`, `hand_size`, `deck_size`, `last_index` |
+| `retry` | corrective user message after an unusable reply | `key`, `last_index`, `state` (unused by the local file) |
 
 The state is its own prompt so it can be tuned separately (for example ordered
 for prompt caching): `state_variables(game, seat)` formats plain facts from the
@@ -674,22 +721,23 @@ reveal mode (`describe_state` renders the local file, for tests and debugging).
 `actions` / `options` the numbered `[N] ...` list, `action` the
 label of the action being paid for, `header` / `source` the engine's question
 and the asking card (`source` may be empty), `last_index` the highest valid
-number and `key` the reply key (`action`, `payment` or `choice`). Local files
+number and `key` the reply key (`action`, `payment`, `choice` or `mulligan`). Local files
 and Langfuse versions are LangChain `jinja2` prompt templates (rendered in
 LangChain's sandbox; a missing variable is an error), so a decision reads the same
 wherever its template came from. Use plain `{{variable}}` placeholders in the Langfuse
 editor; `{% if source %}...{% endif %}` also works (see `choice.j2`).
 
 `--seed-prompts` creates the missing prompts from the local files as text
-prompts labelled `production`, tagged `crystalvision`, `fftcg`, `llm-player`
-and `kind:<name>`, with the variable list in the prompt `config`. It never
+prompts labelled `production` (all twelve: both modes plus `shared`), tagged as
+above, with the variable list in the prompt `config`. It never
 overwrites ones that exist (edits made in the UI survive); to iterate, create a
 new version in the UI and move the `production` label to it.
 `LLMAgent(system_prompt=...)` overrides the system prompt outright. Each
 generation links to the Langfuse version of its user template (through the chat
 prompt's `metadata["langfuse_prompt"]`, which the callback handler understands; the trace
-metadata also names `prompt`, `prompt_version`, `prompt_source` and
-`system_prompt_version`), so Langfuse can compare versions.
+metadata also names `prompt` (for example `crystalvision/chat/action`),
+`prompt_mode`, `prompt_version`, `prompt_source` and `system_prompt_version`),
+so Langfuse can compare versions.
 
 ### Test coverage
 

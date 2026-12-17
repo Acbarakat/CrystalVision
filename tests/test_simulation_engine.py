@@ -116,6 +116,43 @@ def test_setup_draws_opening_hands_and_first_player_draws_one():
     assert game.state.phase is Phase.MAIN_1
 
 
+def test_offer_mulligans_asks_the_first_player_first_and_only_before_start():
+    game = Game(
+        [make_deck("A"), make_deck("B")], seed=1, auto_start=False, first_player=1
+    )
+    asked = []
+
+    class Agent:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def choose_mulligan(self, game, player_index):
+            asked.append(player_index)
+            return self.answer
+
+    hand = [card.code for card in game.state.players[1].hand]
+    took = game.offer_mulligans([object(), Agent(True)])  # no hook: keeps
+    assert took == [False, True]
+    assert asked == [1]
+    assert [card.code for card in game.state.players[1].deck[-5:]] == hand
+    with pytest.raises(IllegalAction):  # one mulligan per player
+        game.offer_mulligans(Agent(True))
+    asked.clear()
+    keeper = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
+    assert keeper.offer_mulligans(Agent(False)) == [False, False]
+    assert asked == [0, 1]  # one agent can decide for both seats
+
+
+def test_human_agent_mulligan_prompt(monkeypatch, capsys):
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
+    answers = iter(["maybe", "M", "k"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(answers))
+    assert HumanAgent().choose_mulligan(game, 0) is True  # asks again after "maybe"
+    assert HumanAgent().choose_mulligan(game, 1) is False
+    out = capsys.readouterr().out
+    assert "Opening hand of" in out and "Answer k (keep) or m (mulligan)." in out
+
+
 def test_mulligan_before_start():
     game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
 

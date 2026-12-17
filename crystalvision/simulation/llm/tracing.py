@@ -12,8 +12,8 @@ runs with the local prompt. A Langfuse call that fails mid-game (server down,
 ...) logs one warning and disables tracing for the rest of the run: telemetry
 never ends a game.
 
-What is recorded, per model decision (``kind`` is ``action``, ``payment`` or
-``choice``): one trace (name ``fftcg-<kind>``) holding an ``agent``
+What is recorded, per model decision (``kind`` is ``action``, ``payment``,
+``choice`` or ``mulligan``): one trace (name ``fftcg-<kind>``) holding an ``agent``
 observation with the messages and game context as input/metadata and the
 chosen index and label as output. The model calls are LangChain runs reported by
 Langfuse's LangChain callback handler (:meth:`Tracer.callbacks`): a chain
@@ -39,7 +39,7 @@ from .env import load_env
 from .usage import result_usage, without_usage
 from .prompts import (
     PROMPT_LABEL,
-    PROMPT_PREFIX,
+    PROMPT_ROOT,
     PromptRef,
     default_prompts,
     prompt_config,
@@ -54,7 +54,7 @@ DEFAULT_TAGS = ("crystalvision", "fftcg")
 # Langfuse propagated metadata values: at most this many characters *after* the
 # SDK JSON-encodes them (quotes and escapes count), else it drops the value
 MAX_METADATA_CHARS = 200
-SYSTEM_PROMPT_NAME = prompt_name("system")
+SYSTEM_PROMPT_NAME = prompt_name("chat/system")
 PROMPT_FETCH_TIMEOUT = 3  # seconds; a slow server must not stall a game
 
 
@@ -161,9 +161,9 @@ class Tracer:
         """LangChain callbacks to pass in a run config (none when disabled)."""
         return []
 
-    def get_prompt(self, name: str, fallback: str) -> PromptRef:
-        """The ``production`` prompt ``name`` from Langfuse, else ``fallback``."""
-        return PromptRef(fallback, name=prompt_name(name))
+    def get_prompt(self, key: str, fallback: str) -> PromptRef:
+        """The ``production`` prompt ``key`` (``chat/action``...) from Langfuse, else ``fallback``."""
+        return PromptRef(fallback, name=prompt_name(key))
 
     def seed_prompts(self, defaults: dict[str, str]) -> list[str]:
         """Create prompts missing in Langfuse (nothing when disabled)."""
@@ -310,8 +310,8 @@ class LangfuseTracer(Tracer):
         return self._guard(lambda: [LangfuseUsageHandler()]) or []
 
     # -- prompt management --------------------------------------------------
-    def get_prompt(self, name: str, fallback: str) -> PromptRef:
-        full = prompt_name(name)
+    def get_prompt(self, key: str, fallback: str) -> PromptRef:
+        full = prompt_name(key)
         fetched = self._guard(
             lambda: self.client.get_prompt(
                 full,
@@ -336,8 +336,8 @@ class LangfuseTracer(Tracer):
         never overwritten. Returns the names created.
         """
         created: list[str] = []
-        for name, text in defaults.items():
-            full = prompt_name(name)
+        for key, text in defaults.items():
+            full = prompt_name(key)
             existing = self._guard(lambda full=full: self._exists(full))
             if existing is None or existing:
                 continue
@@ -347,8 +347,8 @@ class LangfuseTracer(Tracer):
                         name=full,
                         prompt=text,
                         labels=[PROMPT_LABEL],
-                        tags=prompt_tags(full),
-                        config=prompt_config(full),
+                        tags=prompt_tags(key),
+                        config=prompt_config(key),
                         type="text",
                     )
                 )
@@ -427,7 +427,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--seed-prompts",
         action="store_true",
-        help=f"create the missing '{PROMPT_PREFIX}*' prompts with label '{PROMPT_LABEL}'",
+        help=(
+            f"create the missing '{PROMPT_ROOT}/chat|single|shared/*' prompts "
+            f"with label '{PROMPT_LABEL}'"
+        ),
     )
     args = parser.parse_args(argv)
     load_env()

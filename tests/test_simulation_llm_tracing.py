@@ -222,8 +222,9 @@ def test_disabled_tracer_methods_are_noops():
         handle.update(output=1)
     assert tracer.callbacks() == []
     assert tracer.start_session(seed=1) is None
-    assert tracer.get_prompt("system", "local").text == "local"
-    assert tracer.seed_prompts({"system": "x"}) == []
+    ref = tracer.get_prompt("chat/system", "local")
+    assert ref.text == "local" and ref.name == "crystalvision/chat/system"
+    assert tracer.seed_prompts({"chat/system": "x"}) == []
     tracer.flush()
 
 
@@ -479,12 +480,13 @@ def test_flush_reaches_the_client():
 
 # --------------------------------------------------------------- prompts
 REMOTE = {
-    "crystalvision-system": "REMOTE SYSTEM",
-    "crystalvision-state": "REMOTE STATE T{{turn}} {{you_summary}}",
-    "crystalvision-action": "REMOTE {{state}} | {{actions}} | max {{last_index}}",
-    "crystalvision-payment": "REMOTE PAY {{action}} {{options}} {{last_index}}",
-    "crystalvision-choice": "REMOTE {{header}}{% if source %} by {{source}}{% endif %}: {{options}}",
-    "crystalvision-retry": "REMOTE RETRY {{key}} {{last_index}}",
+    "crystalvision/chat/system": "REMOTE SYSTEM",
+    "crystalvision/shared/state": "REMOTE STATE T{{turn}} {{you_summary}}",
+    "crystalvision/chat/action": "REMOTE {{state}} | {{actions}} | max {{last_index}}",
+    "crystalvision/chat/payment": "REMOTE PAY {{action}} {{options}} {{last_index}}",
+    "crystalvision/chat/choice": "REMOTE {{header}}{% if source %} by {{source}}{% endif %}: {{options}}",
+    "crystalvision/shared/retry": "REMOTE RETRY {{key}} {{last_index}}",
+    "crystalvision/chat/mulligan": "REMOTE MULLIGAN {{turn_order}} {{hand}} {{last_index}}",
 }
 
 
@@ -495,7 +497,7 @@ def test_prompts_come_from_langfuse_when_they_exist():
     llm.pick_index(game, game.legal_actions())
 
     assert llm.system_prompt == "REMOTE SYSTEM"
-    assert llm.prompts.ref("action").name == "crystalvision-action"
+    assert llm.prompts.ref("action").name == "crystalvision/chat/action"
     (generation,) = client.kinds("generation")
     system, user = generation["input"]
     assert system["content"] == "REMOTE SYSTEM"
@@ -504,7 +506,7 @@ def test_prompts_come_from_langfuse_when_they_exist():
     # linked to the user template's version
     assert generation["prompt"] is llm.prompts.ref("action").linked
     metadata = client.kinds("agent")[0]["metadata"]
-    assert metadata["prompt"] == "crystalvision-action"
+    assert metadata["prompt"] == "crystalvision/chat/action"
     assert metadata["prompt_source"] == "langfuse"
     assert (
         metadata["prompt_version"] == "1" and metadata["system_prompt_version"] == "1"
@@ -521,6 +523,62 @@ def test_every_decision_kind_renders_its_langfuse_template():
     payment, choice = (g["input"][-1]["content"] for g in client.kinds("generation"))
     assert payment.startswith("REMOTE PAY Play TARGET") and "[0] " in payment
     assert choice.endswith("REMOTE Pick one by Card X: [0] a\n[1] b")
+
+
+def test_mulligan_is_traced_as_a_turn_zero_decision_with_its_own_prompt():
+    from .test_simulation_llm_agent import mulligan_game
+
+    client = FakeClient(prompts=REMOTE)
+    llm, (_, tracer) = traced(client)
+    llm.model = ScriptedChatModel(['{"mulligan": 1}'])
+    assert llm.choose_mulligan(mulligan_game(), 0) is True
+
+    (agent,) = client.kinds("agent")
+    assert agent["name"] == "fftcg-mulligan"
+    assert set(agent["input"]) == {
+        "turn_order",
+        "hand",
+        "card_text",
+        "opponent_decision",
+        "hand_size",
+        "deck_size",
+        "last_index",
+    }  # no game state at turn 0
+    metadata = agent["metadata"]
+    assert metadata["kind"] == "mulligan" and metadata["turn"] == "0"
+    assert metadata["phase"] == "MULLIGAN" and metadata["seat"] == "0"
+    assert metadata["prompt"] == "crystalvision/chat/mulligan"
+    assert metadata["prompt_source"] == "langfuse"
+    assert agent["output"] == {"mulligan": 1, "label": "mulligan"}
+    (generation,) = client.kinds("generation")
+    assert generation["input"][-1]["content"].startswith("REMOTE MULLIGAN you go first")
+    assert generation["prompt"] is llm.prompts.ref("mulligan").linked
+
+
+def test_single_turn_mode_uses_the_single_prompt_folder():
+    single_remote = {
+        "crystalvision/single/system": "SINGLE SYSTEM",
+        "crystalvision/single/action": "SINGLE {{state}} | {{actions}}",
+        "crystalvision/chat/system": "CHAT SYSTEM",
+        "crystalvision/shared/state": "SHARED STATE {{turn}}",
+    }
+    client = FakeClient(prompts=single_remote)
+    llm, _ = traced(client, history_turns=0)
+    assert llm.prompts.mode == "single" and llm.system_prompt == "SINGLE SYSTEM"
+    assert llm.prompts.ref("action").name == "crystalvision/single/action"
+    assert llm.prompts.ref("payment").name == "crystalvision/single/payment"
+    assert llm.prompts.ref("payment").source == "local"  # not in Langfuse
+    assert llm.prompts.ref("state").name == "crystalvision/shared/state"
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+    (generation,) = client.kinds("generation")
+    assert generation["input"][-1]["content"].startswith("SINGLE SHARED STATE 1 | [0] ")
+    metadata = client.kinds("agent")[0]["metadata"]
+    assert metadata["prompt"] == "crystalvision/single/action"
+    assert metadata["prompt_mode"] == "single"
+
+    chat, _ = traced(FakeClient(prompts=single_remote))  # the default: chat folder
+    assert chat.prompts.mode == "chat" and chat.system_prompt == "CHAT SYSTEM"
 
 
 def test_langfuse_retry_template_is_used_for_the_corrective_message():
@@ -544,7 +602,7 @@ def test_missing_prompts_fall_back_to_the_local_templates():
     assert client.kinds("generation")[0]["prompt"] is None
     metadata = client.kinds("agent")[0]["metadata"]
     assert metadata["prompt_source"] == "local"
-    assert metadata["prompt"] == "crystalvision-action"
+    assert metadata["prompt"] == "crystalvision/chat/action"
 
 
 def test_prompt_fetch_error_falls_back_and_disables_tracing():
@@ -555,7 +613,7 @@ def test_prompt_fetch_error_falls_back_and_disables_tracing():
 
 
 def test_blank_remote_prompt_is_ignored():
-    client = FakeClient(prompts={"crystalvision-system": "   "})
+    client = FakeClient(prompts={"crystalvision/chat/system": "   "})
     llm, _ = traced(client)
     assert llm.system_prompt == SYSTEM_PROMPT
 
@@ -563,9 +621,9 @@ def test_blank_remote_prompt_is_ignored():
 def test_unusable_remote_template_is_skipped_with_a_warning(caplog):
     client = FakeClient(
         prompts={
-            "crystalvision-action": "{{unknown_variable}} {{state}}",
-            "crystalvision-payment": "{% if %}",
-            "crystalvision-system": "REMOTE SYSTEM",
+            "crystalvision/chat/action": "{{unknown_variable}} {{state}}",
+            "crystalvision/chat/payment": "{% if %}",
+            "crystalvision/chat/system": "REMOTE SYSTEM",
         }
     )
     llm, _ = traced(client)
@@ -587,9 +645,11 @@ def test_explicit_system_prompt_beats_langfuse():
 
 
 def test_prompt_names_are_prefixed_once():
-    assert tracing.prompt_name("system") == "crystalvision-system"
-    assert tracing.prompt_name("crystalvision-system") == "crystalvision-system"
-    assert tracing.SYSTEM_PROMPT_NAME == "crystalvision-system"
+    assert tracing.prompt_name("system") == "crystalvision/chat/system"
+    assert (
+        tracing.prompt_name("crystalvision/chat/system") == "crystalvision/chat/system"
+    )
+    assert tracing.SYSTEM_PROMPT_NAME == "crystalvision/chat/system"
     assert tracing.PROMPT_LABEL == "production"
 
 
@@ -602,38 +662,52 @@ def test_prompt_is_fetched_by_label():
             return super().get_prompt(name, **kwargs)
 
     client = Client()
-    LangfuseTracer(client).get_prompt("system", "local")
+    LangfuseTracer(client).get_prompt("single/system", "local")
     ((name, kwargs),) = seen
-    assert name == "crystalvision-system"
+    assert name == "crystalvision/single/system"
     assert kwargs["label"] == "production" and kwargs["fallback"] == "local"
     assert kwargs["type"] == "text"
 
 
 def test_seed_prompts_creates_only_the_missing_ones_with_tags_and_variables():
-    client = FakeClient(prompts={"crystalvision-existing": "edited in the UI"})
+    client = FakeClient(prompts={"crystalvision/chat/system": "edited in the UI"})
     tracer = LangfuseTracer(client)
-    created = tracer.seed_prompts({"existing": "default", "action": "A {{state}}"})
+    created = tracer.seed_prompts(
+        {"chat/system": "default", "single/action": "A {{state}}"}
+    )
 
-    assert created == ["crystalvision-action"]
+    assert created == ["crystalvision/single/action"]
     (call,) = client.created
-    assert call["name"] == "crystalvision-action" and call["prompt"] == "A {{state}}"
+    assert call["name"] == "crystalvision/single/action"
+    assert call["prompt"] == "A {{state}}"
     assert call["labels"] == ["production"] and call["type"] == "text"
-    assert call["tags"] == ["crystalvision", "fftcg", "llm-player", "kind:action"]
+    assert call["tags"] == [
+        "crystalvision",
+        "fftcg",
+        "llm-player",
+        "mode:single",
+        "kind:action",
+    ]
     assert call["config"] == {"variables": ["state", "actions", "last_index"]}
-    assert client.prompts["crystalvision-existing"] == "edited in the UI"
-    assert tracer.seed_prompts({"action": "A"}) == []  # idempotent
+    assert client.prompts["crystalvision/chat/system"] == "edited in the UI"
+    assert tracer.seed_prompts({"single/action": "A"}) == []  # idempotent
 
 
 def test_seed_prompts_does_not_create_on_other_errors():
     client = FakeClient(fail_on="get_prompt")
     tracer = LangfuseTracer(client)
-    assert tracer.seed_prompts({"system": "S"}) == [] and client.created == []
+    assert tracer.seed_prompts({"chat/system": "S"}) == [] and client.created == []
 
 
 def test_default_prompts_are_all_local_templates():
     prompts = tracing.default_prompts()
-    assert list(prompts) == ["system", "state", "action", "payment", "choice", "retry"]
-    assert prompts["system"] == SYSTEM_PROMPT
+    assert list(prompts) == [
+        f"{folder}/{name}"
+        for folder in ("chat", "single")
+        for name in ("system", "action", "payment", "choice", "mulligan")
+    ] + ["shared/state", "shared/retry"]
+    assert prompts["chat/system"] == SYSTEM_PROMPT
+    assert prompts["chat/system"] != prompts["single/system"]
 
 
 def test_main_seeds_all_prompts(monkeypatch, capsys):
@@ -642,8 +716,13 @@ def test_main_seeds_all_prompts(monkeypatch, capsys):
     monkeypatch.setattr(tracing, "default_tracer", lambda refresh=False: tracer)
     assert tracing.main(["--seed-prompts"]) == 0
     out = capsys.readouterr().out
-    assert all(f"crystalvision-{name}" in out for name in tracing.default_prompts())
-    assert len(client.created) == 6 and client.flushed == 1
+    assert all(f"crystalvision/{key}" in out for key in tracing.default_prompts())
+    assert len(client.created) == 12 and client.flushed == 1
+    assert {call["name"].split("/")[1] for call in client.created} == {
+        "chat",
+        "single",
+        "shared",
+    }
 
 
 # ------------------------------------------------------------ simulate CLI
@@ -787,7 +866,9 @@ def tracing_state_variables():
 
 
 def test_unusable_state_template_falls_back_to_the_local_one(caplog):
-    client = FakeClient(prompts={"crystalvision-state": "{{not_a_state_variable}}"})
+    client = FakeClient(
+        prompts={"crystalvision/shared/state": "{{not_a_state_variable}}"}
+    )
     llm, _ = traced(client)
     assert llm.prompts.ref("state").source == "local"
     game = real_game()

@@ -1,0 +1,12 @@
+Opening hand ({{turn_order}}):
+{{hand}}{% if card_text %}
+
+{{card_text}}{% endif %}{% if opponent_decision %}
+
+{{opponent_decision}}{% endif %}
+
+Keep this hand or mulligan? A mulligan puts all {{hand_size}} cards on the bottom of your deck and draws {{hand_size}} new cards; it can be done only once and you must then keep the new hand. Your deck has {{deck_size}} cards. The opponent's hand is hidden.
+[0] Keep this hand
+[1] Mulligan
+
+Choose one. Reply with only {"mulligan": N}, N from 0 to {{last_index}}.

@@ -1,0 +1,12 @@
+Game start, before turn 1: opening hand ({{turn_order}}):
+{{hand}}{% if card_text %}
+
+{{card_text}}{% endif %}{% if opponent_decision %}
+
+{{opponent_decision}}{% endif %}
+
+Keep it or mulligan (all {{hand_size}} cards to the bottom of your deck, {{hand_size}} new cards, once only; deck {{deck_size}})?
+[0] Keep this hand
+[1] Mulligan
+
+Reply with only {"mulligan": N}, N from 0 to {{last_index}}.

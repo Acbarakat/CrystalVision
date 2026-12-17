@@ -66,7 +66,7 @@ def test_chat_mode_replays_earlier_decisions_as_conversation():
     assert roles(model.calls[3]) == ["system"] + ["user", "assistant"] * 3 + ["user"]
     messages = model.calls[3][0]
     past_user, past_reply = messages[1]["content"], messages[2]["content"]
-    assert "Legal actions:" in past_user and "Choose one." in past_user
+    assert "Legal actions:" in past_user and "Reply with only" in past_user
     assert past_reply == json.dumps({"action": 0})  # canonical accepted reply
     assert OMITTED_STATE in past_user and "YOU (" not in past_user
     assert "YOU (" in messages[-1]["content"]  # the current prompt has the state
@@ -139,7 +139,7 @@ def test_history_covers_payments_and_choices_and_is_kept_per_seat():
     llm.ask_choice(game, 1, "Pick a target", ["Zack", "Aerith"], "Fire")  # other seat
 
     assert roles(model.calls[1]) == ["system", "user", "assistant", "user"]
-    assert "Now choose how to pay" in model.calls[1][0][1]["content"]
+    assert "You chose: " in model.calls[1][0][1]["content"]
     assert json.loads(model.calls[1][0][2]["content"]) == {"payment": 0}
     assert roles(model.calls[2]) == ["system", "user"]  # seat 1 has no history yet
     llm.ask_choice(game, 1, "Pick again", ["Zack", "Aerith"], "Fire")
@@ -247,3 +247,60 @@ def test_cli_history_defaults_and_flags(monkeypatch, capsys):
     ):
         with pytest.raises(SystemExit):
             simulate.main(["2016_FFVII", "2016_FFX", *extra])
+
+
+def test_the_mulligan_is_turn_zero_of_the_history():
+    from .test_simulation_llm_agent import mulligan_game
+
+    llm, model = agent()
+    game = mulligan_game()
+    assert llm.choose_mulligan(game, 0) is False  # first_index: keep
+    game.start()
+    llm.pick_index(game, game.legal_actions())
+    messages = model.calls[1][0]
+    assert roles(model.calls[1]) == ["system", "user", "assistant", "user"]
+    assert messages[1]["content"].startswith("Game start, before turn 1")
+    assert json.loads(messages[2]["content"]) == {"mulligan": 0}
+    assert "Card text:" in messages[1]["content"] or "[0] " in messages[1]["content"]
+
+    # a one-turn window forgets turn 0 as soon as turn 1 begins (it is not turn 1)
+    short, model = agent(history_turns=1)
+    game = mulligan_game()
+    short.choose_mulligan(game, 0)
+    game.start()
+    short.pick_index(game, game.legal_actions())
+    assert roles(model.calls[1]) == ["system", "user"]
+
+
+def test_past_decisions_keep_a_one_line_note_of_when_they_were_made():
+    llm, model = agent()
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+    llm.pick_index(game, game.legal_actions())
+    past_user = model.calls[1][0][1]["content"]
+    note = past_user.splitlines()[0]
+    assert note == (
+        "(Turn 1; it was your turn. Decision: Main Phase 1 - your turn; "
+        f"{OMITTED_STATE}.)"
+    )
+    assert "YOU (" not in past_user and "Legal actions:" in past_user
+    assert len(past_user) < len(model.calls[1][0][-1]["content"])  # state only once
+
+
+def test_chat_and_single_turn_modes_use_their_own_prompts():
+    chat, chat_model = agent()
+    single, single_model = agent(history_turns=0)
+    game = real_game()
+    for llm in (chat, single):
+        llm.pick_index(game, game.legal_actions())
+    chat_system = chat_model.calls[0][0][0]["content"]
+    single_system = single_model.calls[0][0][0]["content"]
+    assert "one continuous conversation" in chat_system
+    assert "one continuous conversation" not in single_system
+    assert chat.prompts.mode == "chat" and single.prompts.mode == "single"
+    assert chat_model.calls[0][0][-1]["content"].endswith(
+        'Reply with only {"action": N}, N from 0 to 6.'
+    )
+    assert single_model.calls[0][0][-1]["content"].endswith(
+        'Choose one. Reply with only {"action": N}, N from 0 to 6.'
+    )

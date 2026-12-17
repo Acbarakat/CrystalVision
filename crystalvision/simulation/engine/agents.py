@@ -109,6 +109,19 @@ class HumanAgent:
             except (ValueError, IndexError):
                 print("Invalid choice, try again.")
 
+    def choose_mulligan(self, game, player_index: int) -> bool:
+        """Show the opening hand and ask whether to replace it."""
+        print(f"Opening hand of {game.state.players[player_index].name}:")
+        for index, card in enumerate(game.state.players[player_index].hand):
+            print(f"  [{index}] {card.code} {card.name} (cost {card.cost})")
+        while True:
+            answer = input("Keep this hand or mulligan? [k/m]: ").strip().lower()
+            if answer in ("k", "keep"):
+                return False
+            if answer in ("m", "mulligan"):
+                return True
+            print("Answer k (keep) or m (mulligan).")
+
     def choose_discards(self, game, actions) -> DiscardToHandLimit:
         """Prompt for exactly the excess hand cards to discard (End Phase)."""
         hand = game.state.players[game.state.turn_player].hand

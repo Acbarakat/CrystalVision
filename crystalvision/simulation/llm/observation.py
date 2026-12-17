@@ -27,8 +27,9 @@ REVEAL_MODES = ("forget", "persist", "all")
 
 # The system prompt (rules summary pinned to Comprehensive Rules v3.3, kept short
 # on purpose: the model sees it on every decision) is the local Jinja template
-# templates/system.j2; card text is added per card in play.
-SYSTEM_PROMPT = local_template("system")
+# templates/chat/system.j2 (templates/single/system.j2 in single-turn mode); card
+# text is added per card in play.
+SYSTEM_PROMPT = local_template("chat/system")  # chat mode (the default)
 
 
 def _element_text(elements) -> str:
@@ -253,6 +254,50 @@ def state_variables(
         "events": (
             "Recent events:\n" + "\n".join(f"  {entry}" for entry in log) if log else ""
         ),
+    }
+
+
+def mulligan_variables(
+    game: Game, seat: int, *, card_text_chars: int = 400
+) -> dict[str, object]:
+    """The facts of the ``mulligan`` prompt (turn 0) for ``seat``.
+
+    Only what the seat may know before the first turn: its own opening hand
+    (and the card texts), the turn order, the size of its deck and, for the
+    player who goes second, what the first player already decided (a
+    mulligan puts the hand on the deck bottom, which is public). The
+    opponent's hand is never listed.
+    """
+    state = game.state
+    me = state.players[seat]
+    first = state.turn_player
+    if seat == first:
+        draws = (
+            " and draw only 1 card on your first turn"
+            if (game.rules.first_player_draws_one)
+            else ""
+        )
+        turn_order = f"you go first{draws}"
+        opponent_decision = ""
+    else:
+        turn_order = "you go second; the opponent goes first"
+        took = game._mulligans[first]
+        opponent_decision = "The opponent, who goes first, already decided: " + (
+            "they took a mulligan." if took else "they kept their opening hand."
+        )
+    text_lines = (
+        _card_text_lines(me.hand, card_text_chars) if card_text_chars > 0 else []
+    )
+    return {
+        "turn_order": turn_order,
+        "hand": "\n".join(
+            f"  [{i}] {_card_summary(card)}" for i, card in enumerate(me.hand)
+        )
+        or "  empty",
+        "card_text": "Card text:\n" + "\n".join(text_lines) if text_lines else "",
+        "opponent_decision": opponent_decision,
+        "hand_size": len(me.hand),
+        "deck_size": len(me.deck),
     }
 
 

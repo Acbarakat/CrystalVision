@@ -41,6 +41,17 @@ def build_parser() -> ArgumentParser:
         help="Start both players one damage below defeat",
     )
     parser.add_argument(
+        "--mulligan",
+        action=BooleanOptionalAction,
+        default=True,
+        help=(
+            "Offer each player a mulligan of the opening hand before turn 1 "
+            "(default: on; the first player decides first; random players "
+            "mulligan a hand without a zero-cost card, an --llm player decides "
+            "itself, --human is asked). --no-mulligan keeps every opening hand"
+        ),
+    )
+    parser.add_argument(
         "--human",
         action="store_true",
         help="Play player 1 yourself; player 2 stays random",
@@ -241,6 +252,15 @@ def _start_showdown(game: Game) -> None:
     game.start()
 
 
+def _report_llm_failure(game: Game, llm_agent, err: Exception) -> None:
+    """Print where a strict LLM seat failed (a failed decision is never hidden)."""
+    print(game.render())
+    print(f"LLM stats: {dict(llm_agent.stats)}")
+    if len(llm_agent.usage.summary()) > 1:
+        print(f"LLM usage: {llm_agent.usage.summary()}")
+    print(f"{err} (turn {game.state.turn}; use --llm-fallback to play on)")
+
+
 def main(argv: list[str] | None = None) -> int:
     load_env()  # a .env may hold LANGFUSE_* / OLLAMA_* (existing variables win)
     parser = build_parser()
@@ -334,22 +354,18 @@ def main(argv: list[str] | None = None) -> int:
         names=args.decks,
         seed=args.seed,
         rules=GameRules(max_turns=args.max_turns),
-        # defer starting so mulligans can be offered before turn 1
-        # Defer the first draw so showdown damage is dealt after the opening
-        # hand but before the game begins, matching the legacy mode.
-        auto_start=not ((args.pygame and args.human) or args.showdown),
+        # Defer starting so the mulligans (turn 0) can be offered before turn 1;
+        # the pygame UI offers its own. Showdown damage is dealt after the
+        # opening hand (and its mulligan) but before the game begins.
+        auto_start=False,
     )
     if llm_agent is not None:
         # In-resolution choices (targets, searches, ...) go to the model too.
         llm_agent.attach(game, args.llm - 1)
 
-    if args.showdown:
-        if not (args.pygame and args.human):
-            _start_showdown(game)
-        else:
-            _deal_showdown_damage(game)
-
     if args.pygame and args.human:
+        if args.showdown:
+            _deal_showdown_damage(game)
         from crystalvision.simulation.engine.ui import PygameUI
 
         ui = PygameUI(
@@ -359,10 +375,26 @@ def main(argv: list[str] | None = None) -> int:
             max_steps=args.max_steps,
             reveal_mode=args.reveal,
         )
-        ui.start_with_mulligan()  # dialogue; game.start() inside
+        if args.mulligan:
+            ui.start_with_mulligan()  # dialogue; game.start() inside
+        else:
+            game.start()
         ui.play()
         print(game.render())
         return 0 if game.over else 1
+
+    try:
+        # Turn 0: every seat decides whether to mulligan its opening hand.
+        if args.mulligan:
+            game.offer_mulligans(agents)
+    except LLMChoiceError as err:
+        _report_llm_failure(game, llm_agent, err)
+        llm_agent.tracer.flush()
+        return 2
+    if args.showdown:
+        _start_showdown(game)
+    else:
+        game.start()
 
     renderer = None
     if args.pygame:
@@ -399,11 +431,7 @@ def main(argv: list[str] | None = None) -> int:
             renderer.render()
             renderer.tick()
     except LLMChoiceError as err:
-        print(game.render())
-        print(f"LLM stats: {dict(llm_agent.stats)}")
-        if len(llm_agent.usage.summary()) > 1:
-            print(f"LLM usage: {llm_agent.usage.summary()}")
-        print(f"{err} (turn {game.state.turn}; use --llm-fallback to play on)")
+        _report_llm_failure(game, llm_agent, err)
         return 2
     finally:
         if renderer is not None:

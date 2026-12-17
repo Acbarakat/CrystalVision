@@ -418,6 +418,28 @@ class Game:
         player.draw(self.rules.starting_hand)
         self._mulligans[player_index] = True
 
+    def offer_mulligans(self, agents) -> list[bool]:
+        """Ask each seat once whether to mulligan, before the first turn.
+
+        CR 8.2.1.4: the first player decides first, then the other player;
+        each decision happens with only that seat's own opening hand in view
+        and replaces the whole hand at most once (:meth:`mulligan`). ``agents``
+        is one agent per seat, or a single agent for both; an agent without a
+        ``choose_mulligan(game, player_index)`` keeps its hand. The game is
+        not started here (call :meth:`start` afterwards); an agent error
+        propagates. Returns whether each seat took the mulligan.
+        """
+        if not isinstance(agents, (list, tuple)):
+            agents = [agents, agents]
+        first = self.state.turn_player
+        took = [False, False]
+        for index in (first, 1 - first):
+            choose = getattr(agents[index], "choose_mulligan", None)
+            if choose is not None and choose(self, index):
+                self.mulligan(index)
+                took[index] = True
+        return took
+
     # ------------------------------------------------------------------
     # Queries
     # ------------------------------------------------------------------
