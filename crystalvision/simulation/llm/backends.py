@@ -1,14 +1,22 @@
-"""Chat-model backends for :class:`~crystalvision.simulation.llm.LLMAgent`.
+"""LangChain chat models for :class:`~crystalvision.simulation.llm.LLMAgent`.
 
-A backend is anything with ``complete(messages, *, schema=None) -> str``:
-``messages`` is a list of ``{"role", "content"}`` dicts and ``schema`` an
-optional JSON schema the reply should follow. It returns the raw reply text
-and may raise on any failure; the agent turns every failure into a safe
-fallback, so a backend never has to be defensive.
+The agent talks to any LangChain ``BaseChatModel``; this module provides the
+ones the project uses:
 
-:class:`OllamaChatModel` talks to a local Ollama daemon over its HTTP API
-with only the standard library (no langchain import, no network at import
-time). :class:`ScriptedChatModel` is the offline fake the tests use.
+* :func:`make_ollama` builds a :class:`langchain_ollama.ChatOllama` (the same
+  integration as ``crystalvision/lang``) configured for deterministic,
+  short, schema-bounded replies, including the per-request ``num_gpu`` /
+  ``num_ctx`` options.
+* :class:`ChatClaudeCLI` is a small ``BaseChatModel`` around the logged-in
+  ``claude`` CLI (``claude -p``): no API key, no tools, no project context.
+  Use :class:`langchain_anthropic.ChatAnthropic` instead if you have an API
+  key; the agent accepts any chat model.
+* :class:`ScriptedChatModel` is the offline fake the tests use.
+
+The agent asks for JSON-schema-bounded replies by binding ``format=<schema>``
+(:func:`structured_kwargs`), which ``ChatOllama`` and the two classes here
+understand; for other models the reply is only prompt-constrained and parsed
+strictly.
 """
 
 from __future__ import annotations
@@ -17,14 +25,21 @@ import json
 import os
 import subprocess
 import tempfile
-import urllib.error
-import urllib.request
-from typing import Callable, Protocol, Sequence
+from typing import Any, Callable, Sequence
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_ollama import ChatOllama
+from pydantic import ConfigDict, Field, PrivateAttr
 
 # The owner's "qwen xs one" in the local ``ollama list``: the IQ4_XS quant of
 # Qwen4-35B-A3B (the other qwen entries are Q4_K_M / IQ3_S / Q2_K builds).
 DEFAULT_OLLAMA_MODEL = "smtek/Qwen4-35B-A3B:IQ4_XS"
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
+
+_ROLES = {"human": "user", "ai": "assistant", "system": "system"}
 
 
 def _env_int(name: str, default: int | None = None) -> int | None:
@@ -38,138 +53,95 @@ def _env_int(name: str, default: int | None = None) -> int | None:
         raise ValueError(f"{name} must be an integer, got {raw!r}") from None
 
 
-class ChatModel(Protocol):
-    """Anything that can answer a chat (see the module docstring)."""
-
-    def complete(self, messages: Sequence[dict], *, schema: dict | None = None) -> str:
-        """Return the model's reply text for ``messages``."""
-
-
 class BackendError(RuntimeError):
-    """The backend could not produce a reply (network, HTTP, bad payload)."""
+    """A chat backend could not produce a reply (CLI exit, bad payload)."""
 
 
-class OllamaChatModel:
-    """Local Ollama ``/api/chat`` backend.
+def as_dicts(messages: Sequence[BaseMessage]) -> list[dict]:
+    """LangChain messages as ``{"role", "content"}`` dicts."""
+    return [
+        {"role": _ROLES.get(message.type, message.type), "content": message.text}
+        for message in messages
+    ]
 
-    Deterministic by default: ``temperature=0`` and a fixed ``seed``. The
-    ``schema`` the agent passes is sent as Ollama's structured-output
-    ``format`` so the reply is valid JSON. ``max_tokens`` bounds the reply
-    (``num_predict``) and ``timeout`` bounds each HTTP request, which is the
-    per-call token/time budget; ``think=False`` keeps reasoning models from
-    spending that budget on a hidden chain of thought. ``num_gpu`` (or the
-    ``OLLAMA_NUM_GPU`` variable) caps the GPU layers for models too big for
-    the card's memory and ``num_ctx`` (default 8192; ``OLLAMA_NUM_CTX`` when
-    ``num_ctx=None``) sizes the context window. Both are sent per request as
-    ``options.num_gpu`` / ``options.num_ctx`` and are omitted when unset.
+
+def make_ollama(
+    model: str | None = None,
+    host: str | None = None,
+    *,
+    temperature: float = 0.0,
+    seed: int | None = 0,
+    max_tokens: int = 64,
+    timeout: float = 120.0,
+    think: bool | None = False,
+    num_ctx: int | None = 8192,
+    keep_alive: str | None = "30m",
+    num_gpu: int | None = None,
+) -> ChatOllama:
+    """A :class:`~langchain_ollama.ChatOllama` for the LLM player.
+
+    Deterministic by default (``temperature=0``, fixed ``seed``). ``model``
+    falls back to ``OLLAMA_MODEL`` then the project's Qwen4 IQ4_XS build, the
+    server to ``OLLAMA_HOST`` then ``http://localhost:11434``. ``max_tokens``
+    bounds the reply (``num_predict``), ``timeout`` each HTTP request and
+    ``think=False`` keeps reasoning models from spending that budget on a
+    hidden chain of thought. ``num_gpu`` (or ``OLLAMA_NUM_GPU``) caps the GPU
+    layers for models too big for the card and ``num_ctx`` (``OLLAMA_NUM_CTX``
+    when ``num_ctx=None``) sizes the context window; both travel as per-request
+    ``options`` and are omitted when unset. No network is touched here.
     """
-
-    def __init__(
-        self,
-        model: str | None = None,
-        host: str | None = None,
-        *,
-        temperature: float = 0.0,
-        seed: int | None = 0,
-        max_tokens: int = 64,
-        timeout: float = 120.0,
-        think: bool | None = False,
-        num_ctx: int | None = 8192,
-        keep_alive: str | None = "30m",
-        num_gpu: int | None = None,
-    ) -> None:
-        self.model = model or os.environ.get("OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL
-        host = host or os.environ.get("OLLAMA_HOST") or DEFAULT_OLLAMA_HOST
-        if "://" not in host:
-            host = f"http://{host}"
-        self.host = host.rstrip("/")
-        self.temperature = temperature
-        self.seed = seed
-        self.max_tokens = max_tokens
-        self.timeout = timeout
-        self.think = think
-        self.num_ctx = (
-            _env_int("OLLAMA_NUM_CTX", num_ctx) if num_ctx is None else num_ctx
-        )
-        self.keep_alive = keep_alive
-        self.num_gpu = _env_int("OLLAMA_NUM_GPU") if num_gpu is None else num_gpu
-
-    def request_payload(
-        self, messages: Sequence[dict], schema: dict | None = None
-    ) -> dict:
-        """The JSON body sent to ``/api/chat`` (public for tests/debugging)."""
-        options: dict = {
-            "temperature": self.temperature,
-            "num_predict": self.max_tokens,
-        }
-        if self.seed is not None:
-            options["seed"] = self.seed
-        if self.num_ctx is not None:
-            options["num_ctx"] = self.num_ctx
-        if self.num_gpu is not None:
-            options["num_gpu"] = self.num_gpu  # GPU layers; lower it on CUDA OOM
-        payload: dict = {
-            "model": self.model,
-            "messages": [dict(message) for message in messages],
-            "stream": False,
-            "options": options,
-        }
-        if schema is not None:
-            payload["format"] = schema
-        if self.think is not None:
-            payload["think"] = self.think
-        if self.keep_alive is not None:
-            payload["keep_alive"] = self.keep_alive
-        return payload
-
-    def complete(self, messages: Sequence[dict], *, schema: dict | None = None) -> str:
-        body = json.dumps(self.request_payload(messages, schema)).encode()
-        request = urllib.request.Request(
-            f"{self.host}/api/chat",
-            data=body,
-            headers={"Content-Type": "application/json"},
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                data = json.load(response)
-        except urllib.error.HTTPError as err:
-            detail = err.read().decode(errors="replace")[:300]
-            raise BackendError(f"Ollama HTTP {err.code}: {detail}") from err
-        except (urllib.error.URLError, OSError, ValueError) as err:
-            raise BackendError(f"Ollama request failed: {err}") from err
-        try:
-            return str(data["message"]["content"])
-        except (KeyError, TypeError) as err:
-            raise BackendError(f"Unexpected Ollama reply: {data!r:.200}") from err
+    host = host or os.environ.get("OLLAMA_HOST") or DEFAULT_OLLAMA_HOST
+    if "://" not in host:
+        host = f"http://{host}"
+    return ChatOllama(
+        model=model or os.environ.get("OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL,
+        base_url=host.rstrip("/"),
+        temperature=temperature,
+        seed=seed,
+        num_predict=max_tokens,
+        num_ctx=_env_int("OLLAMA_NUM_CTX", num_ctx) if num_ctx is None else num_ctx,
+        num_gpu=_env_int("OLLAMA_NUM_GPU") if num_gpu is None else num_gpu,
+        reasoning=think,
+        keep_alive=keep_alive,
+        client_kwargs={"timeout": timeout},
+    )
 
 
-DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
+def structured_kwargs(model: Any, schema: dict) -> dict:
+    """``bind`` kwargs that make ``model`` answer in ``schema`` (empty if unsupported)."""
+    if isinstance(model, (ChatOllama, ChatClaudeCLI, ScriptedChatModel)):
+        return {"format": schema}
+    return {}
 
 
-class ClaudeCLIChatModel:
+class ChatClaudeCLI(BaseChatModel):
     """Claude through the local ``claude`` CLI (``claude -p``, one call per reply).
 
     Uses the logged-in Claude Code install, so it needs no API key or SDK. The
     call is isolated from any project: no tools, no session saved, no settings,
     memory or skills loaded (it runs in an empty temporary directory) and the
-    system prompt is exactly the one the agent sends. ``schema`` becomes
-    ``--json-schema``; the structured answer is returned as JSON text. Any
-    non-zero exit, error result, timeout or missing binary raises
-    :class:`BackendError`.
+    system prompt is exactly the one the agent sends. A ``format=<schema>``
+    argument becomes ``--json-schema``; the structured answer is returned as
+    JSON text. Any non-zero exit, error result, timeout or missing binary
+    raises :class:`BackendError`.
     """
 
-    def __init__(
-        self,
-        model: str | None = None,
-        *,
-        binary: str | None = None,
-        timeout: float = 120.0,
-        effort: str | None = None,
-    ) -> None:
-        self.model = model or os.environ.get("CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL
-        self.binary = binary or os.environ.get("CLAUDE_BIN") or "claude"
-        self.timeout = timeout
-        self.effort = effort
+    model: str = Field(
+        default_factory=lambda: os.environ.get("CLAUDE_MODEL") or DEFAULT_CLAUDE_MODEL
+    )
+    binary: str = Field(
+        default_factory=lambda: os.environ.get("CLAUDE_BIN") or "claude"
+    )
+    timeout: float = 120.0
+    effort: str | None = None
+
+    @property
+    def _llm_type(self) -> str:
+        return "claude-cli"
+
+    @property
+    def _identifying_params(self) -> dict[str, Any]:
+        return {"model": self.model, "effort": self.effort}
 
     def command(self, system: str, schema: dict | None = None) -> list[str]:
         """The CLI argv for one call (the prompt itself goes on stdin)."""
@@ -196,10 +168,11 @@ class ClaudeCLIChatModel:
         return argv
 
     @staticmethod
-    def render_prompt(messages: Sequence[dict]) -> tuple[str, str]:
+    def render_prompt(messages: Sequence[BaseMessage]) -> tuple[str, str]:
         """``(system prompt, transcript)`` for the CLI's single-prompt input."""
-        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
-        turns = [m for m in messages if m["role"] != "system"]
+        parts = as_dicts(messages)
+        system = "\n\n".join(m["content"] for m in parts if m["role"] == "system")
+        turns = [m for m in parts if m["role"] != "system"]
         if len(turns) == 1:
             return system, turns[0]["content"]
         labels = {"user": "User", "assistant": "Assistant"}
@@ -207,7 +180,10 @@ class ClaudeCLIChatModel:
             f"{labels.get(m['role'], m['role'])}: {m['content']}" for m in turns
         )
 
-    def complete(self, messages: Sequence[dict], *, schema: dict | None = None) -> str:
+    def complete(
+        self, messages: Sequence[BaseMessage], schema: dict | None = None
+    ) -> str:
+        """Run the CLI once and return the reply text."""
         system, prompt = self.render_prompt(messages)
         try:
             with tempfile.TemporaryDirectory() as workdir:
@@ -238,33 +214,65 @@ class ClaudeCLIChatModel:
             raise BackendError(f"Unexpected claude CLI reply: {str(data)[:200]}")
         return str(data["result"])
 
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        text = self.complete(messages, kwargs.get("format"))
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
 
-class ScriptedChatModel:
+
+class ScriptedChatModel(BaseChatModel):
     """Offline fake chat model: replies come from a script or a callable.
 
     ``replies`` is a sequence of reply strings (or exceptions to raise),
-    consumed in order; once exhausted the last one repeats. Alternatively pass a callable
-    ``reply(messages, schema) -> str``. Every call is recorded in ``calls``.
+    consumed in order; once exhausted the last one repeats. Alternatively pass a
+    callable ``reply(messages, schema) -> str`` where ``messages`` are
+    ``{"role", "content"}`` dicts. Every call is recorded in ``calls`` as
+    ``(messages, schema)``.
     """
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    model: str = "scripted"
+    calls: list = Field(default_factory=list)
+    _script: Any = PrivateAttr(default=None)
 
     def __init__(
         self,
         replies: Sequence[str | BaseException] | Callable[..., str] = (
             '{"action": 0}',
         ),
+        **kwargs: Any,
     ) -> None:
         if isinstance(replies, str):
             raise TypeError("replies must be a list of strings, not one string")
-        self._callable = replies if callable(replies) else None
-        self._replies = [] if callable(replies) else list(replies)
-        self.calls: list[tuple[list[dict], dict | None]] = []
+        super().__init__(**kwargs)
+        self._script = replies if callable(replies) else list(replies)
 
-    def complete(self, messages: Sequence[dict], *, schema: dict | None = None) -> str:
-        self.calls.append(([dict(message) for message in messages], schema))
-        if self._callable is not None:
-            return self._callable(messages, schema)
-        index = min(len(self.calls) - 1, len(self._replies) - 1)
-        reply = self._replies[index]
-        if isinstance(reply, BaseException):
-            raise reply
-        return reply
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        schema = kwargs.get("format")
+        dicts = as_dicts(messages)
+        self.calls.append((dicts, schema))
+        if callable(self._script):
+            reply = self._script(dicts, schema)
+        else:
+            reply = self._script[min(len(self.calls) - 1, len(self._script) - 1)]
+            if isinstance(reply, BaseException):
+                raise reply
+        return ChatResult(
+            generations=[ChatGeneration(message=AIMessage(content=reply))]
+        )

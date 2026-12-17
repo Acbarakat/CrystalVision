@@ -19,11 +19,15 @@ from collections import Counter
 from dataclasses import replace
 from typing import Any, Sequence
 
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.output_parsers import StrOutputParser
+
 from ..engine.abilities import ActivateAbility
 from ..engine.actions import Action, PlayCard
 from ..engine.agents import RandomAgent
 from ..engine.rules import Game
-from .backends import ChatModel
+from .backends import structured_kwargs
 from .observation import (
     REVEAL_MODES,
     describe_actions,
@@ -33,7 +37,7 @@ from .observation import (
     label_action,
 )
 from .prompts import PromptBook
-from .tracing import NULL_HANDLE, NULL_TRACER
+from .tracing import NULL_TRACER
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +181,8 @@ class LLMAgent:
     Parameters
     ----------
     model:
-        A :class:`~crystalvision.simulation.llm.backends.ChatModel`.
+        A LangChain chat model (:class:`langchain_core.language_models.BaseChatModel`),
+        e.g. from :func:`~crystalvision.simulation.llm.backends.make_ollama`.
     fallback:
         Opt-in substitute player used when the model fails (any agent, or
         ``True`` for ``RandomAgent(seed)``). Default None: no fallback, a
@@ -216,7 +221,7 @@ class LLMAgent:
 
     def __init__(
         self,
-        model: ChatModel,
+        model: BaseChatModel,
         *,
         fallback=None,
         payment_agent=None,
@@ -294,15 +299,21 @@ class LLMAgent:
             text, shown = describe_payment_options(
                 game, action, options, self.max_payments
             )
-            messages = self._payment_messages(game, action, text, len(shown))
+            variables = self._variables(
+                game,
+                None,
+                action=label_action(game, action),
+                options=text,
+                last_index=len(shown) - 1,
+            )
         except Exception as err:  # noqa: BLE001
             self.last_error = f"observation failed: {err!r}"
             self._failed()
             return self.payment_agent.choose_payment(game, action)
         index = self._decide(
-            messages,
-            len(shown),
             "payment",
+            variables,
+            len(shown),
             game,
             None,
             lambda: [describe_payment(game, action, option) for option in shown],
@@ -344,32 +355,21 @@ class LLMAgent:
         """
         self.stats["choices"] += 1
         try:
-            state_text = describe_state(
+            variables = self._variables(
                 game,
                 seat,
-                reveal_mode=self.reveal_mode,
-                log_lines=self.log_lines,
-                card_text_chars=self.card_text_chars,
-            )
-            user = self.prompts.render(
-                "choice",
-                state=state_text,
                 header=header,
                 source=source,
                 options="\n".join(f"[{i}] {text}" for i, text in enumerate(options)),
                 last_index=len(options) - 1,
             )
-            messages = [
-                {"role": "system", "content": self.system_prompt},
-                {"role": "user", "content": user},
-            ]
         except Exception as err:  # noqa: BLE001
             self.last_error = f"observation failed: {err!r}"
             return self._failed()
         index = self._decide(
-            messages,
-            len(options),
             "choice",
+            variables,
+            len(options),
             game,
             seat,
             lambda: list(options),
@@ -416,14 +416,17 @@ class LLMAgent:
             return 0
         shown = min(count, self.max_actions)
         try:
-            messages = self._messages(game, actions, seat)
+            action_text, shown = describe_actions(game, actions, self.max_actions)
+            variables = self._variables(
+                game, seat, actions=action_text, last_index=shown - 1
+            )
         except Exception as err:  # noqa: BLE001 - never let a view bug end a game
             self.last_error = f"observation failed: {err!r}"
             return self._failed()
         index = self._decide(
-            messages,
-            shown,
             "action",
+            variables,
+            shown,
             game,
             seat,
             lambda: [label_action(game, action) for action in actions[:shown]],
@@ -434,9 +437,9 @@ class LLMAgent:
 
     def _decide(
         self,
-        messages: list[dict],
-        shown: int,
         key: str,
+        variables: dict,
+        shown: int,
         game: Game | None = None,
         seat: int | None = None,
         labels=None,
@@ -444,13 +447,15 @@ class LLMAgent:
     ) -> int | None:
         """Ask the model for ``{key: N}`` (N < ``shown``), retrying once.
 
-        Returns the index, or None with an opt-in fallback; otherwise a
-        failure raises :class:`LLMChoiceError` (see :meth:`_failed`). With an
-        enabled tracer the decision is one Langfuse trace (``labels`` names the
-        options for the trace output; ``extra`` is added to its metadata).
+        ``key`` is the decision kind (``action``, ``payment`` or ``choice``)
+        and ``variables`` fill its prompt template. Returns the index, or None
+        with an opt-in fallback; otherwise a failure raises
+        :class:`LLMChoiceError` (see :meth:`_failed`). With an enabled tracer
+        the decision is one Langfuse trace (``labels`` names the options for
+        the trace output; ``extra`` is added to its metadata).
         """
         if not self.tracer.enabled:
-            return self._ask(messages, shown, key, NULL_HANDLE)
+            return self._ask(key, variables, shown, ())
         metadata = {"kind": key, "options": shown, "model": self._model_name()}
         metadata.update(self._game_context(game, seat))
         metadata.update(extra or {})
@@ -461,11 +466,11 @@ class LLMAgent:
         metadata["system_prompt_version"] = self.prompts.ref("system").version
         with self.tracer.decision(
             f"fftcg-{key}",
-            input=[dict(message) for message in messages],
+            input=variables,
             metadata=metadata,
             tags=(f"kind:{key}",),
         ) as handle:
-            index = self._ask(messages, shown, key, handle)
+            index = self._ask(key, variables, shown, self.tracer.callbacks())
             output: dict[str, Any] = {key: index}
             if index is not None:
                 try:
@@ -477,14 +482,6 @@ class LLMAgent:
 
     def _model_name(self) -> str:
         return str(getattr(self.model, "model", None) or type(self.model).__name__)
-
-    def _model_parameters(self) -> dict:
-        names = ("num_gpu", "num_ctx", "host")
-        return {
-            name: getattr(self.model, name)
-            for name in names
-            if getattr(self.model, name, None) is not None
-        }
 
     @staticmethod
     def _game_context(game: Game | None, seat: int | None) -> dict:
@@ -504,9 +501,30 @@ class LLMAgent:
         except Exception:  # noqa: BLE001 - context is decoration only
             return {}
 
-    def _ask(self, messages: list[dict], shown: int, key: str, handle) -> int | None:
-        """The retry loop of :meth:`_decide`; ``handle`` records each call."""
-        schema = action_schema(shown, key)
+    def _variables(
+        self, game: Game, seat: int | None, **variables: Any
+    ) -> dict[str, Any]:
+        """Prompt variables of a decision: the seat's ``state`` plus ``variables``."""
+        seat = game.decision_player if seat is None else seat
+        state_text = describe_state(
+            game,
+            seat,
+            reveal_mode=self.reveal_mode,
+            log_lines=self.log_lines,
+            card_text_chars=self.card_text_chars,
+        )
+        return {"state": state_text, **variables}
+
+    def _ask(self, key: str, variables: dict, shown: int, callbacks) -> int | None:
+        """The retry loop of :meth:`_decide`: one LangChain run per attempt."""
+        chain = (
+            self.prompts.chat_prompt(key)
+            | self.model.bind(
+                **structured_kwargs(self.model, action_schema(shown, key))
+            )
+            | StrOutputParser()
+        )
+        history: list = []
         for attempt in range(self.max_retries + 1):
             if self._budget_spent():
                 self.stats["budget_exhausted"] += 1
@@ -518,15 +536,14 @@ class LLMAgent:
             started = time.monotonic()
             try:
                 self.stats["calls"] += 1
-                with handle.generation(
-                    model=self._model_name(),
-                    messages=messages,
-                    model_parameters=self._model_parameters(),
-                    prompt=self.prompts.ref(key).linked,
-                    metadata={"kind": key, "attempt": attempt},
-                ) as generation:
-                    reply = self.model.complete(messages, schema=schema)
-                    generation.update(output=reply)
+                reply = chain.invoke(
+                    {**variables, "history": history},
+                    config={
+                        "callbacks": list(callbacks),
+                        "run_name": f"fftcg-{key}",
+                        "metadata": {"kind": key, "attempt": attempt},
+                    },
+                )
             except Exception as err:  # noqa: BLE001 - network, HTTP, timeout, ...
                 self.last_error = f"backend error: {err!r}"
                 logger.warning("LLM backend call failed: %s", self.last_error)
@@ -540,15 +557,12 @@ class LLMAgent:
             self.last_error = f"unusable reply: {str(reply)[:80]!r}"
             logger.warning("LLM reply was not a valid choice: %s", self.last_error)
             self.stats["invalid"] += 1
-            messages = [
-                *messages,
-                {"role": "assistant", "content": str(reply)},
-                {
-                    "role": "user",
-                    "content": self.prompts.render(
-                        "retry", key=key, last_index=shown - 1
-                    ),
-                },
+            history = [
+                *history,
+                AIMessage(content=str(reply)),
+                HumanMessage(
+                    content=self.prompts.render("retry", key=key, last_index=shown - 1)
+                ),
             ]
         return self._failed()
 
@@ -566,47 +580,6 @@ class LLMAgent:
         return (
             self.max_calls is not None and self.stats["calls"] >= self.max_calls
         ) or (self.max_seconds is not None and self.seconds >= self.max_seconds)
-
-    def _messages(self, game: Game, actions, seat: int | None) -> list[dict]:
-        seat = game.decision_player if seat is None else seat
-        state_text = describe_state(
-            game,
-            seat,
-            reveal_mode=self.reveal_mode,
-            log_lines=self.log_lines,
-            card_text_chars=self.card_text_chars,
-        )
-        action_text, shown = describe_actions(game, actions, self.max_actions)
-        user = self.prompts.render(
-            "action", state=state_text, actions=action_text, last_index=shown - 1
-        )
-        return [
-            {"role": "system", "content": self.system_prompt},
-            {"role": "user", "content": user},
-        ]
-
-    def _payment_messages(
-        self, game: Game, action, options_text: str, shown: int
-    ) -> list[dict]:
-        seat = game.decision_player
-        state_text = describe_state(
-            game,
-            seat,
-            reveal_mode=self.reveal_mode,
-            log_lines=self.log_lines,
-            card_text_chars=self.card_text_chars,
-        )
-        user = self.prompts.render(
-            "payment",
-            state=state_text,
-            action=label_action(game, action),
-            options=options_text,
-            last_index=shown - 1,
-        )
-        return [
-            {"role": "system", "content": self.system_prompt},
-            {"role": "user", "content": user},
-        ]
 
 
 class SeatedAgents:

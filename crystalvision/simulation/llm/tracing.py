@@ -15,9 +15,11 @@ never ends a game.
 What is recorded, per model decision (``kind`` is ``action``, ``payment`` or
 ``choice``): one trace (name ``fftcg-<kind>``) holding an ``agent``
 observation with the messages and game context as input/metadata and the
-chosen index and label as output, plus one ``generation`` per model call with
-the model, parameters, messages, reply and the linked Langfuse prompt version.
-Traces of one game share a Langfuse ``session_id`` (:meth:`Tracer.start_session`).
+chosen index and label as output. The model calls are LangChain runs reported by
+Langfuse's LangChain callback handler (:meth:`Tracer.callbacks`): a chain
+observation per attempt with a ``generation`` inside (model, parameters,
+messages, reply, token usage when the provider reports it and the linked
+Langfuse prompt version). Traces of one game share a Langfuse ``session_id`` (:meth:`Tracer.start_session`).
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from typing import Any, Iterator, Sequence
 
 from langfuse import Langfuse, propagate_attributes
 from langfuse.api import NotFoundError
+from langfuse.langchain import CallbackHandler
 
 from .prompts import (
     PROMPT_LABEL,
@@ -56,9 +59,6 @@ class _NullHandle:
     def update(self, **_fields) -> None:
         return None
 
-    def generation(self, *_args, **_kwargs):
-        return _null_context(_NullHandle())
-
     def finish(self, **_fields) -> None:
         return None
 
@@ -82,6 +82,10 @@ class Tracer:
 
     def start_session(self, session_id: str | None = None, **_metadata) -> str | None:
         return None
+
+    def callbacks(self) -> list:
+        """LangChain callbacks to pass in a run config (none when disabled)."""
+        return []
 
     def get_prompt(self, name: str, fallback: str) -> PromptRef:
         """The ``production`` prompt ``name`` from Langfuse, else ``fallback``."""
@@ -110,26 +114,6 @@ class _Observation:
         self.tracer._guard(lambda: self.observation.update(**fields))
 
     finish = update
-
-    def generation(
-        self,
-        *,
-        model: str | None,
-        messages: Sequence[dict],
-        model_parameters: dict | None = None,
-        prompt=None,
-        metadata: dict | None = None,
-    ):
-        """A ``generation`` child for one model call."""
-        return self.tracer._observe(
-            "fftcg.llm",
-            "generation",
-            input=[dict(message) for message in messages],
-            model=model,
-            model_parameters=model_parameters or None,
-            prompt=prompt,
-            metadata=metadata,
-        )
 
 
 class LangfuseTracer(Tracer):
@@ -245,6 +229,11 @@ class LangfuseTracer(Tracer):
                 yield handle
         finally:
             self._guard(stack.close)
+
+    def callbacks(self) -> list:
+        """A fresh Langfuse LangChain handler: nests the model runs of the
+        current decision observation (and links managed prompts)."""
+        return self._guard(lambda: [CallbackHandler()]) or []
 
     # -- prompt management --------------------------------------------------
     def get_prompt(self, name: str, fallback: str) -> PromptRef:

@@ -3,9 +3,10 @@
 import json
 import re
 import subprocess
-import urllib.error
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_ollama import ChatOllama
 
 from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.actions import Attack, Pass, PlayCard
@@ -24,9 +25,9 @@ from crystalvision.simulation.llm import (
     BackendError,
     FallbackAgent,
     LLMAgent,
-    ClaudeCLIChatModel,
+    ChatClaudeCLI,
     LLMChoiceError,
-    OllamaChatModel,
+    make_ollama,
     ScriptedChatModel,
     SeatedAgents,
     action_schema,
@@ -406,103 +407,90 @@ def test_mulligan_decision_does_not_call_the_model():
 
 
 # --------------------------------------------------------------- Ollama backend
-def test_ollama_request_is_deterministic_and_structured():
-    model = OllamaChatModel(host="localhost:11434", max_tokens=32, seed=7)
-    assert model.model == DEFAULT_OLLAMA_MODEL == "smtek/Qwen4-35B-A3B:IQ4_XS"
-    assert model.host == "http://localhost:11434"
-    payload = model.request_payload(
-        [{"role": "user", "content": "hi"}], action_schema(4)
-    )
+def fake_ollama(monkeypatch, reply=first_index):
+    """Replace the network call of ``ChatOllama``; returns the request params sent."""
+    import ollama
 
-    assert payload["model"] == DEFAULT_OLLAMA_MODEL
-    assert payload["stream"] is False
-    assert payload["options"] == {
+    sent = []
+
+    def chat(self, **params):
+        sent.append(params)
+        schema = params["format"]
+        text = reply(list(params["messages"]), schema)
+        yield ollama.ChatResponse(
+            model=params["model"],
+            message=ollama.Message(role="assistant", content=text),
+            done=True,
+            done_reason="stop",
+        )
+
+    monkeypatch.setattr(ollama.Client, "chat", chat)
+    return sent
+
+
+def test_ollama_model_is_deterministic_and_schema_bounded(monkeypatch):
+    model = make_ollama(host="localhost:11434", max_tokens=32, seed=7)
+    assert isinstance(model, ChatOllama)
+    assert model.model == DEFAULT_OLLAMA_MODEL == "smtek/Qwen4-35B-A3B:IQ4_XS"
+    assert model.base_url == "http://localhost:11434"
+    sent = fake_ollama(monkeypatch)
+    llm = LLMAgent(model, seed=1)
+    game = real_game()
+    assert llm.pick_index(game, game.legal_actions()) == 0
+
+    (request,) = sent
+    assert request["model"] == DEFAULT_OLLAMA_MODEL and request["stream"] is True
+    assert request["options"] == {
         "temperature": 0.0,
         "num_predict": 32,
         "seed": 7,
         "num_ctx": 8192,
     }
-    assert payload["format"] == action_schema(4)
-    assert payload["think"] is False
+    assert request["format"]["properties"]["action"]["maximum"] >= 0
+    assert request["think"] is False and request["keep_alive"] == "30m"
+    roles = [m["role"] for m in request["messages"]]
+    assert roles == ["system", "user"]
 
 
 def test_ollama_model_and_host_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("OLLAMA_MODEL", "other:tag")
     monkeypatch.setenv("OLLAMA_HOST", "10.0.0.5:1234")
-    model = OllamaChatModel()
-    assert (model.model, model.host) == ("other:tag", "http://10.0.0.5:1234")
-    assert OllamaChatModel("explicit").model == "explicit"
+    model = make_ollama()
+    assert (model.model, model.base_url) == ("other:tag", "http://10.0.0.5:1234")
+    assert make_ollama("explicit").model == "explicit"
 
 
 def test_ollama_num_gpu_and_num_ctx_are_request_options(monkeypatch):
     monkeypatch.delenv("OLLAMA_NUM_GPU", raising=False)
     monkeypatch.delenv("OLLAMA_NUM_CTX", raising=False)
-    default = OllamaChatModel().request_payload([])
-    assert "num_gpu" not in default["options"]  # unset: server decides
+    sent = fake_ollama(monkeypatch)
+    game = real_game()
 
-    tuned = OllamaChatModel(num_gpu=16, num_ctx=4096).request_payload([])
-    assert tuned["options"]["num_gpu"] == 16
-    assert tuned["options"]["num_ctx"] == 4096
-    assert "num_gpu" not in tuned  # an option, not a top-level field
+    def options(**kwargs):
+        sent.clear()
+        LLMAgent(make_ollama(**kwargs), seed=1).pick_index(game, game.legal_actions())
+        return sent[0]["options"]
 
-    assert "num_ctx" not in OllamaChatModel(num_ctx=None).request_payload([])["options"]
+    assert "num_gpu" not in options()  # unset: server decides
+    tuned = options(num_gpu=16, num_ctx=4096)
+    assert tuned["num_gpu"] == 16 and tuned["num_ctx"] == 4096
+    assert "num_ctx" not in options(num_ctx=None)
+
     monkeypatch.setenv("OLLAMA_NUM_GPU", "12")
     monkeypatch.setenv("OLLAMA_NUM_CTX", "2048")
-    env_model = OllamaChatModel(num_ctx=None)
+    env_model = make_ollama(num_ctx=None)
     assert (env_model.num_gpu, env_model.num_ctx) == (12, 2048)
-    assert OllamaChatModel(num_gpu=16).num_gpu == 16  # explicit wins
+    assert make_ollama(num_gpu=16).num_gpu == 16  # explicit wins
     monkeypatch.setenv("OLLAMA_NUM_GPU", "lots")
     with pytest.raises(ValueError, match="OLLAMA_NUM_GPU"):
-        OllamaChatModel()
-
-
-class FakeResponse:
-    def __init__(self, body):
-        self.body = body
-
-    def read(self, *_):
-        return json.dumps(self.body).encode()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        return False
-
-
-def test_ollama_complete_parses_reply_and_wraps_errors(monkeypatch):
-    sent = []
-
-    def ok(request, timeout):
-        sent.append((request.full_url, json.loads(request.data), timeout))
-        return FakeResponse(
-            {"message": {"role": "assistant", "content": '{"action": 1}'}}
-        )
-
-    monkeypatch.setattr("urllib.request.urlopen", ok)
-    model = OllamaChatModel(timeout=9)
-    assert model.complete([{"role": "user", "content": "x"}]) == '{"action": 1}'
-    assert sent[0][0].endswith("/api/chat") and sent[0][2] == 9
-
-    def refused(*_args, **_kwargs):
-        raise urllib.error.URLError("connection refused")
-
-    monkeypatch.setattr("urllib.request.urlopen", refused)
-    with pytest.raises(BackendError):
-        model.complete([{"role": "user", "content": "x"}])
-
-    monkeypatch.setattr(
-        "urllib.request.urlopen", lambda *a, **k: FakeResponse({"x": 1})
-    )
-    with pytest.raises(BackendError):
-        model.complete([{"role": "user", "content": "x"}])
+        make_ollama()
 
 
 def test_unreachable_ollama_is_reported_not_hidden():
-    model = OllamaChatModel(host="127.0.0.1:1", timeout=0.5)  # nothing listens
+    model = make_ollama(host="127.0.0.1:1", timeout=0.5)  # nothing listens
     llm = LLMAgent(model, seed=1, max_retries=0)
     game = real_game(seed=4, max_turns=20)
-    with pytest.raises(LLMChoiceError, match="backend error.*Ollama request failed"):
+    with pytest.raises(LLMChoiceError, match="backend error"):
         llm.choose(game, game.legal_actions())
     assert llm.stats["errors"] == 1 and llm.stats["failed"] == 1
 
@@ -663,10 +651,7 @@ def test_simulate_cli_llm_flags():
 def test_simulate_cli_runs_an_llm_seat_offline(monkeypatch, capsys):
     from crystalvision import simulate
 
-    monkeypatch.setattr(
-        "crystalvision.simulation.llm.OllamaChatModel.complete",
-        lambda self, messages, *, schema=None: first_index(messages, schema),
-    )
+    fake_ollama(monkeypatch)
     code = simulate.main(
         ["2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1", "--max-turns", "15"]
     )
@@ -678,14 +663,7 @@ def test_simulate_cli_runs_an_llm_seat_offline(monkeypatch, capsys):
 def test_simulate_cli_sends_num_gpu_and_num_ctx_to_ollama(monkeypatch, capsys):
     from crystalvision import simulate
 
-    sent = []
-
-    def fake_urlopen(request, timeout):
-        sent.append(json.loads(request.data))
-        reply = first_index(sent[-1]["messages"], sent[-1]["format"])
-        return FakeResponse({"message": {"content": reply}})
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    sent = fake_ollama(monkeypatch)
     code = simulate.main(
         [
             "2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1",
@@ -703,12 +681,14 @@ def test_simulate_cli_sends_num_gpu_and_num_ctx_to_ollama(monkeypatch, capsys):
 
 
 def test_simulate_cli_reports_llm_failure_unless_fallback(monkeypatch, capsys):
+    import ollama
+
     from crystalvision import simulate
 
-    def down(self, messages, *, schema=None):
+    def down(self, **_params):
         raise BackendError("server down")
 
-    monkeypatch.setattr("crystalvision.simulation.llm.OllamaChatModel.complete", down)
+    monkeypatch.setattr(ollama.Client, "chat", down)
     argv = ["2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1", "--max-turns", "10"]
     assert simulate.main(argv) == 2
     out = capsys.readouterr().out
@@ -724,7 +704,7 @@ def completed(stdout="", returncode=0, stderr=""):
 
 
 def test_claude_cli_command_is_isolated_and_structured():
-    model = ClaudeCLIChatModel()
+    model = ChatClaudeCLI()
     assert model.model == "claude-haiku-5-5"
     argv = model.command("be brief", action_schema(3))
     assert argv[:2] == ["claude", "-p"]
@@ -738,14 +718,10 @@ def test_claude_cli_command_is_isolated_and_structured():
 
 
 def test_claude_cli_renders_system_and_transcript():
-    messages = [
-        {"role": "system", "content": "SYS"},
-        {"role": "user", "content": "state"},
-    ]
-    assert ClaudeCLIChatModel.render_prompt(messages) == ("SYS", "state")
-    retry = [*messages, {"role": "assistant", "content": "oops"}]
-    retry.append({"role": "user", "content": "again"})
-    system, prompt = ClaudeCLIChatModel.render_prompt(retry)
+    messages = [SystemMessage(content="SYS"), HumanMessage(content="state")]
+    assert ChatClaudeCLI.render_prompt(messages) == ("SYS", "state")
+    retry = [*messages, AIMessage(content="oops"), HumanMessage(content="again")]
+    system, prompt = ChatClaudeCLI.render_prompt(retry)
     assert system == "SYS"
     assert prompt == "User: state\n\nAssistant: oops\n\nUser: again"
 
@@ -759,8 +735,8 @@ def test_claude_cli_complete_returns_structured_output_or_text(monkeypatch):
                                      "structured_output": {"action": 1}}))  # fmt: skip
 
     monkeypatch.setattr("subprocess.run", run)
-    model = ClaudeCLIChatModel(timeout=7)
-    messages = [{"role": "system", "content": "S"}, {"role": "user", "content": "U"}]
+    model = ChatClaudeCLI(timeout=7)
+    messages = [SystemMessage(content="S"), HumanMessage(content="U")]
     assert json.loads(model.complete(messages, schema=action_schema(2))) == {
         "action": 1
     }
@@ -794,7 +770,7 @@ def test_claude_cli_failures_raise_backend_error(monkeypatch, outcome):
 
     monkeypatch.setattr("subprocess.run", run)
     with pytest.raises(BackendError):
-        ClaudeCLIChatModel().complete([{"role": "user", "content": "x"}])
+        ChatClaudeCLI().complete([HumanMessage(content="x")])
 
 
 def test_llm_agent_plays_a_game_through_the_claude_backend_offline(monkeypatch):
@@ -805,7 +781,7 @@ def test_llm_agent_plays_a_game_through_the_claude_backend_offline(monkeypatch):
 
     monkeypatch.setattr("subprocess.run", run)
     game = real_game(seed=3, max_turns=25)
-    llm = LLMAgent(ClaudeCLIChatModel(), seed=1)
+    llm = LLMAgent(ChatClaudeCLI(), seed=1)
     game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
     assert game.over and llm.stats["llm"] > 0 and llm.stats["failed"] == 0
 

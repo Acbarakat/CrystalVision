@@ -1,11 +1,18 @@
 """The LLM player's prompts: local Jinja templates plus Langfuse management.
 
+Prompts are LangChain prompt templates (``template_format="jinja2"``): a
+:class:`~langchain_core.prompts.ChatPromptTemplate` per decision kind (system
+message, the kind's user template, optional ``history`` for the corrective
+retry) that is piped into the chat model. LangChain renders Jinja in a sandbox.
+
 Every prompt the model sees is a template file in ``templates/*.j2``; nothing is
 spelled out in Python except the *variables* a decision fills in. Langfuse
 Prompts can replace any of them (same names, prefix ``crystalvision-``, label
 ``production``); the local file is the fallback when Langfuse is off or has no
-usable version. Local and Langfuse texts go through the same renderer, so a
-decision looks the same wherever its template came from.
+usable version. Local and Langfuse texts go through the same LangChain
+renderer, so a decision looks the same wherever its template came from. A
+Langfuse prompt is linked to its generation through the template's
+``metadata["langfuse_prompt"]`` (the Langfuse LangChain integration).
 
 ======================  =====================================  ==============
 template / prompt       used for                               variables
@@ -33,9 +40,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
-from jinja2 import TemplateError, meta
-from jinja2.sandbox import SandboxedEnvironment
-from jinja2 import StrictUndefined
+from jinja2 import TemplateError
+from langchain_core.messages import SystemMessage
+from langchain_core.prompts import (
+    ChatPromptTemplate,
+    MessagesPlaceholder,
+    PromptTemplate,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +64,7 @@ VARIABLES: dict[str, tuple[str, ...]] = {
     "retry": ("key", "last_index"),
 }
 PROMPT_NAMES = tuple(VARIABLES)
-
-# Langfuse-edited templates are not trusted code: sandboxed, strict variables.
-_ENVIRONMENT = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
+DECISIONS = ("action", "payment", "choice")  # kinds that ask the model
 
 
 def prompt_name(name: str) -> str:
@@ -92,9 +101,14 @@ def default_prompts() -> dict[str, str]:
     return {name: local_template(name) for name in PROMPT_NAMES}
 
 
+def prompt_template(template: str) -> PromptTemplate:
+    """``template`` as a LangChain Jinja prompt template."""
+    return PromptTemplate.from_template(template, template_format="jinja2")
+
+
 def render(template: str, **variables: Any) -> str:
-    """``template`` filled with ``variables`` (undefined variables are errors)."""
-    return _ENVIRONMENT.from_string(template).render(**variables)
+    """``template`` filled with ``variables`` (a missing variable is an error)."""
+    return prompt_template(template).format(**variables)
 
 
 def check_template(name: str, template: str) -> str | None:
@@ -105,7 +119,7 @@ def check_template(name: str, template: str) -> str | None:
     """
     name = short_name(name)
     try:
-        used = meta.find_undeclared_variables(_ENVIRONMENT.parse(template))
+        used = set(prompt_template(template).input_variables)
     except TemplateError as err:
         return f"does not parse: {err}"
     unknown = sorted(used - set(VARIABLES[name]))
@@ -160,6 +174,27 @@ class PromptBook:
                 )
                 ref = PromptRef(local, name=prompt_name(name))
             self.refs[name] = ref
+        self.chat_prompts = {kind: self._chat_prompt(kind) for kind in DECISIONS}
+
+    def _chat_prompt(self, kind: str) -> ChatPromptTemplate:
+        prompt = ChatPromptTemplate.from_messages(
+            [
+                SystemMessage(content=self.system),  # literal: never templated
+                ("human", self.refs[kind].text),
+                MessagesPlaceholder("history", optional=True),
+            ],
+            template_format="jinja2",
+        )
+        if self.refs[kind].linked is not None:  # Langfuse links the generation
+            prompt.metadata = {"langfuse_prompt": self.refs[kind].linked}
+        return prompt
+
+    def chat_prompt(self, kind: str) -> ChatPromptTemplate:
+        """Chat prompt of decision ``kind`` (``action``, ``payment``, ``choice``).
+
+        Takes the kind's variables, plus an optional ``history`` message list.
+        """
+        return self.chat_prompts[kind]
 
     def ref(self, name: str) -> PromptRef:
         return self.refs[name]

@@ -26,7 +26,7 @@ independent of it.
 | `crystalvision/simulation/engine/scripting.py` | Lua card-script registry (hot reload, keyword queries) | Working |
 | `crystalvision/simulation/cards/*.lua` | Card definitions as Lua scripts (keywords first) | Brave/Haste/First Strike examples |
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
-| `crystalvision/simulation/llm/` | LLM player (issue #17): state/action serializers, Ollama/Claude backends, `LLMAgent`, `FallbackAgent`, optional Langfuse tracing/prompts | Working; offline-tested with a fake model |
+| `crystalvision/simulation/llm/` | LLM player (issue #17): state/action serializers, LangChain Ollama/Claude chat models, `LLMAgent`, `FallbackAgent`, optional Langfuse tracing/prompts | Working; offline-tested with a fake model |
 | `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
@@ -458,17 +458,24 @@ of one of the legal actions.
   `learning.harness.play_game`) and `play_aec(env, [llm, policy])` runs one
   episode; prefer `action_mode="base"` (one action per play, payment by the
   env) so the list stays short.
-* **Backend.** `OllamaChatModel` calls a local Ollama `/api/chat` with the
-  standard library only: temperature 0, fixed seed, JSON-schema `format`,
-  `think=false`, `num_predict` 64, 8192 ctx. Anything with
-  `complete(messages, *, schema=None) -> str` works; `ScriptedChatModel` is the
-  offline fake used by `tests/test_simulation_llm_agent.py`, so the core suite
-  never needs Ollama or the network.
+* **LangChain.** The agent is plumbed through LangChain (as is `crystalvision/lang`):
+  each decision is an LCEL chain `ChatPromptTemplate | chat_model.bind(format=<JSON schema>)
+  | StrOutputParser`, run once per attempt (the corrective retry adds the bad reply and
+  the retry prompt as `history`). The model is any
+  `langchain_core.language_models.BaseChatModel`; the project provides
+  `make_ollama(...)` (a `langchain_ollama.ChatOllama`: temperature 0, fixed seed,
+  `think=false`, `num_predict` 64, 8192 ctx, per-request `num_gpu` / `num_ctx` options,
+  server and model from `OLLAMA_HOST` / `OLLAMA_MODEL`), `ChatClaudeCLI` (below) and
+  `ScriptedChatModel`, the offline fake used by `tests/test_simulation_llm_agent.py`,
+  so the core suite never needs Ollama, Claude or the network. For API access to Claude
+  pass `langchain_anthropic.ChatAnthropic(...)` yourself (not a project dependency); the
+  JSON-schema `format` binding is applied to `ChatOllama` and the two classes above,
+  other models are only prompt-constrained and parsed strictly.
 
-Claude backend: `ClaudeCLIChatModel` calls the logged-in `claude` CLI
-(`claude -p`, default model `claude-haiku-5-5`) with no tools, no saved session
-and no project settings, so it needs no API key or SDK. Ollama can crash on
-large local models, and this is the lighter option:
+Claude backend: `ChatClaudeCLI`, a small `BaseChatModel` around the logged-in `claude`
+CLI (`claude -p`, default model `claude-haiku-5-5`, `CLAUDE_MODEL` / `CLAUDE_BIN`) with
+no tools, no saved session and no project settings, so it needs no API key or SDK.
+Ollama can crash on large local models, and this is the lighter option:
 
 ```bash
 python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
@@ -541,13 +548,16 @@ Langfuse session and `tracer.flush()` sends them before the process exits
 
 What is recorded: one trace per model decision (`fftcg-action`,
 `fftcg-payment`, `fftcg-choice`) holding an `agent` observation (input: the
-messages; output: the chosen index and its label; metadata: kind, seat, turn,
+prompt variables; output: the chosen index and its label; metadata: kind, seat, turn,
 phase, player names, option count, model, prompt name and source, plus the
 chosen action for payments and the header/source for engine choices) with one
-`generation` per model call (model and `num_gpu`/`num_ctx`, exact messages
-sent, raw reply, `ERROR` level on backend errors, the linked prompt version).
-A corrective retry is a second generation of the same trace and a failed
-decision marks the trace `ERROR` before `LLMChoiceError` is raised. Tags:
+LangChain run per attempt, reported by Langfuse's LangChain callback handler
+(the handler is passed in the run config): a `ChatPromptTemplate` / chat model /
+`StrOutputParser` chain with a `generation` inside (model, invocation parameters
+such as `num_gpu`/`num_ctx`, exact messages sent, raw reply, `ERROR` level on
+backend errors, the linked prompt version). A corrective retry is a second run in
+the same trace and a failed decision marks the trace `ERROR` before
+`LLMChoiceError` is raised. Tags:
 `crystalvision`, `fftcg`, `seed:<n>`, `kind:<action|payment|choice>`. The
 traces contain what the model saw, so the hidden-information policy (reveal
 modes) applies to them too: the opponent's hand never appears in the default
@@ -575,9 +585,9 @@ reveal mode), `actions` / `options` the numbered `[N] ...` list, `action` the
 label of the action being paid for, `header` / `source` the engine's question
 and the asking card (`source` may be empty), `last_index` the highest valid
 number and `key` the reply key (`action`, `payment` or `choice`). Local files
-and Langfuse versions go through the same sandboxed Jinja renderer with strict
-(undefined is an error) variables, so a decision reads the same wherever its
-template came from. Use plain `{{variable}}` placeholders in the Langfuse
+and Langfuse versions are LangChain `jinja2` prompt templates (rendered in
+LangChain's sandbox; a missing variable is an error), so a decision reads the same
+wherever its template came from. Use plain `{{variable}}` placeholders in the Langfuse
 editor; `{% if source %}...{% endif %}` also works (see `choice.j2`).
 
 `--seed-prompts` creates the missing prompts from the local files as text
@@ -586,7 +596,8 @@ and `kind:<name>`, with the variable list in the prompt `config`. It never
 overwrites ones that exist (edits made in the UI survive); to iterate, create a
 new version in the UI and move the `production` label to it.
 `LLMAgent(system_prompt=...)` overrides the system prompt outright. Each
-generation links to the Langfuse version of its user template (the trace
+generation links to the Langfuse version of its user template (through the chat
+prompt's `metadata["langfuse_prompt"]`, which the callback handler understands; the trace
 metadata also names `prompt`, `prompt_version`, `prompt_source` and
 `system_prompt_version`), so Langfuse can compare versions.
 

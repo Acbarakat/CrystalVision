@@ -13,10 +13,9 @@ from .backends import (
     DEFAULT_CLAUDE_MODEL,
     DEFAULT_OLLAMA_MODEL,
     BackendError,
-    ChatModel,
-    ClaudeCLIChatModel,
-    OllamaChatModel,
+    ChatClaudeCLI,
     ScriptedChatModel,
+    make_ollama,
 )
 from .choices import attach_choices
 from .observation import describe_actions, describe_state, label_action
@@ -26,8 +25,7 @@ __all__ = [
     "DEFAULT_CLAUDE_MODEL",
     "DEFAULT_OLLAMA_MODEL",
     "BackendError",
-    "ChatModel",
-    "ClaudeCLIChatModel",
+    "ChatClaudeCLI",
     "FallbackAgent",
     "LLMChoiceError",
     "LLMAgent",
@@ -35,7 +33,7 @@ __all__ = [
     "NULL_TRACER",
     "Tracer",
     "default_tracer",
-    "OllamaChatModel",
+    "make_ollama",
     "ScriptedChatModel",
     "SeatedAgents",
     "action_schema",

@@ -211,15 +211,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.human:
             parser.error("--llm cannot be combined with --human")
         from crystalvision.simulation.llm import (
-            ClaudeCLIChatModel,
+            ChatClaudeCLI,
             LLMAgent,
-            OllamaChatModel,
+            make_ollama,
         )
 
         if args.llm_backend == "claude":
-            model = ClaudeCLIChatModel(args.llm_model)
+            model = (
+                ChatClaudeCLI(model=args.llm_model)
+                if args.llm_model
+                else ChatClaudeCLI()
+            )
         else:
-            model = OllamaChatModel(
+            model = make_ollama(
                 args.llm_model,
                 args.ollama_host,
                 num_gpu=args.ollama_num_gpu,

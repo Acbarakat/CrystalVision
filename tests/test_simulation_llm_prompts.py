@@ -1,7 +1,6 @@
 """LLM player prompts: local Jinja templates and their rendering (offline)."""
 
 import pytest
-from jinja2 import meta
 
 from crystalvision.simulation.llm import prompts
 from crystalvision.simulation.llm.prompts import (
@@ -23,9 +22,7 @@ def test_every_prompt_has_a_template_file_and_no_stray_files():
 
 @pytest.mark.parametrize("name", PROMPT_NAMES)
 def test_template_uses_exactly_its_documented_variables(name):
-    used = meta.find_undeclared_variables(
-        prompts._ENVIRONMENT.parse(local_template(name))
-    )
+    used = set(prompts.prompt_template(local_template(name)).input_variables)
     assert used == set(VARIABLES[name])
     assert check_template(name, local_template(name)) is None
 
@@ -77,9 +74,10 @@ def test_values_are_not_re_rendered_or_escaped():
     assert out == "{{ evil }} <b>{% raw %}"
 
 
-def test_undefined_variables_and_unsafe_templates_are_errors():
-    with pytest.raises(Exception):
-        render("{{missing}}")
+def test_chat_prompts_require_their_variables_and_unsafe_templates_are_errors():
+    book = PromptBook()
+    with pytest.raises(KeyError):  # LangChain validates the inputs
+        book.chat_prompt("action").invoke({"state": "S"})
     with pytest.raises(Exception):
         render("{{ ''.__class__.__mro__ }}")  # sandboxed
 
@@ -137,3 +135,33 @@ def test_tags_and_config_describe_each_prompt():
         "variables": ["state", "header", "source", "options", "last_index"]
     }
     assert prompts.short_name("crystalvision-system") == "system"
+
+
+def test_chat_prompt_is_system_user_and_optional_history():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    book = PromptBook(system_prompt="SYS {{not_a_variable}}")
+    values = dict(state="S", actions="[0] a", last_index=0)
+    first = book.chat_prompt("action").invoke(values).to_messages()
+    assert [m.type for m in first] == ["system", "human"]
+    assert first[0].content == "SYS {{not_a_variable}}"  # system text is literal
+    assert first[1].content.startswith("S\n\nLegal actions:")
+
+    again = book.chat_prompt("action").invoke(
+        {**values, "history": [AIMessage(content="x"), HumanMessage(content="y")]}
+    )
+    assert [m.type for m in again.to_messages()] == ["system", "human", "ai", "human"]
+
+
+def test_linked_langfuse_prompt_travels_in_the_template_metadata():
+    class Tracer:
+        def get_prompt(self, name, fallback):
+            linked = object() if name == "action" else None
+            return PromptRef(fallback, linked, "crystalvision-" + name)
+
+    book = PromptBook(Tracer())
+    assert (
+        book.chat_prompt("action").metadata["langfuse_prompt"]
+        is book.ref("action").linked
+    )
+    assert not book.chat_prompt("payment").metadata  # local template: no link

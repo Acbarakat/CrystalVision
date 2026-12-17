@@ -9,7 +9,9 @@ from contextlib import contextmanager
 
 from langfuse import Langfuse
 from langfuse import propagate_attributes as real_propagate
+from langfuse.langchain import CallbackHandler as RealCallbackHandler
 from langfuse.api import NotFoundError
+from langchain_core.callbacks import BaseCallbackHandler
 
 import pytest
 
@@ -24,6 +26,7 @@ from crystalvision.simulation.llm import (
     default_tracer,
 )
 from crystalvision.simulation.llm import tracing
+from crystalvision.simulation.llm.backends import as_dicts
 from crystalvision.simulation.llm.observation import SYSTEM_PROMPT
 
 from .test_simulation_llm_agent import (
@@ -57,6 +60,52 @@ def fake_propagation(monkeypatch):
     )
 
 
+class RecordingHandler(BaseCallbackHandler):
+    """Stands in for Langfuse's LangChain handler: records model runs on the client."""
+
+    def __init__(self):
+        self.client = FakeClient.current
+        self.linked = {}  # parent run id -> Langfuse prompt (as the real handler)
+        self.runs = {}
+
+    def on_chain_start(
+        self, serialized, inputs, *, run_id, parent_run_id=None, metadata=None, **kwargs
+    ):
+        if metadata and metadata.get("langfuse_prompt") is not None:
+            self.linked[parent_run_id] = metadata["langfuse_prompt"]
+
+    def on_chat_model_start(
+        self,
+        serialized,
+        messages,
+        *,
+        run_id,
+        parent_run_id=None,
+        metadata=None,
+        **kwargs,
+    ):
+        record = {
+            "input": as_dicts(messages[0]),
+            "prompt": self.linked.get(parent_run_id),
+            "metadata": metadata or {},
+            "output": None,
+            "error": None,
+        }
+        self.runs[run_id] = record
+        self.client.generations.append(record)
+
+    def on_llm_end(self, response, *, run_id, **kwargs):
+        self.runs[run_id]["output"] = response.generations[0][0].text
+
+    def on_llm_error(self, error, *, run_id, **kwargs):
+        self.runs[run_id]["error"] = repr(error)
+
+
+@pytest.fixture(autouse=True)
+def fake_callbacks(monkeypatch):
+    monkeypatch.setattr(tracing, "CallbackHandler", RecordingHandler)
+
+
 class FakeObservation:
     def __init__(self, record):
         self.record = record
@@ -86,6 +135,7 @@ class FakeClient:
         self.created = []
         self.flushed = 0
         self.fail_on = fail_on  # method name that raises
+        self.generations = []  # model runs seen by the LangChain handler
         self.depth = 0
         FakeClient.current = self
 
@@ -138,6 +188,8 @@ class FakeClient:
         self.flushed += 1
 
     def kinds(self, as_type):
+        if as_type == "generation":
+            return self.generations
         return [o for o in self.observations if o["as_type"] == as_type]
 
 
@@ -165,8 +217,7 @@ def test_disabled_tracer_methods_are_noops():
     tracer = Tracer()
     with tracer.decision("x", input=[], metadata={}) as handle:
         handle.update(output=1)
-        with handle.generation(model="m", messages=[]) as gen:
-            gen.update(output="y")
+    assert tracer.callbacks() == []
     assert tracer.start_session(seed=1) is None
     assert tracer.get_prompt("system", "local").text == "local"
     assert tracer.seed_prompts({"system": "x"}) == []
@@ -269,11 +320,15 @@ def test_action_decision_is_one_trace_with_a_generation():
     (agent,) = client.kinds("agent")
     (generation,) = client.kinds("generation")
     assert agent["name"] == "fftcg-action" and agent["depth"] == 0
-    assert generation["depth"] == 1 and generation["name"] == "fftcg.llm"
+    assert set(agent["input"]) == {"state", "actions", "last_index"}
+    assert (
+        generation["metadata"]["attempt"] == 0
+        and generation["metadata"]["kind"] == "action"
+    )
     assert generation["input"][0] == {"role": "system", "content": SYSTEM_PROMPT}
     assert "Legal actions:" in generation["input"][-1]["content"]
     assert generation["output"] == '{"action": 0}'
-    assert generation["model"] == "ScriptedChatModel"
+    assert agent["metadata"]["model"] == "scripted"
     assert agent["metadata"]["turn"] == "1" and agent["metadata"]["seat"] == "0"
     assert agent["metadata"]["kind"] == "action"
     assert agent["output"]["action"] == 0 and agent["output"]["label"]
@@ -359,9 +414,7 @@ def test_backend_error_is_recorded_on_the_generation():
     with pytest.raises(LLMChoiceError):
         llm.pick_index(game, game.legal_actions())
     (generation,) = client.kinds("generation")
-    assert (
-        generation["level"] == "ERROR" and "ollama down" in generation["status_message"]
-    )
+    assert "ollama down" in generation["error"]
 
 
 def test_forced_single_action_makes_no_trace():
@@ -629,9 +682,10 @@ def test_real_sdk_client_accepts_every_call_the_tracer_makes(monkeypatch):
     """A real ``Langfuse`` client with tracing off: same code path, no network.
 
     Guards the SDK call signatures (``start_as_current_observation``,
-    ``propagate_attributes``, ``update``) that the fakes above cannot check.
+    ``propagate_attributes``, ``update``, the LangChain ``CallbackHandler``) that the fakes above cannot check.
     """
     monkeypatch.setattr(tracing, "propagate_attributes", real_propagate)
+    monkeypatch.setattr(tracing, "CallbackHandler", RealCallbackHandler)
     client = Langfuse(
         public_key="pk-test",
         secret_key="sk-test",
