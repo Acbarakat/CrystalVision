@@ -25,6 +25,7 @@ redis = ">=5.2.1"
 requests = ">=2.32.0"
 dask = {extras = ["dataframe"], version = ">=2024.1.0"}
 # valkey = ">=6.0.2"
+python-dotenv = ">=1.0.0"  # .env loading for LANGFUSE_*/OLLAMA_* (simulate.py)
 
 [tool.poetry.group.ml]
 optional = true
@@ -61,11 +62,6 @@ pettingzoo = ">=1.25.0"
 pygame-ce = ">=2.5.0"
 rlcard = ">=1.0.7"
 lupa = ">=2.8"
-langfuse = ">=5.0.0"  # LLM-player tracing and prompt management
-python-dotenv = ">=1.0.0"  # .env loading for LANGFUSE_*/OLLAMA_* (simulate.py)
-Jinja2 = ">=3.1.4"  # LLM-player prompt templates
-langchain-core = ">=1.0.0"  # LLM-player chat models, prompts and callbacks
-langchain-ollama = ">=0.2.0"  # LLM-player Ollama backend (ChatOllama)
 
 [tool.poetry.group.dev]
 optional = true
@@ -119,17 +115,20 @@ optional = true
 
 [tool.poetry.group.lang.dependencies]
 langchain = ">=0.3.1"
+langchain-core = ">=1.0.0"  # LLM-player chat models, prompts and callbacks
 langchain-community = ">=0.3.1"
-langchain-ollama = ">=0.2.0"
+langchain-ollama = ">=0.2.0"  # LLM-player Ollama backend (ChatOllama)
 langchain-qdrant = ">=0.2.0"
 langgraph = ">=0.2.53"
 pypdf = ">=5.0.1"
 jq = ">=1.8.0"
-Jinja2 = ">=3.1.4"
+Jinja2 = ">=3.1.4"  # LLM-player prompt templates
 langchain-experimental = ">=0.3.2"
 fastembed-gpu = ">=0.4.2"
 xattr = ">=1.1.0"
 qdrant-client = ">=1.10.0"
+langfuse = ">=5.0.0"  # LLM-player tracing and prompt management
+
 
 [tool.poetry.group.finetune]
 optional = true

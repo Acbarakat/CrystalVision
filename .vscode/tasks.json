@@ -356,6 +356,29 @@
                 "42"
             ],
             "problemMatcher": []
+        },
+        {
+            "label": "Play: Human vs Claude (2016_FF7 vs 2016_FF10)",
+            "type": "shell",
+            "command": "poetry",
+            "args": [
+                "run",
+                "python",
+                "-m",
+                "crystalvision.simulate",
+                "2016_FFVII",
+                "2016_FFX",
+                "--human",
+                "--pygame",
+                "--llm",
+                "2",
+                "--llm-backend",
+                "claude",
+                "--reveal=persist",
+                "--seed",
+                "42"
+            ],
+            "problemMatcher": []
         }
     ]
 }
