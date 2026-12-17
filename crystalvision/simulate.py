@@ -141,7 +141,7 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help=(
             "Trace the --llm player in Langfuse and fetch its prompt from "
-            "Langfuse Prompts (needs 'pip install langfuse' and LANGFUSE_PUBLIC_KEY/"
+            "Langfuse Prompts (needs the langfuse package (poetry group simulation) and LANGFUSE_PUBLIC_KEY/"
             "LANGFUSE_SECRET_KEY, LANGFUSE_HOST defaults to http://localhost:3000; "
             "without them the game runs untraced)"
         ),

@@ -509,8 +509,10 @@ and switches tracing off.
 
 Enable it:
 
-1. `pip install langfuse` (written against 5.x; it is deliberately **not** a
-   project dependency or in `poetry.lock`).
+1. Install the SDK with the project's `simulation` Poetry group
+   (`poetry install --with simulation`; `langfuse >= 5.0` is pinned in
+   `poetry.lock`). It is still imported lazily, so the player and every test
+   work without it.
 2. In the Langfuse UI create an organization/project (for example
    `CrystalVision`) and copy its API keys (Project settings, API keys).
 3. Export the standard SDK variables (nothing is hard-coded or read from files):

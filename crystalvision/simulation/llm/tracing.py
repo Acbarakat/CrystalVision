@@ -1,7 +1,7 @@
 """Optional Langfuse tracing and prompt management for the LLM player.
 
 Everything here is opt-in and never breaks a game. The Langfuse SDK is
-imported lazily (``pip install langfuse``; written against 5.x) and used only
+imported lazily (``poetry install --with simulation``; written against 5.x) and used only
 when ``LANGFUSE_PUBLIC_KEY`` and ``LANGFUSE_SECRET_KEY`` are set (the SDK's
 standard variables; ``LANGFUSE_HOST``/``LANGFUSE_BASE_URL`` default to
 ``http://localhost:3000`` here, ``LANGFUSE_TRACING_ENVIRONMENT`` and
