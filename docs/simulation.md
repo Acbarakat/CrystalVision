@@ -26,6 +26,7 @@ independent of it.
 | `crystalvision/simulation/engine/scripting.py` | Lua card-script registry (hot reload, keyword queries) | Working |
 | `crystalvision/simulation/cards/*.lua` | Card definitions as Lua scripts (keywords first) | Brave/Haste/First Strike examples |
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
+| `crystalvision/simulation/llm/` | LLM player (issue #17): state/action serializers, LangChain Ollama/Claude chat models, `LLMAgent`, `FallbackAgent`, optional Langfuse tracing/prompts | Working; offline-tested with a fake model |
 | `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
@@ -380,6 +381,315 @@ allowed to see seat `i`'s hand. There is no spectator mode that hides both
 hands: the viewer's own hand is always shown. The CLI text output
 (`Game.render()`) prints counts only. Not safe: anything in "all", and
 `GameState.log` read raw.
+
+### LLM player (issue #17)
+
+`crystalvision.simulation.llm.LLMAgent` is a player behind the same
+`choose(game, actions) -> Action` interface as `RandomAgent`/`HumanAgent`. The
+engine keeps every rule and card effect (Lua); the model only picks the index
+of one of the legal actions.
+
+* **Observation** (`describe_state`): a readable view for the deciding seat
+  (`game.decision_player`): own hand, both fields (per permanent: code, name,
+  Element, power, damage, active/dull, keywords), Damage/Break zones, deck and
+  hand counts, damage vs. the limit, CP sources, phase/step and priority
+  (`window_title`), attackers/blocker, the stack, printed text of every card in
+  play or in hand, and the last log lines. Hidden information follows the
+  reveal modes above: the opponent's hand and both Main Decks are never
+  listed in `forget` (default); `persist` adds opponent hand cards the engine
+  recorded as legally seen; `all` is debug only. The log goes through the same
+  redaction as the board.
+* **Actions** (`describe_actions`): the engine's `action_label` text with the
+  action's position in the legal list as its index (`Pass` says what it does).
+  Lists longer than 40 are cut with a note; every shown action is legal.
+* **Reply**: `{"action": N}` (structured-output schema bounded by the list
+  length). Bare integers, fenced/embedded JSON and `<think>` blocks are
+  tolerated. An unusable reply is retried once with a corrective message;
+  if the model still gives no usable choice, a backend call fails, or a
+  `max_calls` / `max_seconds` budget is spent, the agent **raises
+  `LLMChoiceError`** (and logs a warning) instead of substituting a move, so
+  failures are visible. Substituting random play is opt-in:
+  `LLMAgent(model, fallback=True)` (or `fallback=<any agent>`),
+  `--llm-fallback` on the CLI, or the generic `FallbackAgent` wrapper.
+  Only one legal action? The model is not asked. `max_tokens`/`timeout` bound
+  each call; `agent.stats` counts `llm`/`forced`/`payment_llm`/`payment_forced`/`invalid`/`errors`/`failed`
+  (and `fallback` when opted in); `agent.last_error` has the last reason.
+* **Payments are a model decision.** `PlayCard` / `ActivateAbility` are listed
+  without a payment; once chosen, the engine enumerates the legal payments
+  (`payment_options_for_action`) and, when there is more than one, the model
+  is asked a second question: the numbered options (cheapest first: fewest
+  cards lost, then least wasted CP; each spelled out as "dull Backup X for 1
+  Fire; discard 1-025C Squire [Fire Forward, cost 2] for 2 Fire; spend Fire,
+  Fire; 1 CP expires"), answered with `{"payment": N}`. A single legal payment
+  is applied with no call; an unusable reply is retried and raises like any
+  other decision. The engine stays authoritative: only its legal payments are
+  offered. `LLMAgent(payment_agent=RandomAgent(...))` or `llm_payments=False`
+  opts out; the mulligan stays a fixed rule (`choose_mulligan`).
+  In the PettingZoo env use `action_mode="base"` with `play_aec` (it routes the
+  env's payment to the paying seat's agent); `"payment"` mode lists every
+  payment as its own action and the shown list is cut at `max_actions`.
+  (`learning.harness.play_game` pays with the env's own random payment agent.)
+* **Engine choices are model decisions too.** While an effect resolves the
+  engine asks its controller through selector hooks on `Game` (default: first
+  legal option). `LLMAgent.attach(game, seat)` / `SeatedAgents.attach(game)` /
+  `attach_choices(game, agents)` (also called by `simulate.py --llm`,
+  `PygameUI` for its `choice_agent` / `ai_agent`, and `play_aec`) route them
+  for the LLM's seats: each question becomes a numbered list of the engine's
+  legal options plus the asking card's text, answered with `{"choice": N}`,
+  and the chosen legal option goes back to the engine. LLM-controlled:
+  **targets** (single, and multi/"up to N" with a "done choosing" option),
+  **searched / played / returned cards** (deck search, play from hand, play
+  from Break Zone, cancel a Summon, with a "choose none" option when the card
+  may be declined), **discards** from hand, **"you may" optional effects**,
+  **EX Burst** triggering, **named Elements**, **which Backup to break on
+  overflow** and **how to divide damage**. A single legal option is applied
+  with no call (`stats["choices_forced"]`); the same retry / strict failure /
+  budget rules apply (`choices`, `choices_llm`). Seats without an LLM keep
+  their previous hooks. Not wired: trigger ordering (the engine has no choice
+  step for it yet, issue #16), the mulligan (fixed rule), and
+  `learning.harness.play_game` (does not attach).
+* **Seating.** `Game.play_out(agent)` drives both seats with one agent, so
+  seat an LLM against another agent with
+  `SeatedAgents([LLMAgent(model), RandomAgent(1)])`. The pygame UI takes
+  `PygameUI(game, choice_agent=llm)` (the human seat) and
+  `PygameUI(game, ai_agent=llm)` (the other seat); the window blocks while the
+  model thinks. For the PettingZoo env `LLMAgent.choose_index(env, seat)` has
+  the same protocol as `learning/policies.py` (so it works in
+  `learning.harness.play_game`) and `play_aec(env, [llm, policy])` runs one
+  episode; prefer `action_mode="base"` (one action per play, payment by the
+  env) so the list stays short.
+* **LangChain.** The agent is plumbed through LangChain (as is `crystalvision/lang`):
+  each decision is an LCEL chain `ChatPromptTemplate | chat_model.bind(format=<JSON schema>)
+  | StrOutputParser`, run once per attempt (the corrective retry adds the bad reply and
+  the retry prompt as `history`). The model is any
+  `langchain_core.language_models.BaseChatModel`; the project provides
+  `make_ollama(...)` (a `langchain_ollama.ChatOllama`: temperature 0, fixed seed,
+  `think=false`, `num_predict` 64, 8192 ctx, per-request `num_gpu` / `num_ctx` options,
+  server and model from `OLLAMA_HOST` / `OLLAMA_MODEL`), `ChatClaudeCLI` (below) and
+  `ScriptedChatModel`, the offline fake used by `tests/test_simulation_llm_agent.py`,
+  so the core suite never needs Ollama, Claude or the network. For API access to Claude
+  pass `langchain_anthropic.ChatAnthropic(...)` yourself (not a project dependency); the
+  JSON-schema `format` binding is applied to `ChatOllama` and the two classes above,
+  other models are only prompt-constrained and parsed strictly.
+
+Claude backend: `ChatClaudeCLI`, a small `BaseChatModel` around the logged-in `claude`
+CLI (`claude -p`, default model `claude-haiku-5-5`, `CLAUDE_MODEL` / `CLAUDE_BIN`) with
+no tools, no saved session and no project settings, so it needs no API key or SDK.
+Ollama can crash on large local models, and this is the lighter option:
+
+```bash
+python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
+    --llm-backend claude --max-turns 40      # --llm-model to pick another model
+```
+
+Chat mode (message history) is **on by default**, with no cap by turns: the
+seat's conversation of every game turn so far is sent with each call, so the
+model sees (and Langfuse shows) the whole game it has played. `--llm-history N`
+/ `LLMAgent(history_turns=N)` keeps only the last N **game turns** (a game turn
+is the engine's turn counter; the current turn counts as one, so `N=1` keeps
+only what already happened in the current turn and forgets everything before it
+as soon as a new turn starts, `N=3` keeps this turn and the two before it; the
+opponent's turns count too, since the seat decides blocks and payments there),
+and `--llm-history 0` / `history_turns=0` turns chat mode off (every decision is
+a fresh single turn: system prompt + one user prompt). The history sits between
+the system prompt and the current prompt (so the prefix stays stable between
+calls): for each kept decision a user message, the same action / payment /
+choice prompt the model saw (legal actions, payment options or choice options,
+with the numbering), and an assistant message, its accepted reply as canonical
+JSON (`{"action": 3}`). Actions, payments and engine choices all count, per
+seat; rejected replies, corrective retries and failed decisions are not kept,
+and the history is dropped when a different game starts (or
+`agent.reset_history()`). Past user messages carry a short placeholder instead
+of the game state, since the current prompt has the up-to-date one;
+`--llm-history-state` / `history_state=True` keeps the full state in them too
+(roughly a state's worth of tokens per kept decision).
+
+Because the turns are uncapped by default, context growth is bounded by two
+safety limits that are independent of the turn window, oldest decisions dropped
+first: `--llm-history-max-decisions` / `history_max_decisions` (default 200 per
+seat) and `--llm-history-max-chars` / `history_max_chars` (default 100000
+characters, about 25k tokens; on Ollama `simulate.py` sizes it to twice
+`--ollama-num-ctx` so the system prompt is not pushed out of a small context).
+`0` / `None` removes a limit. Langfuse sees the history in each generation's
+input and `history_messages` in the trace metadata; `llm.stats["history_decisions"]`
+counts the kept decisions. Only the model side changes: the engine still
+validates every choice and failures still raise `LLMChoiceError`.
+
+Run it against a local Ollama (model name from `ollama list`; the "XS" Qwen
+here is the IQ4_XS quant of Qwen4-35B-A3B):
+
+```bash
+ollama pull smtek/Qwen4-35B-A3B:IQ4_XS   # already present locally
+python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
+    --llm-model smtek/Qwen4-35B-A3B:IQ4_XS --max-turns 30
+# --ollama-host http://host:11434, --ollama-num-gpu N, --ollama-num-ctx N, --llm-max-calls N
+```
+
+On a 24 GB GPU this 32 GB model fails to load with `cudaMalloc failed: out of
+memory` at the default offload; `--ollama-num-gpu 16` (or `OLLAMA_NUM_GPU=16`)
+loads it (sent per request as `options.num_gpu`; the context window is
+`options.num_ctx`, `--ollama-num-ctx`, default 8192), at roughly 10 s per decision. Such errors are reported through
+`agent.last_error`; by default that stops the game with `LLMChoiceError`
+(CLI exit code 2), and with `--llm-fallback` it plays random moves instead.
+
+Not done: retrieval of rules text (Qdrant) is not used: the prompt carries a
+short rules summary pinned to Comprehensive Rules v3.3 plus card text. There is
+no async variant, few-shot examples or chain-of-thought mode, and no strength
+evaluation beyond smoke runs. Pass/priority and trigger ordering reach the
+model as ordinary actions whenever the engine lists them (issue #16).
+
+#### Langfuse tracing and prompt management
+
+The LLM player can record every decision in a self-hosted
+[Langfuse](https://langfuse.com) (default `http://localhost:3000`) and read its
+system prompt from Langfuse Prompts. The `langfuse` SDK (>= 5.0, pinned in
+`poetry.lock`) is a normal dependency of the `simulation` Poetry group
+(`poetry install --with simulation`) and is imported directly by
+`llm/tracing.py`, like gymnasium or pettingzoo. What is optional is the
+*configuration*: **tracing is on by default** (`simulate.py --llm` and
+`LLMAgent(...)` both use `default_tracer()` unless told otherwise) and needs
+keys. Opt out with `--no-langfuse` or `LLMAgent(model, tracer=False)`
+(`LANGFUSE_TRACING_ENABLED=false` also turns it off). Tracing is never
+invented: without the keys, when the server is unreachable or rejects them, the
+player runs untraced with the local prompt (`simulate.py` prints one line
+saying so and how to configure or opt out; the library logs a warning for an
+unreachable server or bad keys). A Langfuse error mid-game logs one warning and
+switches tracing off; telemetry never ends a game.
+
+Enable it:
+
+1. Install the dependencies: `poetry install --with simulation`.
+2. In the Langfuse UI create an organization/project (for example
+   `CrystalVision`) and copy its API keys (Project settings, API keys).
+3. Provide the standard SDK variables, either exported in the shell or in a
+   `.env` file (nothing is hard-coded). `simulate.py` and
+   `python -m crystalvision.simulation.llm` load the nearest `.env` found
+   walking up from the working directory with python-dotenv (a normal
+   `simulation`-group dependency; `.env` is gitignored). Variables already
+   exported win over the file, values are never printed, and
+   `CRYSTALVISION_LOAD_DOTENV=0` skips the loading. `.worktreeinclude` lists `.env` so new git
+   worktrees get a copy of it. The library classes
+   (`LLMAgent`, `default_tracer`) do not read files, only the process
+   environment, so a script must call `crystalvision.simulation.llm.env.load_env()`
+   itself if it wants the same behavior:
+
+| Variable | Meaning |
+| --- | --- |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Project API keys; without both the player runs untraced |
+| `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | Server URL, default `http://localhost:3000` |
+| `LANGFUSE_TRACING_ENVIRONMENT` | Optional environment label (`dev`, `eval`, ...), read by the SDK |
+| `LANGFUSE_TRACING_ENABLED=false` | Force tracing off even with keys set |
+
+```bash
+# .env (or export the same names in the shell)
+#   LANGFUSE_PUBLIC_KEY=pk-lf-...
+#   LANGFUSE_SECRET_KEY=sk-lf-...
+python -m crystalvision.simulation.llm --seed-prompts   # check keys, create prompts
+python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
+    --llm-backend claude            # traced; add --no-langfuse to opt out
+```
+
+From code: `LLMAgent(model)` is traced when configured (it calls
+`default_tracer()`; `tracer=False` opts out and any `Tracer` can be passed). The
+repo's tests clear the `LANGFUSE_*` keys (`tests/conftest.py`) and use fakes, so
+they never reach the network even if your shell has the variables set;
+`tracer.start_session(seed=..., decks=...)` groups a game's traces into one
+Langfuse session and `tracer.flush()` sends them before the process exits
+(`simulate.py` does both).
+
+What is recorded: one trace per model decision (`fftcg-action`,
+`fftcg-payment`, `fftcg-choice`) holding an `agent` observation (input: the
+prompt variables; output: the chosen index and its label; metadata: kind, seat, turn,
+phase, player names, option count, model, prompt name and source, plus the
+chosen action for payments and the header/source for engine choices) with one
+LangChain run per attempt, reported by Langfuse's LangChain callback handler
+(the handler is passed in the run config): a `ChatPromptTemplate` / chat model /
+`StrOutputParser` chain with a `generation` inside (model, invocation parameters
+such as `num_gpu`/`num_ctx`, exact messages sent, raw reply, `ERROR` level on
+backend errors, the linked prompt version). A corrective retry is a second run in
+the same trace and a failed decision marks the trace `ERROR` before
+`LLMChoiceError` is raised. Tags:
+`crystalvision`, `fftcg`, `seed:<n>`, `kind:<action|payment|choice>`. The
+traces contain what the model saw, so the hidden-information policy (reveal
+modes) applies to them too: the opponent's hand never appears in the default
+`forget` mode. Forced single-option decisions are not asked and so not traced.
+
+Tokens and cost: each `generation` carries `usage_details` as Langfuse wants them
+([token & cost tracking](https://langfuse.com/docs/observability/features/token-and-cost-tracking)):
+mutually exclusive buckets, so no token is counted twice and `total` is their sum.
+LangChain reports the whole prompt in `input_tokens` with the cached part in
+`input_token_details`; `llm/usage.py` converts that to the keys below and a
+`UsageReporting` mixin on Langfuse's LangChain handler (`LangfuseUsageHandler`) hands them
+to the SDK (the SDK's own default names, such as `input_cache_read`, would not match
+Langfuse's price definitions).
+
+| `usage_details` key | Tokens |
+| --- | --- |
+| `input` | prompt tokens that were neither cache reads nor cache writes |
+| `output` | completion tokens (minus `output_reasoning_tokens` when reported) |
+| `cache_read_input_tokens`, `cache_creation_input_tokens` | Claude models (name contains `claude`/`anthropic`): cache hits / cache writes |
+| `input_cached_tokens` | other providers (OpenAI-style): cache hits (e.g. 17,903 prompt tokens with 17,817 cached are stored as `input` 86 + `input_cached_tokens` 17,817) |
+| `output_reasoning_tokens` | reasoning/thinking tokens, when the provider breaks them out |
+| `total` | sum of the buckets |
+
+Sources: `make_ollama` models report `prompt_eval_count` / `eval_count` (`input` / `output`,
+no cache); `ChatClaudeCLI` reports the `claude` CLI's `usage` (fresh input, cache reads and
+writes, output) and its `total_cost_usd`. Langfuse infers cost from the generation's `model`
+(and the model parameters the handler records) when a matching model definition has prices; it
+does not guess token counts. `cost_details` (`{"total": USD}`) is ingested only when the model
+reports a real cost, which today is the `claude` CLI; local Ollama models report none. A model
+name Langfuse has no definition for (the Qwen build, and recent Claude models on older Langfuse
+releases) shows tokens but no inferred cost until you add a model definition in Project
+Settings > Models. Independently of Langfuse, `agent.usage.summary()` adds up the same buckets
+and cost over all calls, including retries, and `simulate.py` prints it as `LLM usage:`.
+
+Prompt management: every prompt the model sees is a Jinja template file in
+`crystalvision/simulation/llm/templates/*.j2`; nothing is spelled out in
+Python. Each one can be replaced from Langfuse Prompts by the
+`production`-labelled version of the same name (all prefixed `crystalvision-`);
+the file is the fallback when Langfuse is off, has no such prompt, or the fetch
+fails or times out (3 s). A Langfuse version that does not parse or uses a
+variable the decision does not provide is skipped with a warning (the local
+template is used), so a bad edit cannot break a game.
+
+| Langfuse prompt (= file) | Role | Variables |
+| --- | --- | --- |
+| `crystalvision-system` | system message of every request: rules, reply format | none |
+| `crystalvision-state` | the acting seat's view of the game, rendered once per decision and passed to the prompts below as `state` | `turn`, `turn_owner`, `decision`, `combat`, `stack`, `you_summary`, `you_cp`, `you_hand`, `you_board`, `opponent_summary`, `opponent_seen_hand`, `opponent_board`, `card_text`, `events` |
+| `crystalvision-action` | user message: choose a legal action, reply `{"action": N}` | `state`, `actions`, `last_index` |
+| `crystalvision-payment` | user message: choose how to pay, reply `{"payment": N}` | `state`, `action`, `options`, `last_index` |
+| `crystalvision-choice` | user message: mid-effect choice (target, search, discard, ...), reply `{"choice": N}` | `state`, `header`, `source`, `options`, `last_index` |
+| `crystalvision-retry` | corrective user message after an unusable reply | `key`, `last_index`, `state` (unused by the local file) |
+
+The state is its own prompt so it can be tuned separately (for example ordered
+for prompt caching): `state_variables(game, seat)` formats plain facts from the
+engine (each a text block; optional ones such as `combat`, `stack`,
+`opponent_seen_hand`, `card_text`, `events` are empty strings), the `state`
+template arranges them, and the rendered text is passed as the `state` variable
+of `action`, `payment`, `choice` and `retry` (rendered once per decision; it
+shows up as its own `fftcg-state` run in the trace and the trace metadata names
+`state_prompt_version`). The local `retry` template does not repeat it (the
+history already holds it) but a Langfuse version may. It is subject to the
+reveal mode (`describe_state` renders the local file, for tests and debugging).
+`actions` / `options` the numbered `[N] ...` list, `action` the
+label of the action being paid for, `header` / `source` the engine's question
+and the asking card (`source` may be empty), `last_index` the highest valid
+number and `key` the reply key (`action`, `payment` or `choice`). Local files
+and Langfuse versions are LangChain `jinja2` prompt templates (rendered in
+LangChain's sandbox; a missing variable is an error), so a decision reads the same
+wherever its template came from. Use plain `{{variable}}` placeholders in the Langfuse
+editor; `{% if source %}...{% endif %}` also works (see `choice.j2`).
+
+`--seed-prompts` creates the missing prompts from the local files as text
+prompts labelled `production`, tagged `crystalvision`, `fftcg`, `llm-player`
+and `kind:<name>`, with the variable list in the prompt `config`. It never
+overwrites ones that exist (edits made in the UI survive); to iterate, create a
+new version in the UI and move the `production` label to it.
+`LLMAgent(system_prompt=...)` overrides the system prompt outright. Each
+generation links to the Langfuse version of its user template (through the chat
+prompt's `metadata["langfuse_prompt"]`, which the callback handler understands; the trace
+metadata also names `prompt`, `prompt_version`, `prompt_source` and
+`system_prompt_version`), so Langfuse can compare versions.
 
 ### Test coverage
 

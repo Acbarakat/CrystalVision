@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import secrets
-from argparse import ArgumentParser
+from argparse import ArgumentParser, BooleanOptionalAction
 from dataclasses import replace
 
 from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules
+from crystalvision.simulation.llm.agent import (
+    HISTORY_MAX_CHARS,
+    HISTORY_MAX_DECISIONS,
+    LLMChoiceError,
+)
+from crystalvision.simulation.llm.env import load_env
 
 
 def build_parser() -> ArgumentParser:
@@ -75,7 +81,130 @@ def build_parser() -> ArgumentParser:
             "(default 1; --human is player 1). Ignored with --reveal=all"
         ),
     )
+    parser.add_argument(
+        "--llm",
+        type=int,
+        choices=(1, 2),
+        default=None,
+        metavar="SEAT",
+        help=(
+            "Seat that an LLM player controls (1 or 2) through a local Ollama "
+            "server; the other seat stays random. An LLM failure stops the game "
+            "with an error unless --llm-fallback is given"
+        ),
+    )
+    parser.add_argument(
+        "--llm-backend",
+        choices=("ollama", "claude"),
+        default="ollama",
+        help=(
+            "Chat backend for --llm: a local Ollama server (default) or the "
+            "logged-in `claude` CLI"
+        ),
+    )
+    parser.add_argument(
+        "--llm-model",
+        default=None,
+        help=(
+            "Model for --llm (default: the project's Qwen4 IQ4_XS build on "
+            "Ollama, claude-haiku-5-5 on claude)"
+        ),
+    )
+    parser.add_argument(
+        "--ollama-host",
+        default=None,
+        help="Ollama server URL for --llm (default: OLLAMA_HOST or localhost:11434)",
+    )
+    parser.add_argument(
+        "--ollama-num-gpu",
+        type=int,
+        default=None,
+        help="GPU layers Ollama may use for --llm (lower it on CUDA out-of-memory)",
+    )
+    parser.add_argument(
+        "--ollama-num-ctx",
+        type=int,
+        default=8192,
+        help="Context window (options.num_ctx) for --llm (default: 8192)",
+    )
+    parser.add_argument(
+        "--llm-fallback",
+        action="store_true",
+        help=(
+            "Opt in: play a random legal move when the LLM fails (default: "
+            "raise and stop so failures are visible)"
+        ),
+    )
+    parser.add_argument(
+        "--llm-max-calls",
+        type=int,
+        default=None,
+        help="Stop asking the model after this many calls (random afterwards)",
+    )
+    parser.add_argument(
+        "--llm-history",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Chat mode for --llm, on by default: the conversation (legal "
+            "options and the model's replies) of every game turn so far is "
+            "kept as message history. N keeps only the last N game turns (the "
+            "current one included); 0 turns it off, so every call is a fresh "
+            "single turn"
+        ),
+    )
+    parser.add_argument(
+        "--llm-history-state",
+        action="store_true",
+        help=(
+            "Keep the full game state in past decisions of the history too "
+            "(more tokens; default: a short placeholder)"
+        ),
+    )
+    parser.add_argument(
+        "--llm-history-max-decisions",
+        type=int,
+        default=HISTORY_MAX_DECISIONS,
+        metavar="N",
+        help=(
+            "Safety bound: keep at most N past decisions of the history, oldest "
+            f"dropped first (default {HISTORY_MAX_DECISIONS}; 0 = no bound)"
+        ),
+    )
+    parser.add_argument(
+        "--llm-history-max-chars",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Safety bound: keep at most N characters of history, oldest "
+            f"decisions dropped first (default {HISTORY_MAX_CHARS} on claude, "
+            "twice --ollama-num-ctx on ollama; 0 = no bound)"
+        ),
+    )
+    parser.add_argument(
+        "--langfuse",
+        action=BooleanOptionalAction,
+        default=True,
+        help=(
+            "Trace the --llm player in Langfuse and fetch its prompts from "
+            "Langfuse Prompts (default: on; use --no-langfuse to opt out). "
+            "Needs LANGFUSE_PUBLIC_KEY/LANGFUSE_SECRET_KEY, LANGFUSE_HOST "
+            "defaults to http://localhost:3000; when Langfuse is not "
+            "configured or reachable the game runs untraced and says so"
+        ),
+    )
     return parser
+
+
+def _history_max_chars(args) -> int | None:
+    """The history character bound: explicit, or sized to the backend's context."""
+    if args.llm_history_max_chars is not None:
+        return args.llm_history_max_chars or None  # 0: no bound
+    if args.llm_backend == "ollama":  # ~4 characters per token, half the window
+        return min(HISTORY_MAX_CHARS, 2 * args.ollama_num_ctx)
+    return HISTORY_MAX_CHARS
 
 
 def _viewer_seat(parser: ArgumentParser, args) -> int | None:
@@ -113,6 +242,7 @@ def _start_showdown(game: Game) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env()  # a .env may hold LANGFUSE_* / OLLAMA_* (existing variables win)
     parser = build_parser()
     args = parser.parse_args(argv)
     viewer = _viewer_seat(parser, args)
@@ -132,7 +262,70 @@ def main(argv: list[str] | None = None) -> int:
         except KeyError as err:
             parser.error(f"Deck {name} references an unknown card: {err}")
 
+    if args.llm_history is not None and args.llm_history < 0:
+        parser.error("--llm-history must be >= 0")
+    if args.llm_history_max_decisions < 0 or (args.llm_history_max_chars or 0) < 0:
+        parser.error("--llm-history-max-decisions/-chars must be >= 0")
+    if args.llm is None and (
+        args.llm_history is not None
+        or args.llm_history_state
+        or args.llm_history_max_chars is not None
+    ):
+        parser.error("the --llm-history* options need --llm")
     agents = [RandomAgent(args.seed), RandomAgent(args.seed + 1)]
+    llm_agent = None
+    if args.llm is not None:
+        if args.human:
+            parser.error("--llm cannot be combined with --human")
+        from crystalvision.simulation.llm import (
+            ChatClaudeCLI,
+            LLMAgent,
+            make_ollama,
+        )
+
+        if args.llm_backend == "claude":
+            model = (
+                ChatClaudeCLI(model=args.llm_model)
+                if args.llm_model
+                else ChatClaudeCLI()
+            )
+        else:
+            model = make_ollama(
+                args.llm_model,
+                args.ollama_host,
+                num_gpu=args.ollama_num_gpu,
+                num_ctx=args.ollama_num_ctx,
+            )
+        tracer = False  # --no-langfuse
+        if args.langfuse:
+            from crystalvision.simulation.llm import default_tracer
+
+            tracer = default_tracer()
+            if not tracer.enabled:
+                print(
+                    "Langfuse tracing is not available (set LANGFUSE_PUBLIC_KEY "
+                    "and LANGFUSE_SECRET_KEY and start the server, or pass "
+                    "--no-langfuse); running untraced."
+                )
+            else:
+                tracer.start_session(
+                    seed=args.seed,
+                    decks=" vs ".join(args.decks),
+                    llm_seat=args.llm,
+                    backend=args.llm_backend,
+                )
+        llm_agent = LLMAgent(
+            model,
+            seed=args.seed + args.llm,
+            max_calls=args.llm_max_calls,
+            fallback=args.llm_fallback,
+            tracer=tracer,
+            history_turns=args.llm_history,
+            history_state=args.llm_history_state,
+            history_max_decisions=args.llm_history_max_decisions or None,
+            history_max_chars=_history_max_chars(args),
+        )
+        agents[args.llm - 1] = llm_agent
     if args.human and not args.pygame:
         agents[0] = HumanAgent()
 
@@ -146,6 +339,9 @@ def main(argv: list[str] | None = None) -> int:
         # hand but before the game begins, matching the legacy mode.
         auto_start=not ((args.pygame and args.human) or args.showdown),
     )
+    if llm_agent is not None:
+        # In-resolution choices (targets, searches, ...) go to the model too.
+        llm_agent.attach(game, args.llm - 1)
 
     if args.showdown:
         if not (args.pygame and args.human):
@@ -202,11 +398,25 @@ def main(argv: list[str] | None = None) -> int:
         if renderer is not None:
             renderer.render()
             renderer.tick()
+    except LLMChoiceError as err:
+        print(game.render())
+        print(f"LLM stats: {dict(llm_agent.stats)}")
+        if len(llm_agent.usage.summary()) > 1:
+            print(f"LLM usage: {llm_agent.usage.summary()}")
+        print(f"{err} (turn {game.state.turn}; use --llm-fallback to play on)")
+        return 2
     finally:
         if renderer is not None:
             renderer.close()
+        if llm_agent is not None:
+            llm_agent.tracer.flush()
 
     print(game.render())
+    if llm_agent is not None:
+        print(f"LLM stats: {dict(llm_agent.stats)} ({llm_agent.seconds:.1f}s in model)")
+        usage = llm_agent.usage.summary()
+        if len(usage) > 1:  # the backend reported tokens
+            print(f"LLM usage: {usage}")
     if game.state.draw:
         print("Draw")
     elif game.state.winner is not None:

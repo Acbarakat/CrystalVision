@@ -275,7 +275,7 @@ def action_label(game: Game, action: Action) -> str:
 
 
 class PygameUI:
-    """Play a game in a pygame window, one human seat and one random agent."""
+    """Play a game in a pygame window, one human seat and one agent seat."""
 
     def __init__(
         self,
@@ -291,6 +291,7 @@ class PygameUI:
         preview_height: int | None = None,
         reveal_all: bool | None = None,
         reveal_mode: str | None = None,
+        ai_agent=None,
     ) -> None:
         from ..render import resolve_reveal_mode
 
@@ -308,7 +309,9 @@ class PygameUI:
         # When set, human decisions come from this agent instead of input
         # (used by the headless tests and demos).
         self.choice_agent = choice_agent
-        self.ai = RandomAgent()
+        # Agent for the non-human seat: random unless one is supplied (e.g. an
+        # ``LLMAgent``); it must pay its own costs like ``RandomAgent.choose``.
+        self.ai = ai_agent if ai_agent is not None else RandomAgent()
         self.renderer = PygameRenderer(
             game,
             render_mode="human",
@@ -398,6 +401,12 @@ class PygameUI:
             return original_ex_burst_selector(game, player_index, card)
 
         game.ex_burst_selector = select_ex_burst
+
+        # LLM agents take over the in-resolution choices (targets, searches,
+        # discards, ...) for their own seat, on top of the hooks set above.
+        for agent, seat in ((choice_agent, human_player), (ai_agent, 1 - human_player)):
+            if hasattr(agent, "attach"):
+                agent.attach(game, seat)
 
     # ------------------------------------------------------------------
     # Drawing

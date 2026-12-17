@@ -8,6 +8,16 @@ import psutil
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 
 
+@pytest.fixture(autouse=True)
+def no_langfuse_credentials(monkeypatch):
+    """Tracing is on by default; keep every test offline whatever the shell has."""
+    for name in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    # a real .env (python-dotenv, see crystalvision/simulation/llm/env.py) must
+    # not put keys back
+    monkeypatch.setenv("CRYSTALVISION_LOAD_DOTENV", "0")
+
+
 @pytest.fixture(scope="session")
 def require_local_data():
     """Skip integration tests that need the gitignored local dataset."""
