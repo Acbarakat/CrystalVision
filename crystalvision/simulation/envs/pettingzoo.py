@@ -60,7 +60,7 @@ from pettingzoo.utils.agent_selector import AgentSelector
 import random
 from dataclasses import dataclass
 
-from ..engine.agents import RandomAgent
+from ..engine.agents import RandomAgent, mulligan_decider
 from ..engine.cards import Card
 from ..engine.abilities import ActivateAbility
 from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
@@ -518,14 +518,21 @@ class FFTCGAECEnv(AECEnv):
         self._party_pick = None
         self._party_options = []
         self._settled = None
+        mulligan_agents = (options or {}).get("mulligan")
         self.game = Game(
             self.decks,
             names=self.possible_agents,
             seed=self.seed,
             rules=self.rules,
             first_player=self.first_player,
+            auto_start=mulligan_agents is None,
             **selector_kwargs,
         )
+        if mulligan_agents is not None:
+            # Turn 0: each seat's agent keeps or replaces its opening hand
+            # (first player first); a seat whose agent cannot decide keeps.
+            self.game.play_mulligans(mulligan_decider(mulligan_agents))
+            self.game.start()
         self.agents = self.possible_agents[:]
         self.rewards = {agent: 0 for agent in self.agents}
         self._cumulative_rewards = {agent: 0 for agent in self.agents}

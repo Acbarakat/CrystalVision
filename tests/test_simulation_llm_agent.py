@@ -398,12 +398,14 @@ def test_fallback_agent_wraps_any_agent():
     assert good.fallbacks == 0
 
 
-def test_mulligan_decision_does_not_call_the_model():
+def test_mulligan_decision_is_the_models_not_a_rule():
     game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
-    model = ScriptedChatModel()
+    model = ScriptedChatModel(first_index)
     llm = LLMAgent(model)
-    assert llm.choose_mulligan(game, 0) in (True, False)
-    assert not model.calls
+    assert llm.choose_mulligan(game, 0) is False  # index 0: keep
+    assert (
+        len(model.calls) == 1
+    )  # the model was asked (see test_simulation_llm_mulligan)
 
 
 # --------------------------------------------------------------- Ollama backend
@@ -628,10 +630,10 @@ def test_pygame_ui_asks_the_choice_agent_for_the_mulligan(monkeypatch):
     from crystalvision.simulation.engine.ui import PygameUI
 
     game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=False)
-    llm = LLMAgent(ScriptedChatModel(), seed=1)
+    llm = LLMAgent(ScriptedChatModel(first_index), seed=1)
     ui = PygameUI(game, choice_agent=llm, ai_delay_ms=0, end_delay_ms=0)
     try:
-        assert ui._choose_mulligan(0) in (True, False)
+        assert ui._choose_mulligan(0) is False and llm.stats["mulligan_llm"] == 1
     finally:
         ui.renderer.pygame.quit()
 

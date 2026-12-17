@@ -375,9 +375,9 @@ class Game:
         self._mulligans = [False, False]
         self._started = False
         # (turn, target permanent, controller, source permanent, card code)
-        self.delayed_break_watches: list[
-            tuple[int, Permanent, int, Permanent, str]
-        ] = []
+        self.delayed_break_watches: list[tuple[int, Permanent, int, Permanent, str]] = (
+            []
+        )
         # "At the end of the turn, ..." delayed auto-abilities (CR 11.8.17,
         # 9.5.1.1): (turn, controller, source, Lua handler).
         self.end_of_turn_effects: list[tuple[int, int, Permanent | Card, object]] = []
@@ -417,6 +417,31 @@ class Game:
         player.hand.clear()
         player.draw(self.rules.starting_hand)
         self._mulligans[player_index] = True
+
+    @property
+    def mulliganed(self) -> tuple[bool, bool]:
+        """Per seat: whether it replaced its opening hand (public information)."""
+        return (self._mulligans[0], self._mulligans[1])
+
+    def play_mulligans(self, choose: Callable[[Game, int], bool]) -> tuple[bool, bool]:
+        """Turn 0: offer every seat its one mulligan, then leave the game unstarted.
+
+        The first-turn player decides first, then the other seat, and a seat
+        that answers ``True`` has its whole opening hand replaced
+        (:meth:`mulligan`). ``choose(game, seat)`` sees the game with the
+        earlier seat's decision already applied (see :attr:`mulliganed`). The
+        caller starts the game afterwards (:meth:`start`), once any other
+        pre-game setup is done. Returns :attr:`mulliganed`.
+        """
+        if self._started:
+            raise IllegalAction("Mulligan must happen before the first turn")
+        first = self.state.turn_player
+        for seat in (first, 1 - first):
+            if self._mulligans[seat]:
+                continue  # already used its one mulligan
+            if choose(self, seat):
+                self.mulligan(seat)
+        return self.mulliganed
 
     # ------------------------------------------------------------------
     # Queries

@@ -7,7 +7,11 @@ from argparse import ArgumentParser, BooleanOptionalAction
 from dataclasses import replace
 
 from crystalvision.simulation.decks import load_deck
-from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
+from crystalvision.simulation.engine.agents import (
+    HumanAgent,
+    RandomAgent,
+    mulligan_decider,
+)
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules
 from crystalvision.simulation.llm.agent import (
@@ -44,6 +48,18 @@ def build_parser() -> ArgumentParser:
         "--human",
         action="store_true",
         help="Play player 1 yourself; player 2 stays random",
+    )
+    parser.add_argument(
+        "--mulligan",
+        action=BooleanOptionalAction,
+        default=None,
+        help=(
+            "Turn 0: offer each player its one mulligan before the first turn "
+            "(the first player decides first; the --llm player's model decides "
+            "for its seat, random players follow the engine's rule). Default: "
+            "on with --llm, off otherwise so non-LLM games replay unchanged. "
+            "With --human --pygame the window always offers it"
+        ),
     )
     parser.add_argument(
         "--max-turns", type=int, default=100, help="Turn limit before a draw"
@@ -159,7 +175,7 @@ def build_parser() -> ArgumentParser:
         action="store_true",
         help=(
             "Keep the full game state in past decisions of the history too "
-            "(more tokens; default: a short placeholder)"
+            "(more tokens; default: a one-line note)"
         ),
     )
     parser.add_argument(
@@ -241,6 +257,16 @@ def _start_showdown(game: Game) -> None:
     game.start()
 
 
+def _report_llm_failure(game: Game, llm_agent, err: LLMChoiceError) -> int:
+    """Print how the LLM player failed (never hidden) and the exit code 2."""
+    print(game.render())
+    print(f"LLM stats: {dict(llm_agent.stats)}")
+    if len(llm_agent.usage.summary()) > 1:
+        print(f"LLM usage: {llm_agent.usage.summary()}")
+    print(f"{err} (turn {game.state.turn}; use --llm-fallback to play on)")
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     load_env()  # a .env may hold LANGFUSE_* / OLLAMA_* (existing variables win)
     parser = build_parser()
@@ -272,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
         or args.llm_history_max_chars is not None
     ):
         parser.error("the --llm-history* options need --llm")
+    if args.mulligan and args.human and not args.pygame:
+        parser.error("--mulligan with --human needs --pygame (it shows the dialogue)")
     agents = [RandomAgent(args.seed), RandomAgent(args.seed + 1)]
     llm_agent = None
     if args.llm is not None:
@@ -329,6 +357,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.human and not args.pygame:
         agents[0] = HumanAgent()
 
+    human_window = args.pygame and args.human  # its UI offers the mulligan itself
+    mulligans = not human_window and (
+        args.mulligan if args.mulligan is not None else llm_agent is not None
+    )
     game = Game(
         decks,
         names=args.decks,
@@ -337,17 +369,33 @@ def main(argv: list[str] | None = None) -> int:
         # defer starting so mulligans can be offered before turn 1
         # Defer the first draw so showdown damage is dealt after the opening
         # hand but before the game begins, matching the legacy mode.
-        auto_start=not ((args.pygame and args.human) or args.showdown),
+        auto_start=not (human_window or args.showdown or mulligans),
     )
     if llm_agent is not None:
         # In-resolution choices (targets, searches, ...) go to the model too.
         llm_agent.attach(game, args.llm - 1)
 
+    if mulligans:  # turn 0: keep or replace the opening hand, first player first
+        try:
+            taken = game.play_mulligans(mulligan_decider(agents))
+        except LLMChoiceError as err:
+            llm_agent.tracer.flush()
+            return _report_llm_failure(game, llm_agent, err)
+        print(
+            "Mulligan: "
+            + ", ".join(
+                f"{name} {'mulligans' if took else 'keeps'}"
+                for name, took in zip(args.decks, taken)
+            )
+        )
+
     if args.showdown:
-        if not (args.pygame and args.human):
+        if not human_window:
             _start_showdown(game)
         else:
             _deal_showdown_damage(game)
+    elif mulligans:
+        game.start()
 
     if args.pygame and args.human:
         from crystalvision.simulation.engine.ui import PygameUI
@@ -399,12 +447,7 @@ def main(argv: list[str] | None = None) -> int:
             renderer.render()
             renderer.tick()
     except LLMChoiceError as err:
-        print(game.render())
-        print(f"LLM stats: {dict(llm_agent.stats)}")
-        if len(llm_agent.usage.summary()) > 1:
-            print(f"LLM usage: {llm_agent.usage.summary()}")
-        print(f"{err} (turn {game.state.turn}; use --llm-fallback to play on)")
-        return 2
+        return _report_llm_failure(game, llm_agent, err)
     finally:
         if renderer is not None:
             renderer.close()

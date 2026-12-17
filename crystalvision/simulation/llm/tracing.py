@@ -12,8 +12,8 @@ runs with the local prompt. A Langfuse call that fails mid-game (server down,
 ...) logs one warning and disables tracing for the rest of the run: telemetry
 never ends a game.
 
-What is recorded, per model decision (``kind`` is ``action``, ``payment`` or
-``choice``): one trace (name ``fftcg-<kind>``) holding an ``agent``
+What is recorded, per model decision (``kind`` is ``action``, ``payment``,
+``choice`` or ``mulligan``): one trace (name ``fftcg-<kind>``) holding an ``agent``
 observation with the messages and game context as input/metadata and the
 chosen index and label as output. The model calls are LangChain runs reported by
 Langfuse's LangChain callback handler (:meth:`Tracer.callbacks`): a chain

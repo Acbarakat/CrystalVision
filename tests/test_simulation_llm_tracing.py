@@ -478,13 +478,16 @@ def test_flush_reaches_the_client():
 
 
 # --------------------------------------------------------------- prompts
+FOLDER = "crystalvision/llm-player/"
 REMOTE = {
-    "crystalvision-system": "REMOTE SYSTEM",
-    "crystalvision-state": "REMOTE STATE T{{turn}} {{you_summary}}",
-    "crystalvision-action": "REMOTE {{state}} | {{actions}} | max {{last_index}}",
-    "crystalvision-payment": "REMOTE PAY {{action}} {{options}} {{last_index}}",
-    "crystalvision-choice": "REMOTE {{header}}{% if source %} by {{source}}{% endif %}: {{options}}",
-    "crystalvision-retry": "REMOTE RETRY {{key}} {{last_index}}",
+    FOLDER + "history/system": "REMOTE SYSTEM",
+    FOLDER + "history/state": "REMOTE STATE T{{turn}} {{you_summary}}",
+    FOLDER + "shared/action": "REMOTE {{state}} | {{actions}} | max {{last_index}}",
+    FOLDER + "shared/payment": "REMOTE PAY {{action}} {{options}} {{last_index}}",
+    FOLDER
+    + "shared/choice": "REMOTE {{header}}{% if source %} by {{source}}{% endif %}: {{options}}",
+    FOLDER + "shared/mulligan": "REMOTE MULL {{going}} {{hand}} | {{options}}",
+    FOLDER + "shared/retry": "REMOTE RETRY {{key}} {{last_index}}",
 }
 
 
@@ -495,7 +498,7 @@ def test_prompts_come_from_langfuse_when_they_exist():
     llm.pick_index(game, game.legal_actions())
 
     assert llm.system_prompt == "REMOTE SYSTEM"
-    assert llm.prompts.ref("action").name == "crystalvision-action"
+    assert llm.prompts.ref("action").name == FOLDER + "shared/action"
     (generation,) = client.kinds("generation")
     system, user = generation["input"]
     assert system["content"] == "REMOTE SYSTEM"
@@ -504,8 +507,10 @@ def test_prompts_come_from_langfuse_when_they_exist():
     # linked to the user template's version
     assert generation["prompt"] is llm.prompts.ref("action").linked
     metadata = client.kinds("agent")[0]["metadata"]
-    assert metadata["prompt"] == "crystalvision-action"
-    assert metadata["prompt_source"] == "langfuse"
+    assert metadata["prompt"] == FOLDER + "shared/action"
+    assert (
+        metadata["prompt_source"] == "langfuse" and metadata["prompt_mode"] == "history"
+    )
     assert (
         metadata["prompt_version"] == "1" and metadata["system_prompt_version"] == "1"
     )
@@ -544,7 +549,7 @@ def test_missing_prompts_fall_back_to_the_local_templates():
     assert client.kinds("generation")[0]["prompt"] is None
     metadata = client.kinds("agent")[0]["metadata"]
     assert metadata["prompt_source"] == "local"
-    assert metadata["prompt"] == "crystalvision-action"
+    assert metadata["prompt"] == FOLDER + "shared/action"
 
 
 def test_prompt_fetch_error_falls_back_and_disables_tracing():
@@ -555,7 +560,7 @@ def test_prompt_fetch_error_falls_back_and_disables_tracing():
 
 
 def test_blank_remote_prompt_is_ignored():
-    client = FakeClient(prompts={"crystalvision-system": "   "})
+    client = FakeClient(prompts={FOLDER + "history/system": "   "})
     llm, _ = traced(client)
     assert llm.system_prompt == SYSTEM_PROMPT
 
@@ -563,9 +568,9 @@ def test_blank_remote_prompt_is_ignored():
 def test_unusable_remote_template_is_skipped_with_a_warning(caplog):
     client = FakeClient(
         prompts={
-            "crystalvision-action": "{{unknown_variable}} {{state}}",
-            "crystalvision-payment": "{% if %}",
-            "crystalvision-system": "REMOTE SYSTEM",
+            FOLDER + "shared/action": "{{unknown_variable}} {{state}}",
+            FOLDER + "shared/payment": "{% if %}",
+            FOLDER + "history/system": "REMOTE SYSTEM",
         }
     )
     llm, _ = traced(client)
@@ -587,9 +592,10 @@ def test_explicit_system_prompt_beats_langfuse():
 
 
 def test_prompt_names_are_prefixed_once():
-    assert tracing.prompt_name("system") == "crystalvision-system"
-    assert tracing.prompt_name("crystalvision-system") == "crystalvision-system"
-    assert tracing.SYSTEM_PROMPT_NAME == "crystalvision-system"
+    assert tracing.prompt_name("system") == FOLDER + "history/system"
+    assert tracing.prompt_name("system", "single") == FOLDER + "single/system"
+    assert tracing.prompt_name(FOLDER + "history/system") == FOLDER + "history/system"
+    assert tracing.SYSTEM_PROMPT_NAME == FOLDER + "history/system"
     assert tracing.PROMPT_LABEL == "production"
 
 
@@ -602,38 +608,60 @@ def test_prompt_is_fetched_by_label():
             return super().get_prompt(name, **kwargs)
 
     client = Client()
-    LangfuseTracer(client).get_prompt("system", "local")
+    LangfuseTracer(client).get_prompt("history/system", "local")
     ((name, kwargs),) = seen
-    assert name == "crystalvision-system"
+    assert name == FOLDER + "history/system"
     assert kwargs["label"] == "production" and kwargs["fallback"] == "local"
     assert kwargs["type"] == "text"
 
 
 def test_seed_prompts_creates_only_the_missing_ones_with_tags_and_variables():
-    client = FakeClient(prompts={"crystalvision-existing": "edited in the UI"})
+    existing = FOLDER + "shared/choice"
+    client = FakeClient(prompts={existing: "edited in the UI"})
     tracer = LangfuseTracer(client)
-    created = tracer.seed_prompts({"existing": "default", "action": "A {{state}}"})
+    created = tracer.seed_prompts(
+        {"shared/choice": "default", "shared/action": "A {{state}}"}
+    )
 
-    assert created == ["crystalvision-action"]
+    assert created == [FOLDER + "shared/action"]
     (call,) = client.created
-    assert call["name"] == "crystalvision-action" and call["prompt"] == "A {{state}}"
+    assert call["name"] == FOLDER + "shared/action" and call["prompt"] == "A {{state}}"
     assert call["labels"] == ["production"] and call["type"] == "text"
-    assert call["tags"] == ["crystalvision", "fftcg", "llm-player", "kind:action"]
-    assert call["config"] == {"variables": ["state", "actions", "last_index"]}
-    assert client.prompts["crystalvision-existing"] == "edited in the UI"
-    assert tracer.seed_prompts({"action": "A"}) == []  # idempotent
+    assert call["tags"] == [
+        "crystalvision",
+        "fftcg",
+        "llm-player",
+        "kind:action",
+        "mode:shared",
+    ]
+    assert call["config"] == {
+        "variables": ["state", "actions", "last_index"],
+        "mode": "shared",
+    }
+    assert client.prompts[existing] == "edited in the UI"
+    assert tracer.seed_prompts({"shared/action": "A"}) == []  # idempotent
 
 
 def test_seed_prompts_does_not_create_on_other_errors():
     client = FakeClient(fail_on="get_prompt")
     tracer = LangfuseTracer(client)
-    assert tracer.seed_prompts({"system": "S"}) == [] and client.created == []
+    assert tracer.seed_prompts({"history/system": "S"}) == [] and client.created == []
 
 
 def test_default_prompts_are_all_local_templates():
     prompts = tracing.default_prompts()
-    assert list(prompts) == ["system", "state", "action", "payment", "choice", "retry"]
-    assert prompts["system"] == SYSTEM_PROMPT
+    assert list(prompts) == [
+        "history/system",
+        "history/state",
+        "single/system",
+        "single/state",
+        "shared/action",
+        "shared/payment",
+        "shared/choice",
+        "shared/mulligan",
+        "shared/retry",
+    ]
+    assert prompts["history/system"] == SYSTEM_PROMPT
 
 
 def test_main_seeds_all_prompts(monkeypatch, capsys):
@@ -642,8 +670,11 @@ def test_main_seeds_all_prompts(monkeypatch, capsys):
     monkeypatch.setattr(tracing, "default_tracer", lambda refresh=False: tracer)
     assert tracing.main(["--seed-prompts"]) == 0
     out = capsys.readouterr().out
-    assert all(f"crystalvision-{name}" in out for name in tracing.default_prompts())
-    assert len(client.created) == 6 and client.flushed == 1
+    assert all(f"{FOLDER}{name}" in out for name in tracing.default_prompts())
+    assert len(client.created) == 9 and client.flushed == 1
+    assert {c["name"] for c in client.created} == {
+        FOLDER + name for name in tracing.default_prompts()
+    }
 
 
 # ------------------------------------------------------------ simulate CLI
@@ -787,7 +818,7 @@ def tracing_state_variables():
 
 
 def test_unusable_state_template_falls_back_to_the_local_one(caplog):
-    client = FakeClient(prompts={"crystalvision-state": "{{not_a_state_variable}}"})
+    client = FakeClient(prompts={FOLDER + "history/state": "{{not_a_state_variable}}"})
     llm, _ = traced(client)
     assert llm.prompts.ref("state").source == "local"
     game = real_game()

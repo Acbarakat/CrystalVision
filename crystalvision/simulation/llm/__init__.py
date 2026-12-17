@@ -6,8 +6,10 @@ from .agent import (
     LLMAgent,
     SeatedAgents,
     action_schema,
+    mulligan_decider,
     parse_action_index,
     play_aec,
+    play_mulligans,
 )
 from .backends import (
     DEFAULT_CLAUDE_MODEL,
@@ -42,6 +44,8 @@ __all__ = [
     "describe_state",
     "state_variables",
     "label_action",
+    "mulligan_decider",
     "parse_action_index",
     "play_aec",
+    "play_mulligans",
 ]

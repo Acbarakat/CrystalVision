@@ -1,0 +1,11 @@
+Opening hand (turn 0, before the first turn). You go {{going}}.
+{{hand}}{% if card_text %}
+
+{{card_text}}{% endif %}
+
+{% if opponent %}The opponent {{opponent}}.{% else %}The opponent decides after you.{% endif %}
+Keep these cards, or put the whole hand on the bottom of your deck and draw a new one (allowed once; the new hand stays).
+Options:
+{{options}}
+
+Choose one. Reply with only {"mulligan": N}, N from 0 to {{last_index}}.

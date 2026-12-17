@@ -20,15 +20,16 @@ from ..engine.cards import Card
 from ..engine.rules import Game
 from ..engine.state import Permanent
 from ..engine.ui import action_label, pass_hint, window_title
-from .prompts import local_template, render
+from .prompts import MODES, local_template, render
 
 KEYWORDS = ("Haste", "Brave", "First Strike", "Back Attack")
 REVEAL_MODES = ("forget", "persist", "all")
 
 # The system prompt (rules summary pinned to Comprehensive Rules v3.3, kept short
 # on purpose: the model sees it on every decision) is the local Jinja template
-# templates/system.j2; card text is added per card in play.
-SYSTEM_PROMPT = local_template("system")
+# templates/<mode>/system.j2; card text is added per card in play.
+SYSTEM_PROMPTS = {mode: local_template("system", mode) for mode in MODES}
+SYSTEM_PROMPT = local_template("system")  # the default (chat history) mode's
 
 
 def _element_text(elements) -> str:
@@ -98,9 +99,16 @@ def known_opponent_hand(game: Game, seat: int, reveal_mode: str) -> list[Card]:
     return []
 
 
-def _safe_log(game: Game, reveal_mode: str, limit: int) -> list[str]:
-    """The newest ``limit`` log entries, redacted like the board's log."""
-    entries = list(game.state.log[-limit:]) if limit > 0 else []
+def _safe_log(
+    game: Game, reveal_mode: str, limit: int, since: int | None = None
+) -> list[str]:
+    """The newest ``limit`` log entries, redacted like the board's log.
+
+    With ``since`` only the entries after the first ``since`` ones are
+    considered (the ones not yet shown to the seat).
+    """
+    log = game.state.log if since is None else game.state.log[since:]
+    entries = list(log[-limit:]) if limit > 0 else []
     try:
         from ..render import visible_log_entries
     except ImportError:  # pygame is not installed: hidden-info wording unknown
@@ -177,6 +185,7 @@ def state_variables(
     reveal_mode: str = "forget",
     log_lines: int = 10,
     card_text_chars: int = 400,
+    events_since: int | None = None,
 ) -> dict[str, object]:
     """The facts of the ``state`` prompt for ``seat``, as template variables.
 
@@ -186,6 +195,9 @@ def state_variables(
     are empty strings when absent. Contains only information that seat may
     know under ``reveal_mode``. ``log_lines`` bounds the recent-event list (0
     hides it); ``card_text_chars`` bounds each printed card text (0 omits it).
+    ``events_since`` (a count of log entries already shown to the seat) makes
+    ``events`` the entries logged after it instead of the latest ones; the
+    template supplies the heading, ``events`` is just the indented lines.
     """
     if reveal_mode not in REVEAL_MODES:
         raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
@@ -227,7 +239,7 @@ def state_variables(
             *(item.card for item in reversed(state.stack) if item.card is not None),
         ]
         text_lines = _card_text_lines(in_play, card_text_chars)
-    log = _safe_log(game, reveal_mode, log_lines)
+    log = _safe_log(game, reveal_mode, log_lines, events_since)
 
     return {
         "turn": state.turn,
@@ -250,21 +262,60 @@ def state_variables(
         "opponent_seen_hand": seen,
         "opponent_board": board(them),
         "card_text": "Card text:\n" + "\n".join(text_lines) if text_lines else "",
-        "events": (
-            "Recent events:\n" + "\n".join(f"  {entry}" for entry in log) if log else ""
+        "events": "\n".join(f"  {entry}" for entry in log),
+    }
+
+
+def mulligan_variables(
+    game: Game, seat: int, *, card_text_chars: int = 400
+) -> dict[str, object]:
+    """The facts of the ``mulligan`` prompt: ``seat``'s opening hand at turn 0.
+
+    Only what the seat may know: its own hand, whether it goes first and, for
+    the seat that decides second, whether the first seat took its mulligan
+    (public: the hand itself stays hidden). ``options`` lists the two answers
+    (0 keeps the hand, 1 replaces it).
+    """
+    state = game.state
+    hand = state.players[seat].hand
+    size = game.rules.starting_hand
+    first = state.turn_player == seat
+    text_lines = _card_text_lines(hand, card_text_chars) if card_text_chars > 0 else []
+    return {
+        "going": "first" if first else "second",
+        "hand": "Your opening hand:\n"
+        + "\n".join(f"  [{i}] {_card_summary(card)}" for i, card in enumerate(hand)),
+        "card_text": "Card text:\n" + "\n".join(text_lines) if text_lines else "",
+        "opponent": (
+            ""
+            if first
+            else (
+                "took a mulligan and drew a new hand"
+                if game.mulliganed[1 - seat]
+                else "kept their opening hand"
+            )
         ),
+        "options": (
+            "[0] Keep this hand\n"
+            f"[1] Mulligan: put all {len(hand)} cards on the bottom of your deck "
+            f"and draw {size} new cards"
+        ),
+        "last_index": 1,
     }
 
 
 def describe_state(game: Game, seat: int | None = None, **options) -> str:
     """Text view of ``game`` for ``seat`` (default: the seat to decide).
 
-    The local ``state`` template filled with :func:`state_variables` (same
-    keyword options: ``reveal_mode``, ``log_lines``, ``card_text_chars``). The
+    The local ``single`` mode ``state`` template filled with
+    :func:`state_variables` (same keyword options: ``reveal_mode``,
+    ``log_lines``, ``card_text_chars``). The
     agent renders the same template, possibly a Langfuse version of it, once
     per decision and passes the text to the action/payment/choice prompts.
     """
-    return render(local_template("state"), **state_variables(game, seat, **options))
+    return render(
+        local_template("state", "single"), **state_variables(game, seat, **options)
+    )
 
 
 def label_action(game: Game, action) -> str:

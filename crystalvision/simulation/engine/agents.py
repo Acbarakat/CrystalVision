@@ -89,6 +89,19 @@ class RandomAgent:
         return not any(card.cost == 0 for card in game.state.players[player_index].hand)
 
 
+def mulligan_decider(agents: Sequence):
+    """``choose(game, seat)`` for :meth:`Game.play_mulligans` from one agent per seat.
+
+    A seat whose agent has no ``choose_mulligan`` keeps its hand.
+    """
+
+    def choose(game, seat: int) -> bool:
+        decide = getattr(agents[seat], "choose_mulligan", None)
+        return bool(decide(game, seat)) if decide is not None else False
+
+    return choose
+
+
 class HumanAgent:
     """Prompt for an action on the terminal."""
 
