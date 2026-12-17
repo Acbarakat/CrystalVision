@@ -412,11 +412,23 @@ of one of the legal actions.
   `LLMAgent(model, fallback=True)` (or `fallback=<any agent>`),
   `--llm-fallback` on the CLI, or the generic `FallbackAgent` wrapper.
   Only one legal action? The model is not asked. `max_tokens`/`timeout` bound
-  each call; `agent.stats` counts `llm`/`forced`/`invalid`/`errors`/`failed`
+  each call; `agent.stats` counts `llm`/`forced`/`payment_llm`/`payment_forced`/`invalid`/`errors`/`failed`
   (and `fallback` when opted in); `agent.last_error` has the last reason.
-* **Payments and mulligans** are not model decisions: a seeded
-  `payment_agent` (default `RandomAgent`) pays (a random legal payment, like
-  the AEC env's base mode) and decides the mulligan.
+* **Payments are a model decision.** `PlayCard` / `ActivateAbility` are listed
+  without a payment; once chosen, the engine enumerates the legal payments
+  (`payment_options_for_action`) and, when there is more than one, the model
+  is asked a second question: the numbered options (cheapest first: fewest
+  cards lost, then least wasted CP; each spelled out as "dull Backup X for 1
+  Fire; discard 1-025C Squire [Fire Forward, cost 2] for 2 Fire; spend Fire,
+  Fire; 1 CP expires"), answered with `{"payment": N}`. A single legal payment
+  is applied with no call; an unusable reply is retried and raises like any
+  other decision. The engine stays authoritative: only its legal payments are
+  offered. `LLMAgent(payment_agent=RandomAgent(...))` or `llm_payments=False`
+  opts out; the mulligan stays a fixed rule (`choose_mulligan`).
+  In the PettingZoo env use `action_mode="base"` with `play_aec` (it routes the
+  env's payment to the paying seat's agent); `"payment"` mode lists every
+  payment as its own action and the shown list is cut at `max_actions`.
+  (`learning.harness.play_game` pays with the env's own random payment agent.)
 * **Seating.** `Game.play_out(agent)` drives both seats with one agent, so
   seat an LLM against another agent with
   `SeatedAgents([LLMAgent(model), RandomAgent(1)])`. The pygame UI takes

@@ -13,7 +13,12 @@ from crystalvision.simulation.engine.agents import RandomAgent
 from crystalvision.simulation.engine.cards import deck_cards
 from crystalvision.simulation.engine.rules import Game, GameRules
 from crystalvision.simulation.engine.state import Permanent
+from crystalvision.simulation.engine.abilities import ActivateAbility
 from crystalvision.simulation.llm.agent import is_legal_choice
+from crystalvision.simulation.llm.observation import (
+    describe_payment,
+    describe_payment_options,
+)
 from crystalvision.simulation.llm import (
     DEFAULT_OLLAMA_MODEL,
     BackendError,
@@ -42,10 +47,20 @@ def real_game(seed=3, max_turns=40):
     return Game(decks, seed=seed, rules=GameRules(max_turns=max_turns))
 
 
-def last_index(messages, _schema):
-    """A well-behaved model: always the last listed action."""
+def reply_key(schema):
+    """``"action"`` or ``"payment"``: the key a well-formed reply must use."""
+    return next(iter(schema["properties"]))
+
+
+def last_index(messages, schema):
+    """A well-behaved model: always the last listed action (or payment)."""
     listed = re.findall(r"^\[(\d+)\]", messages[-1]["content"], re.M)
-    return json.dumps({"action": max(int(n) for n in listed)})
+    return json.dumps({reply_key(schema): max(int(n) for n in listed)})
+
+
+def first_index(_messages, schema):
+    """A well-behaved model that always picks the first listed option."""
+    return json.dumps({reply_key(schema): 0})
 
 
 # ---------------------------------------------------------------- parsing
@@ -193,9 +208,9 @@ def test_every_prompt_is_hidden_information_safe():
     game = secret_game()
     seen = []
 
-    def spy(messages, _schema):
+    def spy(messages, schema):
         seen.append("\n".join(m["content"] for m in messages))
-        return '{"action": 0}'
+        return first_index(messages, schema)
 
     llm = LLMAgent(ScriptedChatModel(spy), seed=1)
     actions = game.legal_actions()
@@ -209,7 +224,7 @@ def test_every_prompt_is_hidden_information_safe():
 
 def test_llm_choice_is_a_legal_action_with_a_payment():
     game = real_game(seed=3)
-    llm = LLMAgent(ScriptedChatModel(['{"action": 0}']), seed=1)
+    llm = LLMAgent(ScriptedChatModel(first_index), seed=1)
     for _ in range(60):
         actions = game.legal_actions()
         chosen = llm.choose(game, actions)
@@ -377,7 +392,7 @@ def test_fallback_agent_wraps_any_agent():
         assert is_legal_choice(agent.choose(game, actions), actions)
         assert agent.fallbacks == 1
 
-    good = FallbackAgent(LLMAgent(ScriptedChatModel(['{"action": 0}'])), RandomAgent(1))
+    good = FallbackAgent(LLMAgent(ScriptedChatModel(first_index)), RandomAgent(1))
     assert is_legal_choice(good.choose(game, actions), actions)
     assert good.fallbacks == 0
 
@@ -546,9 +561,9 @@ def test_aec_payment_mode_actions_are_labelled_with_their_payment():
     env = make_env(action_mode="payment")
     seen = []
 
-    def spy(messages, _schema):
+    def spy(messages, schema):
         seen.append(messages[-1]["content"])
-        return '{"action": 0}'
+        return first_index(messages, schema)
 
     llm = LLMAgent(ScriptedChatModel(spy), seed=1)
     seat = env.possible_agents.index(env.agent_selection)
@@ -650,7 +665,7 @@ def test_simulate_cli_runs_an_llm_seat_offline(monkeypatch, capsys):
 
     monkeypatch.setattr(
         "crystalvision.simulation.llm.OllamaChatModel.complete",
-        lambda self, messages, *, schema=None: '{"action": 0}',
+        lambda self, messages, *, schema=None: first_index(messages, schema),
     )
     code = simulate.main(
         ["2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1", "--max-turns", "15"]
@@ -667,7 +682,8 @@ def test_simulate_cli_sends_num_gpu_and_num_ctx_to_ollama(monkeypatch, capsys):
 
     def fake_urlopen(request, timeout):
         sent.append(json.loads(request.data))
-        return FakeResponse({"message": {"content": '{"action": 0}'}})
+        reply = first_index(sent[-1]["messages"], sent[-1]["format"])
+        return FakeResponse({"message": {"content": reply}})
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     code = simulate.main(
@@ -783,9 +799,9 @@ def test_claude_cli_failures_raise_backend_error(monkeypatch, outcome):
 
 def test_llm_agent_plays_a_game_through_the_claude_backend_offline(monkeypatch):
     def run(argv, input, **_kwargs):
-        listed = re.findall(r"^\[(\d+)\]", input, re.M)
-        action = max(int(n) for n in listed)
-        return completed(json.dumps({"structured_output": {"action": action}}))
+        schema = json.loads(argv[argv.index("--json-schema") + 1])
+        reply = last_index([{"content": input}], schema)
+        return completed(json.dumps({"structured_output": json.loads(reply)}))
 
     monkeypatch.setattr("subprocess.run", run)
     game = real_game(seed=3, max_turns=25)
@@ -804,7 +820,10 @@ def test_simulate_cli_claude_backend(monkeypatch, capsys):
 
     def run(argv, input, **_kwargs):
         models.append(argv[argv.index("--model") + 1])
-        return completed(json.dumps({"structured_output": {"action": 0}}))
+        schema = json.loads(argv[argv.index("--json-schema") + 1])
+        return completed(
+            json.dumps({"structured_output": json.loads(first_index([], schema))})
+        )
 
     monkeypatch.setattr("subprocess.run", run)
     code = simulate.main(
@@ -813,3 +832,189 @@ def test_simulate_cli_claude_backend(monkeypatch, capsys):
     )  # fmt: skip
     assert code == 0 and "LLM stats" in capsys.readouterr().out
     assert set(models) == {"claude-haiku-5-5"}
+
+
+# ------------------------------------------------------- payment choice
+def payment_game():
+    """A turn-1 hand of Backups/Forwards where a play has several legal payments."""
+    game = Game([make_deck("A"), make_deck("B")], seed=1)
+    me = game.state.players[0]
+    me.hand = [
+        make_card("TARGET", cost=2, element="Fire"),
+        make_card("CHEAP1", cost=1, element="Fire"),
+        make_card("CHEAP2", cost=1, element="Fire"),
+        make_card("STRONG", cost=6, element="Fire", power=9000),
+    ]
+    me.backups = [
+        Permanent(make_card("BKA", card_type="Backup", element="Fire"), entered_turn=0),
+        Permanent(make_card("BKB", card_type="Backup", element="Fire"), entered_turn=0),
+    ]
+    return game, PlayCard(0)
+
+
+def test_payment_options_are_described_in_full_and_cheapest_first():
+    game, action = payment_game()
+    options = game.payment_options_for_action(action)
+    assert len(options) > 1
+    text, shown = describe_payment_options(game, action, options)
+
+    assert len(shown) == len(options)  # nothing legal is dropped
+    assert text.splitlines()[0].startswith("[0] dull Backup")  # no card lost first
+    assert "discard" in text and "STRONG" in text and "dull Backup Card BKA" in text
+    assert "spend Fire" in text
+    prices = [(len(p.discards), len(p.spent_cp)) for p in shown]
+    assert [p[0] for p in prices] == sorted(p[0] for p in prices)
+
+    cut, kept = describe_payment_options(game, action, options, max_options=2)
+    assert len(kept) == 2 and "more legal payments not shown" in cut
+    assert all(p in options for p in kept)
+    assert describe_payment(game, action, shown[0]) in text
+
+
+def test_model_is_asked_how_to_pay_and_its_choice_is_applied():
+    game, action = payment_game()
+    options = game.payment_options_for_action(action)
+    seen = []
+
+    def pick_last(messages, schema):
+        seen.append((messages, schema))
+        return last_index(messages, schema)
+
+    llm = LLMAgent(ScriptedChatModel(pick_last), seed=1)
+    paid = llm.choose_payment(game, action)
+
+    assert len(seen) == 1
+    messages, schema = seen[0]
+    prompt = messages[-1]["content"]
+    assert reply_key(schema) == "payment"
+    assert "You chose: Play TARGET" in prompt
+    assert "Now choose how to pay" in prompt and '{"payment": N}' in prompt
+    assert "[0] " in prompt and f"[{len(options) - 1}] " in prompt
+    assert '"payment"' in messages[0]["content"]  # system prompt explains it
+    assert paid.payment in options and game.can_pay_action(paid, paid.payment)
+    # The model picked the LAST (most expensive) option shown, not the first.
+    text, shown = describe_payment_options(game, action, options)
+    assert paid.payment == shown[-1] and paid.payment != shown[0]
+    assert llm.stats["payment_decisions"] == 1 and llm.stats["payment_llm"] == 1
+
+    first = LLMAgent(ScriptedChatModel(first_index), seed=1).choose_payment(
+        game, action
+    )
+    assert first.payment == shown[0]
+    game.apply(first)  # the engine accepts the chosen payment
+
+
+def test_every_choice_of_payment_is_selectable_and_legal():
+    game, action = payment_game()
+    _, shown = describe_payment_options(
+        game, action, game.payment_options_for_action(action)
+    )
+    for index, expected in enumerate(shown):
+        reply = json.dumps({"payment": index})
+        llm = LLMAgent(ScriptedChatModel([reply]), seed=1)
+        assert llm.choose_payment(game, action).payment == expected
+
+
+def test_single_legal_payment_is_applied_without_a_model_call():
+    game = Game([make_deck("A"), make_deck("B")], seed=1)
+    game.state.players[0].hand = [make_card("FREE", cost=0)]
+    model = ScriptedChatModel()
+    llm = LLMAgent(model, seed=1)
+    paid = llm.choose_payment(game, PlayCard(0))
+    assert not model.calls and llm.stats["payment_forced"] == 1
+    assert game.can_pay_action(paid, paid.payment)
+
+
+def test_unusable_payment_reply_raises_unless_fallback():
+    game, action = payment_game()
+    model = ScriptedChatModel(['{"action": 0}'])  # wrong key for a payment
+    llm = LLMAgent(model, seed=1)
+    with pytest.raises(LLMChoiceError, match="unusable reply"):
+        llm.choose_payment(game, action)
+    assert llm.stats["invalid"] == 2 and llm.stats["failed"] == 1
+    assert '{"payment": N}' in model.calls[1][0][-1]["content"]  # corrective retry
+
+    llm = LLMAgent(ScriptedChatModel(["junk"]), seed=1, fallback=True)
+    paid = llm.choose_payment(game, action)
+    assert game.can_pay_action(paid, paid.payment) and llm.stats["fallback"] == 1
+
+
+def test_payment_agent_opts_out_of_model_payments():
+    game, action = payment_game()
+    model = ScriptedChatModel()
+    llm = LLMAgent(model, seed=1, payment_agent=RandomAgent(4))
+    paid = llm.choose_payment(game, action)
+    assert not model.calls and game.can_pay_action(paid, paid.payment)
+    off = LLMAgent(model, seed=1, llm_payments=False)
+    assert game.can_pay_action(
+        *(lambda p: (p, p.payment))(off.choose_payment(game, action))
+    )
+    assert not model.calls
+
+
+def test_choose_asks_for_the_action_then_the_payment():
+    game, _ = payment_game()
+    actions = game.legal_actions()
+    plays = [i for i, a in enumerate(actions) if isinstance(a, PlayCard)]
+    keys = []
+
+    def script(messages, schema):
+        keys.append(reply_key(schema))
+        if reply_key(schema) == "action":
+            return json.dumps({"action": plays[0]})
+        return first_index(messages, schema)
+
+    llm = LLMAgent(ScriptedChatModel(script), seed=1)
+    chosen = llm.choose(game, actions)
+    assert keys == ["action", "payment"]
+    assert isinstance(chosen, PlayCard) and chosen.payment is not None
+
+
+def test_ability_payments_are_offered_to_the_model():
+    from crystalvision.simulation.engine.cards import load_card_database
+
+    black_mage = load_card_database().get("1-010C")  # Backup with an activated ability
+    game = Game([make_deck("A"), make_deck("B")], seed=1)
+    me = game.state.players[0]
+    me.hand = [make_card("H1")]
+    me.backups = [Permanent(black_mage, entered_turn=0)]
+    me.forwards = [Permanent(make_card("F1", power=3000), entered_turn=0)]
+    action = next(a for a in game.legal_actions() if isinstance(a, ActivateAbility))
+    options = game.payment_options_for_action(action)
+    assert options
+    assert describe_payment(game, action, options[0])
+
+    seen = []
+
+    def spy(messages, schema):
+        seen.append(messages[-1]["content"])
+        return first_index(messages, schema)
+
+    llm = LLMAgent(ScriptedChatModel(spy), seed=1)
+    paid = llm.choose_payment(game, action)
+    assert game.can_pay_action(paid, paid.payment)
+    assert (len(options) > 1) == bool(seen)
+    if seen:
+        assert "You chose: Activate 1-010C" in seen[0]
+
+
+def test_aec_base_mode_routes_payment_to_the_llm_seat():
+    from crystalvision.simulation.learning.policies import RandomPolicy
+
+    env = make_env(action_mode="base")
+    kinds = []
+
+    def script(messages, schema):
+        kinds.append(reply_key(schema))
+        text = messages[-1]["content"]
+        plays = re.findall(r"^\[(\d+)\] Play ", text, re.M)
+        if reply_key(schema) == "action" and plays:
+            return json.dumps({"action": int(plays[0])})  # play cards when possible
+        return last_index(messages, schema)
+
+    llm = LLMAgent(ScriptedChatModel(script), seed=1)
+    original = env.payment_agent
+    play_aec(env, [llm, RandomPolicy(2)], max_steps=3000)
+    assert env.game.over
+    assert "payment" in kinds and llm.stats["payment_llm"] > 0
+    assert env.payment_agent is original  # restored afterwards

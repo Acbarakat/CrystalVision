@@ -15,8 +15,7 @@ from __future__ import annotations
 from typing import Sequence
 
 from ..engine.abilities import ActivateAbility, has_keyword, plain_markup
-from ..engine.actions import Action, PlayCard
-from ..engine.agents import format_payment
+from ..engine.actions import Action, Payment, PlayCard
 from ..engine.cards import Card
 from ..engine.rules import Game
 from ..engine.state import Permanent
@@ -53,6 +52,11 @@ opponent's Forwards, deal damage to the player, keep your own Forwards safe, \
 develop Backups early, and block when an unblocked hit would be lethal.
 Reply with ONLY a JSON object of the form {{"action": <index>}}, where <index> \
 is the number of the chosen action. No other text.
+When you are asked how to pay for a card or ability, you get a numbered list of \
+the legal payments; reply with ONLY {{"payment": <index>}}. Paying is a real \
+decision: discarding a hand card costs you that card, so prefer dulling Backups \
+and discarding your least useful cards, keep strong Forwards and Summons in \
+hand, and avoid wasting CP.
 
 {RULES_SUMMARY}"""
 
@@ -301,12 +305,77 @@ def label_action(game: Game, action) -> str:
             return f"Declare party attack with {members}"
         label = action_label(game, action)
         if isinstance(action, (PlayCard, ActivateAbility)) and action.payment:
-            label += f" [pay: {format_payment(game, action, action.payment)}]"
+            label += f" [pay: {describe_payment(game, action, action.payment)}]"
         elif type(action).__name__ == "Pass":
             label += f" ({pass_hint(game)})"
         return label
     except (IndexError, ValueError, AttributeError):
         return repr(action)
+
+
+def _payer(game: Game, action) -> int:
+    if isinstance(action, ActivateAbility):
+        return action.source.player
+    return game.decision_player
+
+
+def describe_payment(game: Game, action, payment: Payment) -> str:
+    """One payment, spelled out: sources dulled/discarded/sacrificed and CP spent."""
+    player = game.state.players[_payer(game, action)]
+    parts = []
+
+    def hand_card(index: int) -> str:
+        card = player.hand[index]
+        return f"{card.code} {card.name} [{_element_text(card.elements)} {card.card_type}, cost {card.cost}]"
+
+    for index, element in zip(payment.backups, payment.backup_elements):
+        parts.append(f"dull Backup {player.backups[index].card.name} for 1 {element}")
+    for index, element in zip(payment.discards, payment.discard_elements):
+        parts.append(f"discard {hand_card(index)} for 2 {element}")
+    if payment.special_discard is not None:
+        parts.append(f"discard {hand_card(payment.special_discard)} (Special cost)")
+    if payment.cost_discard is not None:
+        parts.append(f"discard {hand_card(payment.cost_discard)} (ability cost)")
+    if payment.sacrifice_backup is not None:
+        name = player.backups[payment.sacrifice_backup].card.name
+        parts.append(f"put Backup {name} into the Break Zone (cost)")
+    if payment.spent_cp:
+        parts.append("spend " + ", ".join(payment.spent_cp))
+    made = len(payment.backups) + 2 * len(payment.discards)
+    if made > len(payment.spent_cp):
+        parts.append(f"{made - len(payment.spent_cp)} CP expires")
+    return "; ".join(parts) or "no payment needed"
+
+
+def payment_price(payment: Payment) -> tuple[int, int, int]:
+    """Sort key: fewest cards lost, then least wasted CP, then fewest Backups."""
+    lost = (
+        len(payment.discards)
+        + (payment.special_discard is not None)
+        + (payment.cost_discard is not None)
+        + (payment.sacrifice_backup is not None)
+    )
+    wasted = len(payment.backups) + 2 * len(payment.discards) - len(payment.spent_cp)
+    return lost, wasted, len(payment.backups)
+
+
+def describe_payment_options(
+    game: Game, action, options: Sequence[Payment], max_options: int = 40
+) -> tuple[str, list[Payment]]:
+    """Numbered legal payments (cheapest first) and the payments shown.
+
+    Indices are positions in the returned list. Only legal payments from the
+    engine are listed; past ``max_options`` the rest is cut with a note.
+    """
+    ordered = sorted(options, key=payment_price)  # stable: engine order breaks ties
+    shown = ordered[:max_options]
+    lines = [
+        f"[{index}] {describe_payment(game, action, payment)}"
+        for index, payment in enumerate(shown)
+    ]
+    if len(ordered) > len(shown):
+        lines.append(f"... {len(ordered) - len(shown)} more legal payments not shown")
+    return "\n".join(lines), shown
 
 
 def describe_actions(

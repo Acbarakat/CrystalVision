@@ -28,7 +28,9 @@ from .observation import (
     REVEAL_MODES,
     SYSTEM_PROMPT,
     describe_actions,
+    describe_payment_options,
     describe_state,
+    label_action,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,18 +39,19 @@ _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _JSON_OBJECT = re.compile(r"\{[^{}]*\}")
 
 
-def action_schema(count: int) -> dict:
-    """JSON schema of a valid reply: ``{"action": 0..count-1}``."""
+def action_schema(count: int, key: str = "action") -> dict:
+    """JSON schema of a valid reply: ``{key: 0..count-1}`` (``key`` is
+    ``"action"`` for a move and ``"payment"`` for how to pay)."""
     return {
         "type": "object",
         "properties": {
-            "action": {"type": "integer", "minimum": 0, "maximum": max(count - 1, 0)}
+            key: {"type": "integer", "minimum": 0, "maximum": max(count - 1, 0)}
         },
-        "required": ["action"],
+        "required": [key],
     }
 
 
-def parse_action_index(text: str, count: int) -> int | None:
+def parse_action_index(text: str, count: int, key: str = "action") -> int | None:
     """The chosen index in ``text``, or None when it is not a valid choice.
 
     Accepts ``{"action": 3}`` (also ``"3"`` or ``3.0``), the same object
@@ -65,7 +68,7 @@ def parse_action_index(text: str, count: int) -> int | None:
         candidates += _embedded_objects(text)
     for value in candidates:
         if isinstance(value, dict):
-            value = value.get("action")
+            value = value.get(key)
         index = _as_index(value)
         if index is not None and 0 <= index < count:
             return index
@@ -177,9 +180,17 @@ class LLMAgent:
         Opt-in substitute player used when the model fails (any agent, or
         ``True`` for ``RandomAgent(seed)``). Default None: no fallback, a
         failed decision raises :class:`LLMChoiceError` and is logged.
+    llm_payments:
+        Let the model choose how to pay (default True): when a PlayCard or
+        ActivateAbility has more than one legal payment, the engine's legal
+        payments are listed (cheapest first) and the model picks one with
+        ``{"payment": N}``. A single legal payment is applied without a call.
     payment_agent:
-        Chooses how costs are paid (``choose_payment``) and mulligans: these
-        are mechanical, not model decisions. Default ``RandomAgent(seed)``.
+        Opt out of model payments: when given, this agent chooses payments
+        (``choose_payment``) and ``llm_payments`` is ignored. Mulligans always
+        use a seeded ``RandomAgent`` rule (``choose_mulligan``).
+    max_payments:
+        Longest payment list shown (cheapest first; shown ones are legal).
     max_retries:
         Extra model calls after an unusable reply (default 1).
     max_calls / max_seconds:
@@ -199,6 +210,8 @@ class LLMAgent:
         *,
         fallback=None,
         payment_agent=None,
+        llm_payments: bool = True,
+        max_payments: int = 40,
         seed: int | None = None,
         reveal_mode: str = "forget",
         max_retries: int = 1,
@@ -219,6 +232,8 @@ class LLMAgent:
         self.payment_agent = (
             payment_agent if payment_agent is not None else RandomAgent(seed)
         )
+        self.llm_payments = llm_payments and payment_agent is None
+        self.max_payments = max_payments
         self.reveal_mode = reveal_mode
         self.max_retries = max(0, max_retries)
         self.max_calls = max_calls
@@ -245,7 +260,35 @@ class LLMAgent:
         return action
 
     def choose_payment(self, game: Game, action):
-        return self.payment_agent.choose_payment(game, action)
+        """``action`` with a legal payment, chosen by the model.
+
+        The engine lists the legal payments; one is applied directly, several
+        are shown to the model (cheapest first). Without ``llm_payments`` (or
+        with an explicit ``payment_agent``) the payment agent chooses.
+        """
+        if not self.llm_payments:
+            return self.payment_agent.choose_payment(game, action)
+        options = game.payment_options_for_action(action)
+        if not options:
+            raise ValueError(f"No legal payment available for {action!r}")
+        if len(options) == 1:
+            self.stats["payment_forced"] += 1
+            return replace(action, payment=options[0])
+        self.stats["payment_decisions"] += 1
+        try:
+            text, shown = describe_payment_options(
+                game, action, options, self.max_payments
+            )
+            messages = self._payment_messages(game, action, text, len(shown))
+        except Exception as err:  # noqa: BLE001
+            self.last_error = f"observation failed: {err!r}"
+            self._failed()
+            return self.payment_agent.choose_payment(game, action)
+        index = self._decide(messages, len(shown), "payment")
+        if index is None:  # only with an opt-in fallback
+            return self.payment_agent.choose_payment(game, action)
+        self.stats["payment_llm"] += 1
+        return replace(action, payment=shown[index])
 
     def choose_mulligan(self, game: Game, player_index: int) -> bool:
         return self.payment_agent.choose_mulligan(game, player_index)
@@ -291,8 +334,19 @@ class LLMAgent:
         except Exception as err:  # noqa: BLE001 - never let a view bug end a game
             self.last_error = f"observation failed: {err!r}"
             return self._failed()
-        schema = action_schema(shown)
-        for attempt in range(self.max_retries + 1):
+        index = self._decide(messages, shown, "action")
+        if index is not None:
+            self.stats["llm"] += 1
+        return index
+
+    def _decide(self, messages: list[dict], shown: int, key: str) -> int | None:
+        """Ask the model for ``{key: N}`` (N < ``shown``), retrying once.
+
+        Returns the index, or None with an opt-in fallback; otherwise a
+        failure raises :class:`LLMChoiceError` (see :meth:`_failed`).
+        """
+        schema = action_schema(shown, key)
+        for _attempt in range(self.max_retries + 1):
             if self._budget_spent():
                 self.stats["budget_exhausted"] += 1
                 self.last_error = (
@@ -311,9 +365,8 @@ class LLMAgent:
                 continue
             finally:
                 self.seconds += time.monotonic() - started
-            index = parse_action_index(reply, shown)
+            index = parse_action_index(reply, shown, key)
             if index is not None:
-                self.stats["llm"] += 1
                 return index
             self.last_error = f"unusable reply: {str(reply)[:80]!r}"
             logger.warning("LLM reply was not a valid choice: %s", self.last_error)
@@ -325,7 +378,7 @@ class LLMAgent:
                     "role": "user",
                     "content": (
                         f"That was not a valid choice. Reply with only "
-                        f'{{"action": N}} where N is an integer from 0 to {shown - 1}.'
+                        f'{{"{key}": N}} where N is an integer from 0 to {shown - 1}.'
                     ),
                 },
             ]
@@ -365,6 +418,27 @@ class LLMAgent:
             {"role": "user", "content": user},
         ]
 
+    def _payment_messages(
+        self, game: Game, action, options_text: str, shown: int
+    ) -> list[dict]:
+        seat = game.decision_player
+        state_text = describe_state(
+            game,
+            seat,
+            reveal_mode=self.reveal_mode,
+            log_lines=self.log_lines,
+            card_text_chars=self.card_text_chars,
+        )
+        user = (
+            f"{state_text}\n\nYou chose: {label_action(game, action)}\n"
+            f"Now choose how to pay. Legal payments, cheapest first:\n{options_text}\n\n"
+            f'Choose one. Reply with only {{"payment": N}}, N from 0 to {shown - 1}.'
+        )
+        return [
+            {"role": "system", "content": self.system_prompt},
+            {"role": "user", "content": user},
+        ]
+
 
 class SeatedAgents:
     """One agent per seat behind a single ``choose`` (for ``Game.play_out``).
@@ -389,15 +463,45 @@ class SeatedAgents:
         return self.agents[player_index].choose_mulligan(game, player_index)
 
 
+class _SeatPayments:
+    """Env ``payment_agent`` that asks the paying seat's own agent how to pay."""
+
+    def __init__(self, agents: Sequence, default) -> None:
+        self.agents = agents
+        self.default = default
+
+    def choose_payment(self, game: Game, action):
+        seat = (
+            action.source.player
+            if isinstance(action, ActivateAbility)
+            else game.decision_player
+        )
+        agent = self.agents[seat]
+        if hasattr(agent, "choose_payment"):
+            return agent.choose_payment(game, action)
+        return self.default.choose_payment(game, action)
+
+
 def play_aec(env, agents: Sequence, max_steps: int = 5000) -> int | None:
     """Play one reset AEC env (``FFTCGAECEnv``) to the end; return the winner.
 
     ``agents[seat]`` implements ``choose_index(env, seat)`` (``LLMAgent``,
-    ``RandomPolicy``, ...). The env is not reset here.
+    ``RandomPolicy``, ...). The env is not reset here. In ``action_mode="base"``
+    (recommended for LLMs: one action per play) the env pays for a chosen
+    PlayCard/ActivateAbility itself; here that payment is delegated to the
+    paying seat's agent when it has ``choose_payment`` (so an ``LLMAgent``
+    chooses how to pay) and to the env's own payment agent otherwise. In
+    ``"payment"`` mode every legal payment is already a separate action.
     """
+    original = env.payment_agent
+    if getattr(env, "action_mode", None) == "base":
+        env.payment_agent = _SeatPayments(agents, original)
     steps = 0
-    while not env.game.over and env.legal_actions and steps < max_steps:
-        seat = env.possible_agents.index(env.agent_selection)
-        env.step(agents[seat].choose_index(env, seat))
-        steps += 1
+    try:
+        while not env.game.over and env.legal_actions and steps < max_steps:
+            seat = env.possible_agents.index(env.agent_selection)
+            env.step(agents[seat].choose_index(env, seat))
+            steps += 1
+    finally:
+        env.payment_agent = original
     return env.game.state.winner
