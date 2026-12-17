@@ -5,18 +5,23 @@ Prompts are LangChain prompt templates (``template_format="jinja2"``): a
 message, optional ``conversation`` of earlier decisions, the kind's user
 template, optional ``history`` for the corrective retry) that is piped into the chat model. LangChain renders Jinja in a sandbox.
 
-There are two prompt *modes*, each a folder of the same seven prompts:
+There are two prompt *modes*, each a folder of prompts (``history`` has an eighth, ``news``):
 
 ``history``
     The default chat mode (``LLMAgent(history_turns=None | N)``): the seat's
-    earlier decisions are earlier messages of one conversation. Only the
-    newest user message carries the game state; earlier ones are rendered
-    with ``past=True``: a one-line header (turn and decision window), no
-    state and no reply-format footer, so nothing is repeated. The system
-    prompt explains that earlier option numbers have expired.
+    earlier decisions are earlier messages of one conversation, so a message
+    only carries what is *new* to it. The newest user message has the snapshot
+    of the game now (``state``), then the ``news``: events since the seat's
+    last decision and the text of cards not printed earlier in the
+    conversation. An earlier message is rendered with ``past=True``: a
+    one-line header (turn and decision window), its news and its options, with
+    no snapshot and no reply-format footer. A payment right after its action
+    reuses that action's message (same game state) instead of repeating it.
+    The system prompt explains this and that earlier option numbers expired.
 ``single``
-    One self-contained request per decision (``history_turns=0``): the state,
-    the options and the reply format are always in the one message.
+    One self-contained request per decision (``history_turns=0``): the state
+    (events and card text included), the options and the reply format are
+    always in the one message.
 
 Every prompt the model sees is a template file in ``templates/<mode>/*.j2``;
 nothing is spelled out in Python except the *variables* a decision fills in.
@@ -37,7 +42,9 @@ template / prompt       used for                               variables
 ``state``               the acting seat's view of the game,    turn, turn_owner, decision, combat, stack,
                         rendered once per decision             you_summary, you_cp, you_hand, you_board,
                                                                opponent_summary, opponent_seen_hand,
-                                                               opponent_board, card_text, events
+                                                               opponent_board (+ card_text, events: single)
+``news``                (history only) events and card text    events, card_text
+                        the conversation does not hold yet
 ``action``              pick one legal action                  state, actions, last_index
 ``payment``             pick how to pay for ``action``         state, action, options, last_index
 ``choice``              mid-effect choice (target, search...)  state, header, source, options, last_index
@@ -46,8 +53,8 @@ template / prompt       used for                               variables
 ``retry``               corrective message after a bad reply   key, last_index, state
 ======================  =====================================  ==============
 
-In ``history`` mode ``action``, ``payment`` and ``choice`` also take ``past``
-(true when the message is a remembered earlier decision), ``turn`` and
+In ``history`` mode ``action``, ``payment`` and ``choice`` also take ``news``,
+``past`` (true when the message is a remembered earlier decision), ``turn`` and
 ``decision`` (its header), and ``mulligan`` takes ``past``.
 
 The ``state`` prompt is rendered first (from
@@ -121,9 +128,13 @@ _SINGLE = {
     "mulligan": ("going", "hand", "card_text", "options", "last_index"),
     "retry": ("key", "last_index", "state"),
 }
-_PAST = ("past", "turn", "decision")  # history mode: a remembered decision
+_PAST = ("news", "past", "turn", "decision")  # history mode: news, remembered
+NEWS_VARIABLES = ("events", "card_text")  # what the conversation does not hold yet
 _HISTORY = {
     **_SINGLE,
+    # the snapshot of the game now; what is new to the conversation is ``news``
+    "state": tuple(v for v in STATE_VARIABLES if v not in NEWS_VARIABLES),
+    "news": NEWS_VARIABLES,
     "action": (*_SINGLE["action"], *_PAST),
     "payment": (*_SINGLE["payment"], *_PAST),
     "choice": (*_SINGLE["choice"], *_PAST),
@@ -135,7 +146,8 @@ VARIABLES: dict[str, tuple[str, ...]] = {
     for mode, kinds in (("history", _HISTORY), ("single", _SINGLE))
     for kind, variables in kinds.items()
 }
-KINDS = tuple(_SINGLE)  # the seven prompt kinds of every mode
+KINDS = tuple(_HISTORY)  # the eight prompt kinds of ``history`` mode
+SINGLE_KINDS = tuple(_SINGLE)  # ``single`` mode has no ``news`` prompt
 PROMPT_NAMES = tuple(VARIABLES)  # "<mode>/<kind>"
 DECISIONS = ("action", "payment", "choice", "mulligan")  # kinds that ask the model
 
@@ -235,7 +247,7 @@ class PromptRef:
 
 
 class PromptBook:
-    """The seven templates of one agent in one mode, each from Langfuse or disk.
+    """The templates of one agent in one mode, each from Langfuse or disk.
 
     ``mode`` is ``"history"`` (chat history across decisions, the default) or
     ``"single"`` (one self-contained request per decision); it picks the
@@ -257,7 +269,7 @@ class PromptBook:
             raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
         self.mode = mode
         self.refs: dict[str, PromptRef] = {}
-        for kind in KINDS:
+        for kind in KINDS if mode == "history" else SINGLE_KINDS:
             name = full_name(mode, kind)
             local = local_template(name)
             if kind == "system" and system_prompt is not None:
@@ -279,6 +291,11 @@ class PromptBook:
         self._state_chain = prompt_template(self.refs["state"].text) | RunnableLambda(
             lambda value: value.to_string(), name="state"
         )
+        self._news_chain = None  # only the history mode separates the news
+        if "news" in self.refs:
+            self._news_chain = prompt_template(self.refs["news"].text) | RunnableLambda(
+                lambda value: value.to_string().strip(), name="news"
+            )
 
     def variables(self, kind: str) -> tuple[str, ...]:
         """The variables the ``kind`` template of this mode takes."""
@@ -291,6 +308,11 @@ class PromptBook:
     def state_chain(self) -> Runnable:
         """Renders the ``state`` prompt: ``{state variables} -> state text``."""
         return self._state_chain
+
+    def news_chain(self) -> Runnable | None:
+        """Renders the ``news`` prompt (history mode; None in single mode):
+        ``{state variables} -> events and card text new to the conversation``."""
+        return self._news_chain
 
     def _chat_prompt(self, kind: str) -> ChatPromptTemplate:
         prompt = ChatPromptTemplate.from_messages(

@@ -6,7 +6,7 @@ When you are asked how to pay for a card or ability, you get a numbered list of 
 When a card effect asks you to choose (a target, a card, an Element, yes or no), you get a numbered list of the options; reply with ONLY {"choice": <index>}.
 Before turn 1 you are shown your opening hand and asked whether to keep it or mulligan; reply with ONLY {"mulligan": <index>}, where 0 keeps the hand and 1 mulligans.
 
-This is one continuous conversation about one game. Each earlier user message is a decision you already made (its options, not the game state) and the assistant message after it is your reply. Their numbers have expired: only the LAST user message is open, and it holds the current game state and the only valid numbers. Use the earlier messages to remember your plan and what you played, kept, paid and discarded, but never reuse an old number.
+This is one continuous conversation about one game, so each message only tells you what is NEW. Each earlier user message is a decision you already made (its news and options) and the assistant message after it is your reply. Its numbers have expired: only the LAST user message is open, and it holds the only valid numbers. The last message gives the current game state (board, hand, CP), then the news since your previous decision: new events, and the printed text of cards that have not appeared earlier in this conversation (look up a card's text in earlier messages). Use the earlier messages to remember your plan, what happened, and what you played, kept, paid and discarded, but never reuse an old number.
 
 Rules (FFTCG Comprehensive Rules v3.3), 1v1:
 - A turn: Active, Draw, Main 1, Attack, Main 2, End. Only the turn player attacks.

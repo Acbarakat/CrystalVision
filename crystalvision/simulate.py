@@ -324,12 +324,13 @@ def main(argv: list[str] | None = None) -> int:
                     "--no-langfuse); running untraced."
                 )
             else:
-                tracer.start_session(
+                session = tracer.start_session(
                     seed=args.seed,
                     decks=" vs ".join(args.decks),
                     llm_seat=args.llm,
                     backend=args.llm_backend,
                 )
+                print(f"Langfuse session: {session}")
         llm_agent = LLMAgent(
             model,
             seed=args.seed + args.llm,

@@ -672,6 +672,34 @@ def test_seed_prompts_creates_only_the_missing_ones_with_tags_and_variables():
     assert tracer.seed_prompts({"single/action": "A"}) == []  # idempotent
 
 
+def test_update_prompts_publishes_a_new_version_only_when_the_text_differs():
+    client = FakeClient(
+        prompts={
+            "crystalvision/history/action": "old text",
+            "crystalvision/history/state": "same",
+        }
+    )
+    tracer = LangfuseTracer(client)
+    wanted = {"history/action": "new", "history/state": "same", "history/news": "N"}
+    assert tracer.seed_prompts(wanted) == ["crystalvision/history/news"]  # create only
+    assert client.prompts["crystalvision/history/action"] == "old text"
+    updated = tracer.seed_prompts(wanted, update=True)
+    assert updated == ["crystalvision/history/action"]  # news is now up to date
+    assert client.prompts["crystalvision/history/action"] == "new"
+    assert tracer.seed_prompts(wanted, update=True) == []  # idempotent
+
+
+def test_main_update_prompts_flag(monkeypatch, capsys):
+    client = FakeClient(prompts={"crystalvision/history/system": "stale"})
+    tracer = LangfuseTracer(client)
+    monkeypatch.setattr(tracing, "default_tracer", lambda refresh=False: tracer)
+    assert tracing.main(["--seed-prompts"]) == 0
+    assert client.prompts["crystalvision/history/system"] == "stale"  # left alone
+    assert tracing.main(["--update-prompts"]) == 0
+    assert client.prompts["crystalvision/history/system"] == SYSTEM_PROMPT
+    assert "Created or updated prompts" in capsys.readouterr().out
+
+
 def test_seed_prompts_does_not_create_on_other_errors():
     client = FakeClient(fail_on="get_prompt")
     tracer = LangfuseTracer(client)
@@ -682,7 +710,8 @@ def test_default_prompts_are_all_local_templates():
     prompts = tracing.default_prompts()
     kinds = ["system", "state", "action", "payment", "choice", "mulligan", "retry"]
     assert list(prompts) == [
-        f"{mode}/{kind}" for mode in ("history", "single") for kind in kinds
+        *(f"history/{kind}" for kind in [*kinds, "news"]),
+        *(f"single/{kind}" for kind in kinds),
     ]
     assert prompts["history/system"] == SYSTEM_PROMPT
     assert prompts["single/system"] == local_template("single/system")
@@ -696,7 +725,7 @@ def test_main_seeds_all_prompts_into_both_folders(monkeypatch, capsys):
     assert tracing.main(["--seed-prompts"]) == 0
     out = capsys.readouterr().out
     assert all(f"crystalvision/{name}" in out for name in tracing.default_prompts())
-    assert len(client.created) == 14 and client.flushed == 1
+    assert len(client.created) == 15 and client.flushed == 1
     names = {call["name"] for call in client.created}
     assert {n.split("/")[1] for n in names} == {"history", "single"}
     assert all(call["labels"] == ["production"] for call in client.created)
@@ -730,7 +759,9 @@ def test_simulate_cli_traces_a_game_when_langfuse_is_configured(monkeypatch, cap
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
     assert run_cli() in (0, 1)
     assert created == [{"base_url": "http://localhost:3000"}]
-    assert "Langfuse tracing is not available" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Langfuse tracing is not available" not in out
+    assert "Langfuse session: fftcg-" in out  # where to find the game in Langfuse
 
 
 def test_simulate_cli_no_langfuse_opts_out_even_when_configured(monkeypatch, capsys):

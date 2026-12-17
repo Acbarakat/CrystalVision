@@ -520,11 +520,20 @@ the system prompt and the current prompt (so the prefix stays stable between
 calls): for each kept decision a user message, the action / payment /
 choice / mulligan prompt the model saw (legal actions, payment options or choice
 options, with the numbering) and an assistant message, its accepted reply as
-canonical JSON (`{"action": 3}`). The kept user message is the same prompt
-rendered with `past=True`: a one-line header (`[Earlier decision, turn 3: Main
-Phase 1. These numbers have expired.]`), the options, and no game state and no
-reply-format footer, so only the newest message carries the state and the
-instructions, and the history system prompt says that old numbers have expired. Actions, payments and engine choices all count, per
+canonical JSON (`{"action": 3}`). The history prompts are written for *new*
+information, because the old information is already in the conversation: the
+newest message carries the snapshot of the game now (`state`: turn, hand, CP,
+boards) and then the **news** (`news`): the events since this seat's previous
+decision (`New events:`; the first decision shows `Recent events:`) and the
+printed text of cards that no kept message has explained yet. A kept message is
+the same prompt rendered with `past=True`: a one-line header (`[Earlier
+decision, turn 3: Main Phase 1. These numbers have expired.]`), its news and its
+options, with no snapshot (it is outdated) and no reply-format footer. So an
+event or a card text appears once in the conversation; if the message that held
+it falls out of the history window or bounds, it is shown again. A payment that
+immediately follows its action (same game state) reuses the action's message
+(which keeps its snapshot while it is the newest) and only adds the payment
+options. Single-turn mode has none of this: every request is self-contained. Actions, payments and engine choices all count, per
 seat; rejected replies, corrective retries and failed decisions are not kept,
 and the history is dropped when a different game starts (or
 `agent.reset_history()`). Past user messages omit the game state, since the
@@ -675,11 +684,15 @@ Prompt management: every prompt the model sees is a Jinja template file in
 out in Python. There are two **modes**, each its own folder of the same seven
 prompts, because the two ways of calling the model need different wording:
 
-* `history` (the default chat mode): the system prompt explains that the
-  conversation holds earlier decisions whose numbers have expired; only the
-  newest user message carries the game state and the reply format, earlier ones
-  are rendered with `past=True` (a header with the turn and decision window, the
-  options, no state, no footer); the retry points at "the latest options".
+* `history` (the default chat mode): written for new information, since the old
+  is in the conversation. The system prompt explains that earlier decisions'
+  numbers have expired and that each message only adds news; only the newest
+  user message carries the game-state snapshot and the reply format, with the
+  `news` prompt (new events, unseen card text) after it; earlier ones are
+  rendered with `past=True` (a header with the turn and decision window, their
+  news, the options; no snapshot, no footer); the retry points at "the latest
+  options". `state` here is the snapshot only; `events` and `card_text` moved to
+  the `news` prompt.
 * `single` (`--llm-history 0` / `history_turns=0`): one self-contained request
   per decision; the state, options and reply format are always in the message.
 
@@ -697,10 +710,11 @@ local template is used), so a bad edit cannot break a game. The earlier flat
 | Prompt (`<mode>/` folder = file) | Role | Variables |
 | --- | --- | --- |
 | `system` | system message of every request: rules, reply format | none |
-| `state` | the acting seat's view of the game, rendered once per decision and passed to the prompts below as `state` | `turn`, `turn_owner`, `decision`, `combat`, `stack`, `you_summary`, `you_cp`, `you_hand`, `you_board`, `opponent_summary`, `opponent_seen_hand`, `opponent_board`, `card_text`, `events` |
-| `action` | user message: choose a legal action, reply `{"action": N}` | `state`, `actions`, `last_index` (`history` also: `past`, `turn`, `decision`) |
-| `payment` | user message: choose how to pay, reply `{"payment": N}` | `state`, `action`, `options`, `last_index` (`history` also: `past`, `turn`, `decision`) |
-| `choice` | user message: mid-effect choice (target, search, discard, ...), reply `{"choice": N}` | `state`, `header`, `source`, `options`, `last_index` (`history` also: `past`, `turn`, `decision`) |
+| `state` | the acting seat's view of the game, rendered once per decision and passed to the prompts below as `state` | `turn`, `turn_owner`, `decision`, `combat`, `stack`, `you_summary`, `you_cp`, `you_hand`, `you_board`, `opponent_summary`, `opponent_seen_hand`, `opponent_board` (and, in `single` only, `card_text`, `events`) |
+| `news` | `history` only: events since the seat's last decision and card text not yet in the conversation, passed to the prompts below as `news` | `events`, `card_text` |
+| `action` | user message: choose a legal action, reply `{"action": N}` | `state`, `actions`, `last_index` (`history` also: `news`, `past`, `turn`, `decision`) |
+| `payment` | user message: choose how to pay, reply `{"payment": N}` | `state`, `action`, `options`, `last_index` (`history` also: `news`, `past`, `turn`, `decision`) |
+| `choice` | user message: mid-effect choice (target, search, discard, ...), reply `{"choice": N}` | `state`, `header`, `source`, `options`, `last_index` (`history` also: `news`, `past`, `turn`, `decision`) |
 | `mulligan` | user message at turn 0: keep or mulligan the opening hand, reply `{"mulligan": N}` (no `state`: the game has not started) | `going`, `hand`, `card_text`, `options`, `last_index` (`history` also: `past`) |
 | `retry` | corrective user message after an unusable reply | `key`, `last_index`, `state` (unused by the local files) |
 
@@ -724,12 +738,14 @@ LangChain's sandbox; a missing variable is an error), so a decision reads the sa
 wherever its template came from. Use plain `{{variable}}` placeholders in the Langfuse
 editor; `{% if source %}...{% endif %}` also works (see `choice.j2`).
 
-`--seed-prompts` creates the missing prompts (all 14, both folders) from the
+`--seed-prompts` creates the missing prompts (all 15: 8 in `history`, 7 in `single`) from the
 local files as text prompts labelled `production`, tagged `crystalvision`,
 `fftcg`, `llm-player`, `mode:<history|single>` and `kind:<kind>`, with the
 mode, kind and variable list in the prompt `config`. It never
 overwrites ones that exist (edits made in the UI survive); to iterate, create a
-new version in the UI and move the `production` label to it.
+new version in the UI and move the `production` label to it, or run
+`--update-prompts`, which publishes a new `production` version of every prompt
+whose text differs from the local file (so it overwrites UI edits).
 `LLMAgent(system_prompt=...)` overrides the system prompt outright. Each
 generation links to the Langfuse version of its user template (through the chat
 prompt's `metadata["langfuse_prompt"]`, which the callback handler understands; the trace

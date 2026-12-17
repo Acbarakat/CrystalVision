@@ -16,12 +16,15 @@ from crystalvision.simulation.llm.prompts import (
 
 MODES = ("history", "single")
 KINDS = ("system", "state", "action", "payment", "choice", "mulligan", "retry")
+HISTORY_KINDS = (*KINDS, "news")  # only chat mode separates what is new
 
 
 def test_every_prompt_has_a_template_file_in_its_mode_folder_and_no_stray_files():
     files = {f"{path.parent.name}/{path.stem}" for path in PROMPT_DIR.rglob("*.j2")}
     assert files == set(PROMPT_NAMES) == set(VARIABLES)
-    assert set(PROMPT_NAMES) == {f"{mode}/{kind}" for mode in MODES for kind in KINDS}
+    assert set(PROMPT_NAMES) == {f"history/{kind}" for kind in HISTORY_KINDS} | {
+        f"single/{kind}" for kind in KINDS
+    }
     assert not list(PROMPT_DIR.glob("*.j2"))  # nothing outside a mode folder
 
 
@@ -95,7 +98,7 @@ def test_mulligan_prompt_shows_the_opening_hand_and_two_options():
 
 
 def test_history_templates_do_not_repeat_state_or_the_reply_format_when_past():
-    base = dict(state="STATE", turn=3, decision="Main Phase 1", last_index=1)
+    base = dict(state="STATE", news="", turn=3, decision="Main Phase 1", last_index=1)
     action = dict(actions="[0] a\n[1] b", **base)
     current = render(local_template("history/action"), past=False, **action)
     assert current == (
@@ -121,6 +124,43 @@ def test_history_templates_do_not_repeat_state_or_the_reply_format_when_past():
     assert "Effect asking: Card" in past_pick and "Reply with only" not in past_pick
     with_state = render(local_template("history/action"), past=True, **action)
     assert with_state.index("STATE") > with_state.index("Earlier decision")
+
+
+def test_history_news_is_kept_in_the_remembered_message_and_state_is_not():
+    news = "New events:\n  [turn 2] X\n\nCard text:\n  1-001H Cid: text"
+    base = dict(
+        state="", news=news, turn=3, decision="Main", actions="[0] a", last_index=0
+    )
+    remembered = render(local_template("history/action"), past=True, **base)
+    assert remembered == (
+        "[Earlier decision, turn 3: Main. These numbers have expired.]\n\n"
+        f"{news}\n\nLegal actions:\n[0] a"
+    )
+    current = render(
+        local_template("history/action"), past=False, **{**base, "state": "STATE"}
+    )
+    assert current.startswith(f"STATE\n\n{news}\n\nLegal actions:")
+
+
+def test_news_template_lists_events_then_unseen_card_text():
+    news = local_template("history/news")
+    both = render(news, events="EVENTS", card_text="TEXT")
+    assert both == "EVENTS\n\nTEXT"
+    assert render(news, events="EVENTS", card_text="").strip() == "EVENTS"
+    assert render(news, events="", card_text="TEXT").strip() == "TEXT"
+    assert render(news, events="", card_text="").strip() == ""
+    chain = PromptBook().news_chain()
+    assert chain.invoke({"events": "E", "card_text": ""}) == "E"  # stripped
+    assert PromptBook(mode="single").news_chain() is None
+
+
+def test_history_state_is_the_snapshot_and_single_state_keeps_everything():
+    snapshot = set(VARIABLES["history/state"])
+    assert snapshot == set(prompts.STATE_VARIABLES) - {"events", "card_text"}
+    assert set(VARIABLES["history/news"]) == {"events", "card_text"}
+    assert set(VARIABLES["single/state"]) == set(prompts.STATE_VARIABLES)
+    assert "events" not in local_template("history/state")
+    assert "events" in local_template("single/state")
 
 
 def test_history_retry_points_at_the_latest_options():
@@ -152,7 +192,7 @@ def test_values_are_not_re_rendered_or_escaped():
     assert out == "{{ evil }} <b>{% raw %}"
 
 
-HISTORY_EXTRA = dict(past=False, turn=1, decision="Main Phase 1")
+HISTORY_EXTRA = dict(past=False, news="", turn=1, decision="Main Phase 1")
 
 
 def test_chat_prompts_require_their_variables_and_unsafe_templates_are_errors():
@@ -258,6 +298,7 @@ def test_prompt_book_uses_the_tracer_version_when_it_is_usable():
     book = PromptBook(Tracer(), system_prompt="SYS", mode="single")
     # only its own folder; the explicit system prompt is not fetched
     assert asked == [f"single/{kind}" for kind in KINDS if kind != "system"]
+    assert not PromptBook(mode="single").refs.keys() & {"news"}
     assert book.system == "SYS" and book.ref("system").linked is None
     assert book.render("action", state="a", actions="b", last_index=2) == "T a b 2"
     assert book.ref("action").source == "langfuse"
@@ -303,8 +344,7 @@ def test_state_is_its_own_prompt_rendered_from_documented_facts():
 
     game = real_game()
     facts = state_variables(game, 0)
-    assert set(facts) == set(VARIABLES["history/state"]) == set(prompts.STATE_VARIABLES)
-    assert set(VARIABLES["single/state"]) == set(prompts.STATE_VARIABLES)
+    assert set(facts) == set(VARIABLES["single/state"]) == set(prompts.STATE_VARIABLES)
     assert facts["turn"] == 1 and facts["turn_owner"] == "your"
     assert facts["you_summary"].startswith("YOU (")
     assert facts["opponent_summary"].endswith(
@@ -316,7 +356,9 @@ def test_state_is_its_own_prompt_rendered_from_documented_facts():
         text = PromptBook(mode=mode).state_chain().invoke(facts)
         assert text == render(local_template(f"{mode}/state"), **facts)
         assert text.splitlines()[0] == "Turn 1; it is your turn."
-    assert describe_state(game, 0) == text
+    assert describe_state(game, 0) == text  # single: the whole view, news included
+    history = PromptBook().state_chain().invoke(facts)
+    assert "Recent events" not in history and "Recent events" in text
 
 
 def test_state_text_is_passed_to_the_other_prompts_as_a_variable():
@@ -325,6 +367,9 @@ def test_state_text_is_passed_to_the_other_prompts_as_a_variable():
             assert "state" in VARIABLES[f"{mode}/{kind}"]
         assert "state" not in VARIABLES[f"{mode}/system"]
         assert "state" not in VARIABLES[f"{mode}/mulligan"]  # turn 0: no state
+    for kind in ("action", "payment", "choice"):
+        assert "news" in VARIABLES[f"history/{kind}"]
+        assert "news" not in VARIABLES[f"single/{kind}"]
     book = PromptBook()
     values = dict(state="THE STATE", actions="[0] x", last_index=0, **HISTORY_EXTRA)
     messages = book.chat_prompt("action").invoke(values).to_messages()

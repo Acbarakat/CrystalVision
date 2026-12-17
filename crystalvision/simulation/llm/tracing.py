@@ -166,8 +166,9 @@ class Tracer:
         ``crystalvision/`` folder) from Langfuse, else ``fallback``."""
         return PromptRef(fallback, name=prompt_name(name))
 
-    def seed_prompts(self, defaults: dict[str, str]) -> list[str]:
-        """Create prompts missing in Langfuse (nothing when disabled)."""
+    def seed_prompts(self, defaults: dict[str, str], update: bool = False) -> list[str]:
+        """Create (or with ``update`` revise) prompts in Langfuse (nothing when
+        disabled)."""
         return []
 
     def flush(self) -> None:
@@ -329,18 +330,23 @@ class LangfuseTracer(Tracer):
             return PromptRef(fallback, name=full)
         return PromptRef(text, fetched, full)
 
-    def seed_prompts(self, defaults: dict[str, str]) -> list[str]:
+    def seed_prompts(self, defaults: dict[str, str], update: bool = False) -> list[str]:
         """Create (label ``production``, project tags, variables in ``config``)
         the prompts Langfuse does not have yet.
 
         Existing prompts are left alone, so edits made in the Langfuse UI are
-        never overwritten. Returns the names created.
+        never overwritten, unless ``update`` is true: then an existing prompt
+        whose ``production`` text differs from the local file gets a new
+        version (the old ones stay in Langfuse's history). Returns the names
+        created or updated.
         """
-        created: list[str] = []
+        changed: list[str] = []
         for name, text in defaults.items():
             full = prompt_name(name)
-            existing = self._guard(lambda full=full: self._exists(full))
-            if existing is None or existing:
+            current = self._guard(lambda full=full: self._current(full))
+            if current is None:  # a Langfuse error: do nothing for this prompt
+                continue
+            if current[0] and not (update and current[1] != text):
                 continue
             if (
                 self._guard(
@@ -355,13 +361,13 @@ class LangfuseTracer(Tracer):
                 )
                 is not None
             ):
-                created.append(full)
-        return created
+                changed.append(full)
+        return changed
 
-    def _exists(self, full_name: str) -> bool:
-        """Whether ``full_name`` has a ``production`` version on the server."""
+    def _current(self, full_name: str) -> tuple[bool, str | None]:
+        """``(exists, text)`` of the ``production`` version of ``full_name``."""
         try:
-            self.client.get_prompt(
+            fetched = self.client.get_prompt(
                 full_name,
                 label=PROMPT_LABEL,
                 type="text",
@@ -369,8 +375,8 @@ class LangfuseTracer(Tracer):
                 fetch_timeout_seconds=PROMPT_FETCH_TIMEOUT,
             )
         except NotFoundError:  # 404: absent; other errors (network, auth) propagate
-            return False
-        return True
+            return (False, None)
+        return (True, getattr(fetched, "prompt", None))
 
     def flush(self) -> None:
         self._guard(self.client.flush)
@@ -433,6 +439,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"'{PROMPT_PREFIX}single/*' prompts with label '{PROMPT_LABEL}'"
         ),
     )
+    parser.add_argument(
+        "--update-prompts",
+        action="store_true",
+        help=(
+            "also publish a new 'production' version of the prompts that exist "
+            "but differ from the local files (overwrites edits made in the UI)"
+        ),
+    )
     args = parser.parse_args(argv)
     load_env()
     tracer = default_tracer(refresh=True)
@@ -444,9 +458,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
     print("Langfuse connection OK")
-    if args.seed_prompts:
-        created = tracer.seed_prompts(default_prompts())
-        print(f"Created prompts: {created or 'none (already present)'}")
+    if args.seed_prompts or args.update_prompts:
+        created = tracer.seed_prompts(default_prompts(), update=args.update_prompts)
+        print(f"Created or updated prompts: {created or 'none (already present)'}")
         tracer.flush()
     return 0
 

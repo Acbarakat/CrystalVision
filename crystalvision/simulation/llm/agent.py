@@ -17,7 +17,7 @@ import re
 import time
 from collections import Counter, deque
 from dataclasses import replace
-from typing import Any, Sequence
+from typing import Any, NamedTuple, Sequence
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
@@ -49,6 +49,26 @@ HISTORY_MAX_CHARS = 100000
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _JSON_OBJECT = re.compile(r"\{[^{}]*\}")
+
+
+class Remembered(NamedTuple):
+    """One decision kept in a seat's chat history."""
+
+    turn: int  # game turn it was made in (0: the mulligan)
+    prompt: str  # the user message as remembered (no outdated game state)
+    reply: str  # the accepted reply, as canonical JSON
+    kind: str  # action, payment, choice or mulligan
+    full: str | None  # the same message with the game state, an action's only
+    log_end: int  # game-log length when decided: later events are news
+    codes: frozenset  # card codes whose text this message printed
+
+
+class StateInputs(dict):
+    """Variables of the ``state`` prompt, plus what the conversation will hold
+    once the decision is remembered (see :class:`Remembered`)."""
+
+    log_end: int = 0
+    codes: set = frozenset()
 
 
 def action_schema(count: int, key: str = "action") -> dict:
@@ -323,7 +343,7 @@ class LLMAgent:
         self.history_state = history_state
         self.history_max_decisions = history_max_decisions
         self.history_max_chars = history_max_chars
-        # seat -> kept (game turn, prompt, reply) decisions, oldest first
+        # seat -> kept (:class:`Remembered`) decisions, oldest first
         self._memory: dict[int, deque] = {}
         self._memory_game: Game | None = None
         if tracer is None:
@@ -435,6 +455,7 @@ class LLMAgent:
             player_index,
             lambda: ["keep", "mulligan"],
             {"going": variables["going"], "hand": " ".join(hand)},
+            shown_codes=set(hand) if variables["card_text"] else (),
         )
         if index is None:  # only with an opt-in fallback
             return self._fallback_mulligan(game, player_index)
@@ -563,6 +584,7 @@ class LLMAgent:
         seat: int | None = None,
         labels=None,
         extra: dict | None = None,
+        shown_codes: Sequence[str] = (),
     ) -> int | None:
         """Ask the model for ``{key: N}`` (N < ``shown``), retrying once.
 
@@ -574,14 +596,36 @@ class LLMAgent:
         with an opt-in fallback; otherwise a failure raises
         :class:`LLMChoiceError` (see :meth:`_failed`). With an enabled tracer
         the decision is one Langfuse trace (``labels`` names the options for
-        the trace output; ``extra`` is added to its metadata).
+        the trace output; ``extra`` is added to its metadata). ``shown_codes`` are
+        card codes whose text the kind's own prompt prints (the mulligan).
+
+        In chat mode a message only carries what the conversation does not
+        hold: the game state of the newest message alone, and a payment right
+        after its action reuses that action's message (same game state).
         """
-        past, kept = self._past(game, seat)
         turn = 0  # the mulligan is turn 0: the game has not started
         if game is not None and getattr(game, "started", True):
             turn = game.state.turn
+        log_end = state_inputs.log_end if state_inputs is not None else 0
+        if state_inputs is None and game is not None:
+            log_end = len(game.state.log)
+        kept = self._kept(game, seat)
+        reuse = bool(
+            key == "payment"
+            and kept
+            and kept[-1].kind == "action"
+            and kept[-1].turn == turn
+            and kept[-1].log_end == log_end
+        )
+        past, kept = self._past(game, seat, snapshot_last=reuse)
+        mark = (
+            log_end,
+            frozenset(shown_codes if state_inputs is None else state_inputs.codes),
+        )
         if not self.tracer.enabled:
-            return self._ask(key, state_inputs, variables, shown, (), past, kept, turn)
+            return self._ask(
+                key, state_inputs, variables, shown, (), past, kept, turn, mark, reuse
+            )
         metadata = {"kind": key, "options": shown, "model": self._model_name()}
         metadata["prompt_mode"] = self.prompts.mode
         metadata.update(self._game_context(game, seat))
@@ -594,6 +638,9 @@ class LLMAgent:
         metadata["system_prompt_version"] = self.prompts.ref("system").version
         metadata["state_prompt_version"] = self.prompts.ref("state").version
         metadata["history_messages"] = len(past)
+        if "news" in self.prompts.refs:
+            metadata["news_prompt_version"] = self.prompts.ref("news").version
+            metadata["state_reused"] = reuse
         with self.tracer.decision(
             f"fftcg-{key}",
             input=(
@@ -613,6 +660,8 @@ class LLMAgent:
                 past,
                 kept,
                 turn,
+                mark,
+                reuse,
             )
             output: dict[str, Any] = {key: index}
             if index is not None:
@@ -628,31 +677,46 @@ class LLMAgent:
         self._memory.clear()
         self._memory_game = None
 
-    def _past(self, game: Game | None, seat: int | None) -> tuple[list, deque | None]:
-        """``(past messages, the seat's decision store)``; ``([], None)`` when off.
-
-        Drops what fell out of the window first: decisions from game turns
-        before ``turn - history_turns + 1``, then the oldest beyond the
-        decision and character bounds.
-        """
+    def _kept(self, game: Game | None, seat: int | None) -> deque | None:
+        """The seat's decision store (trimmed to the window); None when off."""
         if self.history_turns == 0 or game is None:
-            return [], None
+            return None
         if game is not self._memory_game:  # a new game: nothing carries over
             self._memory.clear()
             self._memory_game = game
         seat = game.decision_player if seat is None else seat
         kept = self._memory.setdefault(seat, deque())
-        self._trim(kept, game.state.turn)
+        self._trim(kept, game.state.turn if getattr(game, "started", True) else 0)
+        return kept
+
+    def _past(
+        self, game: Game | None, seat: int | None, snapshot_last: bool = False
+    ) -> tuple[list, deque | None]:
+        """``(past messages, the seat's decision store)``; ``([], None)`` when off.
+
+        Drops what fell out of the window first: decisions from game turns
+        before ``turn - history_turns + 1``, then the oldest beyond the
+        decision and character bounds. ``snapshot_last`` shows the newest
+        decision with its game state (a payment follows its action in the same
+        game state, which is then not repeated).
+        """
+        kept = self._kept(game, seat)
+        if kept is None:
+            return [], None
         messages: list = []
-        for _, prompt, reply in kept:
-            messages += [HumanMessage(content=prompt), AIMessage(content=reply)]
+        for position, entry in enumerate(kept):
+            last = position == len(kept) - 1
+            prompt = (
+                entry.full if snapshot_last and last and entry.full else entry.prompt
+            )
+            messages += [HumanMessage(content=prompt), AIMessage(content=entry.reply)]
         return messages, kept
 
     def _trim(self, kept: deque, turn: int) -> None:
         """Apply the turn window and the decision / character bounds."""
         if self.history_turns is not None:
             oldest = turn - self.history_turns + 1
-            while kept and kept[0][0] < oldest:
+            while kept and kept[0].turn < oldest:
                 kept.popleft()
         if self.history_max_decisions is not None:
             while len(kept) > self.history_max_decisions:
@@ -665,7 +729,7 @@ class LLMAgent:
 
     @staticmethod
     def _chars(kept) -> int:
-        return sum(len(prompt) + len(reply) for _, prompt, reply in kept)
+        return sum(len(entry.prompt) + len(entry.reply) for entry in kept)
 
     def _model_name(self) -> str:
         return str(getattr(self.model, "model", None) or type(self.model).__name__)
@@ -688,15 +752,33 @@ class LLMAgent:
         except Exception:  # noqa: BLE001 - context is decoration only
             return {}
 
-    def _state_inputs(self, game: Game, seat: int | None) -> dict[str, Any]:
-        """Variables of the ``state`` prompt: the seat's view of the game."""
-        return state_variables(
-            game,
-            game.decision_player if seat is None else seat,
-            reveal_mode=self.reveal_mode,
-            log_lines=self.log_lines,
-            card_text_chars=self.card_text_chars,
+    def _state_inputs(self, game: Game, seat: int | None) -> StateInputs:
+        """Variables of the ``state`` prompt: the seat's view of the game.
+
+        In chat mode the news parts (``events``, ``card_text``) only hold what
+        the seat's conversation does not: events since its last decision and
+        cards whose text was not printed in a kept message.
+        """
+        seat = game.decision_player if seat is None else seat
+        since, skip, printed = None, set(), set()
+        kept = self._kept(game, seat) if self.prompts.mode == "history" else None
+        if kept:
+            since = kept[-1].log_end
+            skip = set().union(*(entry.codes for entry in kept))
+        inputs = StateInputs(
+            state_variables(
+                game,
+                seat,
+                reveal_mode=self.reveal_mode,
+                log_lines=self.log_lines,
+                card_text_chars=self.card_text_chars,
+                log_since=since,
+                skip_text=skip,
+                text_codes=printed,
+            )
         )
+        inputs.log_end, inputs.codes = len(game.state.log), printed
+        return inputs
 
     def _ask(
         self,
@@ -708,15 +790,25 @@ class LLMAgent:
         past: Sequence = (),
         kept: deque | None = None,
         turn: int = 0,
+        mark: tuple[int, frozenset] = (0, frozenset()),
+        reuse: bool = False,
     ) -> int | None:
         """The retry loop of :meth:`_decide`: one LangChain run per attempt."""
-        state = ""  # the mulligan (turn 0) has no game state
-        if state_inputs is not None:
+        state = news = ""  # the mulligan (turn 0) has no game state
+        if state_inputs is not None and not reuse:
             try:
                 state = self.prompts.state_chain().invoke(
                     state_inputs,
                     config={"callbacks": list(callbacks), "run_name": "fftcg-state"},
                 )
+                if self.prompts.news_chain() is not None:
+                    news = self.prompts.news_chain().invoke(
+                        state_inputs,
+                        config={
+                            "callbacks": list(callbacks),
+                            "run_name": "fftcg-news",
+                        },
+                    )
             except Exception as err:  # noqa: BLE001 - a template that cannot be filled
                 self.last_error = f"observation failed: {err!r}"
                 return self._failed()
@@ -724,6 +816,7 @@ class LLMAgent:
         values = {
             **variables,
             "state": state,
+            "news": news,
             "past": False,
             "turn": (state_inputs or {}).get("turn", turn),
             "decision": (state_inputs or {}).get("decision", ""),
@@ -766,19 +859,31 @@ class LLMAgent:
             index = parse_action_index(reply, shown, key)
             if index is not None:
                 if kept is not None:  # chat mode: remember this decision
-                    # a remembered decision: a header instead of the (outdated) state
+                    # remembered as news and options: the game state is outdated
+                    # once the next decision has its own (an action keeps its
+                    # state in ``full`` for the payment that follows it)
                     remembered = {
                         **values,
                         "past": True,
                         "state": state if self.history_state else "",
                     }
+                    full = None
+                    if key == "action" and state and not self.history_state:
+                        full = self.prompts.render(
+                            key,
+                            **self.prompts.pick(key, {**remembered, "state": state}),
+                        )
                     kept.append(
-                        (
+                        Remembered(
                             turn,
                             self.prompts.render(
                                 key, **self.prompts.pick(key, remembered)
                             ),
                             json.dumps({key: index}),
+                            key,
+                            full,
+                            mark[0],
+                            mark[1],
                         )
                     )
                     self._trim(kept, turn)
