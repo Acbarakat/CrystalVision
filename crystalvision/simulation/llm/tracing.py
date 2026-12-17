@@ -24,6 +24,7 @@ Langfuse prompt version). Traces of one game share a Langfuse ``session_id`` (:m
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -50,9 +51,20 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "http://localhost:3000"
 DEFAULT_TAGS = ("crystalvision", "fftcg")
-MAX_METADATA_CHARS = 200  # Langfuse propagated metadata values are short strings
+# Langfuse propagated metadata values: at most this many characters *after* the
+# SDK JSON-encodes them (quotes and escapes count), else it drops the value
+MAX_METADATA_CHARS = 200
 SYSTEM_PROMPT_NAME = prompt_name("system")
 PROMPT_FETCH_TIMEOUT = 3  # seconds; a slow server must not stall a game
+
+
+def _short(value: Any) -> str:
+    """``str(value)`` cut so its JSON encoding stays within the metadata limit."""
+    text = str(value)[:MAX_METADATA_CHARS]
+    while len(json.dumps(text, ensure_ascii=False)) > MAX_METADATA_CHARS:
+        excess = len(json.dumps(text, ensure_ascii=False)) - MAX_METADATA_CHARS
+        text = text[:-excess]
+    return text
 
 
 class _WithCost:
@@ -216,7 +228,7 @@ class LangfuseTracer(Tracer):
     def _metadata(self, extra: dict | None) -> dict[str, str]:
         merged = {**self.context, **(extra or {})}
         return {
-            str(key): str(value)[:MAX_METADATA_CHARS]
+            str(key): _short(value)
             for key, value in merged.items()
             if value is not None
         }

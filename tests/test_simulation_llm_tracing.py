@@ -435,8 +435,17 @@ def test_metadata_values_are_short_strings():
         pass
     metadata = client.propagated[0]["metadata"]
     assert metadata["seed"] == "7" and metadata["n"] == "3"
-    assert len(metadata["long"]) == tracing.MAX_METADATA_CHARS
+    # the SDK JSON-encodes values (+ quotes) and drops those over 200 characters
+    assert len(json.dumps(metadata["long"])) == tracing.MAX_METADATA_CHARS
     assert "none" not in metadata
+
+
+def test_metadata_stays_within_the_limit_once_json_encoded():
+    for text in ("x" * 500, 'say "hi"\n' * 60, "é" * 300):
+        short = tracing._short(text)
+        assert len(json.dumps(short, ensure_ascii=False)) <= 200
+        assert text.startswith(short) and len(short) > 90
+    assert tracing._short("Fire") == "Fire" and tracing._short(7) == "7"
 
 
 # ------------------------------------------------------- failures are swallowed

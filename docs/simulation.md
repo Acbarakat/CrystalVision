@@ -562,7 +562,8 @@ Enable it:
    walking up from the working directory with python-dotenv (a normal
    `simulation`-group dependency; `.env` is gitignored). Variables already
    exported win over the file, values are never printed, and
-   `CRYSTALVISION_LOAD_DOTENV=0` skips the loading. The library classes
+   `CRYSTALVISION_LOAD_DOTENV=0` skips the loading. `.worktreeinclude` lists `.env` so new git
+   worktrees get a copy of it. The library classes
    (`LLMAgent`, `default_tracer`) do not read files, only the process
    environment, so a script must call `crystalvision.simulation.llm.env.load_env()`
    itself if it wants the same behavior:
