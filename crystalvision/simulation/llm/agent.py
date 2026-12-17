@@ -1,14 +1,18 @@
 """LLM-backed player behind the engine's ``choose(game, actions)`` interface.
 
 The engine keeps every rule; the model only picks one of the legal actions.
-Nothing the model says can crash a game: unparseable, out-of-range or failed
-replies are retried once with a corrective message and then answered by a
-fallback agent (a seeded :class:`RandomAgent` by default).
+Failures are never hidden: an unparseable or out-of-range reply is retried
+once with a corrective message, and if the model still gives no usable choice
+(or a backend call fails, or a budget is spent) the agent raises
+:class:`LLMChoiceError` and logs a warning. Substituting another player's move
+is opt-in only (``LLMAgent(fallback=RandomAgent(...))`` or
+:class:`FallbackAgent`).
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from collections import Counter
@@ -26,6 +30,8 @@ from .observation import (
     describe_actions,
     describe_state,
 )
+
+logger = logging.getLogger(__name__)
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _JSON_OBJECT = re.compile(r"\{[^{}]*\}")
@@ -89,7 +95,11 @@ def _as_index(value) -> int | None:
 
 
 class LLMChoiceError(RuntimeError):
-    """The model gave no usable choice (after retries) or a budget ran out."""
+    """The model gave no usable choice (after retries) or a budget ran out.
+
+    Raised by a strict :class:`LLMAgent` (no ``fallback``); the message says
+    why (backend error, unusable reply, budget, observation failure).
+    """
 
 
 class FallbackAgent:
@@ -164,13 +174,17 @@ class LLMAgent:
     model:
         A :class:`~crystalvision.simulation.llm.backends.ChatModel`.
     fallback:
-        Agent used when the model fails; default ``RandomAgent(seed)``. It
-        also pays costs (``choose_payment``) and decides mulligans.
+        Opt-in substitute player used when the model fails (any agent, or
+        ``True`` for ``RandomAgent(seed)``). Default None: no fallback, a
+        failed decision raises :class:`LLMChoiceError` and is logged.
+    payment_agent:
+        Chooses how costs are paid (``choose_payment``) and mulligans: these
+        are mechanical, not model decisions. Default ``RandomAgent(seed)``.
     max_retries:
         Extra model calls after an unusable reply (default 1).
     max_calls / max_seconds:
         Whole-agent budgets over model calls / time spent in them; once one
-        is spent every later decision goes straight to the fallback.
+        is spent the next decision fails (or uses the fallback, if given).
     skip_forced:
         Do not ask the model when only one action is legal.
     max_actions:
@@ -184,6 +198,7 @@ class LLMAgent:
         model: ChatModel,
         *,
         fallback=None,
+        payment_agent=None,
         seed: int | None = None,
         reveal_mode: str = "forget",
         max_retries: int = 1,
@@ -198,7 +213,12 @@ class LLMAgent:
         if reveal_mode not in REVEAL_MODES:
             raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
         self.model = model
-        self.fallback = fallback if fallback is not None else RandomAgent(seed)
+        if fallback is True:
+            fallback = RandomAgent(seed)
+        self.fallback = fallback or None
+        self.payment_agent = (
+            payment_agent if payment_agent is not None else RandomAgent(seed)
+        )
         self.reveal_mode = reveal_mode
         self.max_retries = max(0, max_retries)
         self.max_calls = max_calls
@@ -216,7 +236,7 @@ class LLMAgent:
     def choose(self, game: Game, actions: Sequence[Action]) -> Action:
         actions = list(actions)
         index = self.pick_index(game, actions)
-        if index is None:
+        if index is None:  # only with an opt-in fallback
             action = self.fallback.choose(game, actions)
         else:
             action = actions[index]
@@ -225,10 +245,10 @@ class LLMAgent:
         return action
 
     def choose_payment(self, game: Game, action):
-        return self.fallback.choose_payment(game, action)
+        return self.payment_agent.choose_payment(game, action)
 
     def choose_mulligan(self, game: Game, player_index: int) -> bool:
-        return self.fallback.choose_mulligan(game, player_index)
+        return self.payment_agent.choose_mulligan(game, player_index)
 
     # -- AEC env / learning harness interface -------------------------------
     def choose_index(self, env, seat: int) -> int:
@@ -251,14 +271,17 @@ class LLMAgent:
     def pick_index(
         self, game: Game, actions: Sequence[Action], seat: int | None = None
     ) -> int | None:
-        """Index into ``actions`` chosen by the model, or None to fall back.
+        """Index into ``actions`` chosen by the model.
 
-        Never raises: every backend error, bad reply or spent budget is
-        counted in ``stats`` and answered with None.
+        Every backend error, bad reply or spent budget is counted in
+        ``stats``, logged and kept in ``last_error``. Without a ``fallback``
+        it then raises :class:`LLMChoiceError`; with one it returns None so
+        the caller can use the fallback agent.
         """
         count = len(actions)
         if count == 0:
-            return None
+            self.last_error = "no legal actions to choose from"
+            return self._failed()
         if self.skip_forced and count == 1:
             self.stats["forced"] += 1
             return 0
@@ -267,19 +290,23 @@ class LLMAgent:
             messages = self._messages(game, actions, seat)
         except Exception as err:  # noqa: BLE001 - never let a view bug end a game
             self.last_error = f"observation failed: {err!r}"
-            self.stats["fallback"] += 1
-            return None
+            return self._failed()
         schema = action_schema(shown)
         for attempt in range(self.max_retries + 1):
             if self._budget_spent():
                 self.stats["budget_exhausted"] += 1
-                break
+                self.last_error = (
+                    f"budget exhausted ({self.stats['calls']} calls, "
+                    f"{self.seconds:.1f}s in the model)"
+                )
+                return self._failed()
             started = time.monotonic()
             try:
                 self.stats["calls"] += 1
                 reply = self.model.complete(messages, schema=schema)
             except Exception as err:  # noqa: BLE001 - network, HTTP, timeout, ...
                 self.last_error = f"backend error: {err!r}"
+                logger.warning("LLM backend call failed: %s", self.last_error)
                 self.stats["errors"] += 1
                 continue
             finally:
@@ -289,6 +316,7 @@ class LLMAgent:
                 self.stats["llm"] += 1
                 return index
             self.last_error = f"unusable reply: {str(reply)[:80]!r}"
+            logger.warning("LLM reply was not a valid choice: %s", self.last_error)
             self.stats["invalid"] += 1
             messages = [
                 *messages,
@@ -301,6 +329,15 @@ class LLMAgent:
                     ),
                 },
             ]
+        return self._failed()
+
+    def _failed(self) -> None:
+        """Record a failed decision: raise, or None to use the opt-in fallback."""
+        message = f"LLM decision failed: {self.last_error}"
+        logger.warning(message)
+        if self.fallback is None:
+            self.stats["failed"] += 1
+            raise LLMChoiceError(message)
         self.stats["fallback"] += 1
         return None
 

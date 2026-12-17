@@ -2,6 +2,7 @@
 
 from .agent import (
     FallbackAgent,
+    LLMChoiceError,
     LLMAgent,
     SeatedAgents,
     action_schema,
@@ -22,6 +23,7 @@ __all__ = [
     "BackendError",
     "ChatModel",
     "FallbackAgent",
+    "LLMChoiceError",
     "LLMAgent",
     "OllamaChatModel",
     "ScriptedChatModel",

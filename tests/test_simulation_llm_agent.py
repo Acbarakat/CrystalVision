@@ -18,6 +18,7 @@ from crystalvision.simulation.llm import (
     BackendError,
     FallbackAgent,
     LLMAgent,
+    LLMChoiceError,
     OllamaChatModel,
     ScriptedChatModel,
     SeatedAgents,
@@ -169,6 +170,7 @@ def test_llm_agent_plays_a_full_seeded_game_against_random():
     assert game.over
     assert llm.stats["llm"] > 0 and model.calls
     assert llm.stats["fallback"] == 0 and llm.stats["invalid"] == 0
+    assert llm.stats["failed"] == 0
 
     again, _, _ = run()  # temperature-0 style determinism end to end
     assert (again.state.winner, again.state.turn) == (
@@ -205,7 +207,7 @@ def test_every_prompt_is_hidden_information_safe():
 
 def test_llm_choice_is_a_legal_action_with_a_payment():
     game = real_game(seed=3)
-    llm = LLMAgent(ScriptedChatModel('{"action": 0}'), seed=1)
+    llm = LLMAgent(ScriptedChatModel(['{"action": 0}']), seed=1)
     for _ in range(60):
         actions = game.legal_actions()
         chosen = llm.choose(game, actions)
@@ -217,7 +219,7 @@ def test_llm_choice_is_a_legal_action_with_a_payment():
             break
 
 
-# ---------------------------------------------------------------- fallbacks
+# ------------------------------------------------- failures are surfaced
 BAD_REPLIES = [
     "I think you should attack!",
     '{"action": 9999}',
@@ -229,19 +231,37 @@ BAD_REPLIES = [
 
 
 @pytest.mark.parametrize("reply", BAD_REPLIES)
-def test_unusable_replies_fall_back_and_never_crash(reply):
+def test_unusable_replies_raise_by_default(reply, caplog):
     game = real_game(seed=4, max_turns=25)
     model = ScriptedChatModel([reply])
     llm = LLMAgent(model, seed=1, max_retries=1)
+    assert llm.fallback is None
+
+    with caplog.at_level("WARNING"), pytest.raises(LLMChoiceError) as err:
+        game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
+
+    assert "unusable reply" in str(err.value)
+    assert llm.stats["failed"] == 1 and llm.stats["llm"] == 0
+    assert llm.stats["fallback"] == 0
+    # The decision was retried once with a corrective message, then surfaced.
+    assert llm.stats["calls"] == 2
+    corrective = [c for c in model.calls if len(c[0]) > 2]
+    assert corrective and "not a valid choice" in corrective[0][0][-1]["content"]
+    assert "LLM decision failed" in caplog.text
+    assert not game.over
+
+
+@pytest.mark.parametrize("reply", BAD_REPLIES)
+def test_opt_in_fallback_plays_on_after_unusable_replies(reply):
+    game = real_game(seed=4, max_turns=25)
+    llm = LLMAgent(ScriptedChatModel([reply]), seed=1, fallback=True)
     game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
 
     assert game.over
     assert llm.stats["fallback"] > 0 and llm.stats["llm"] == 0
+    assert llm.stats["failed"] == 0
     assert "unusable reply" in llm.last_error
-    # Each decision is retried exactly once with a corrective message.
     assert llm.stats["calls"] == 2 * llm.stats["fallback"]
-    corrective = [c for c in model.calls if len(c[0]) > 2]
-    assert corrective and "not a valid choice" in corrective[0][0][-1]["content"]
 
 
 def test_retry_recovers_after_a_bad_reply():
@@ -253,33 +273,57 @@ def test_retry_recovers_after_a_bad_reply():
     assert llm.stats["invalid"] == 1 and llm.stats["llm"] == 1
 
 
-def test_backend_exceptions_fall_back():
-    game = real_game(seed=4, max_turns=25)
+def test_backend_exceptions_raise_by_default_and_fall_back_when_opted_in():
     boom = ScriptedChatModel([BackendError("down"), TimeoutError("slow")])
+    game = real_game(seed=4, max_turns=25)
     llm = LLMAgent(boom, seed=1)
+    with pytest.raises(LLMChoiceError, match="backend error"):
+        llm.choose(game, game.legal_actions())
+    assert llm.stats["errors"] == 2 and llm.stats["failed"] == 1
+
+    game = real_game(seed=4, max_turns=25)
+    llm = LLMAgent(boom, seed=1, fallback=RandomAgent(3))
     game.play_out(SeatedAgents([RandomAgent(2), llm]), max_steps=3000)
     assert game.over
     assert llm.stats["errors"] > 0 and llm.stats["fallback"] > 0
     assert "backend error" in llm.last_error
 
 
-def test_fallback_is_deterministic_per_seed():
+def test_observation_failure_is_surfaced(monkeypatch):
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("view bug")
+
+    monkeypatch.setattr("crystalvision.simulation.llm.agent.describe_state", broken)
+    game = real_game()
+    llm = LLMAgent(ScriptedChatModel(), seed=1)
+    with pytest.raises(LLMChoiceError, match="observation failed"):
+        llm.choose(game, game.legal_actions())
+
+
+def test_opt_in_fallback_is_deterministic_per_seed():
     def play(seed):
         game = real_game(seed=6, max_turns=25)
-        llm = LLMAgent(ScriptedChatModel(["junk"]), seed=seed)
+        llm = LLMAgent(ScriptedChatModel(["junk"]), seed=seed, fallback=True)
         game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
         return game.state.log
 
     assert play(11) == play(11)
 
 
-def test_call_budget_stops_model_use():
-    game = real_game(seed=3, max_turns=25)
+def test_call_budget_raises_when_spent_unless_fallback():
     model = ScriptedChatModel(last_index)
     llm = LLMAgent(model, seed=1, max_calls=3)
-    game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
-    assert game.over
+    game = real_game(seed=3, max_turns=25)
+    with pytest.raises(LLMChoiceError, match="budget exhausted"):
+        game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
     assert len(model.calls) == 3
+    assert llm.stats["budget_exhausted"] == 1
+
+    model = ScriptedChatModel(last_index)
+    llm = LLMAgent(model, seed=1, max_calls=3, fallback=True)
+    game = real_game(seed=3, max_turns=25)
+    game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
+    assert game.over and len(model.calls) == 3
     assert llm.stats["budget_exhausted"] > 0
 
 
@@ -287,8 +331,15 @@ def test_time_budget_stops_model_use():
     game = real_game()
     model = ScriptedChatModel(last_index)
     llm = LLMAgent(model, seed=1, max_seconds=0.0)
-    assert llm.pick_index(game, game.legal_actions()) is None
+    with pytest.raises(LLMChoiceError):
+        llm.pick_index(game, game.legal_actions())
     assert not model.calls
+    assert (
+        LLMAgent(model, seed=1, max_seconds=0.0, fallback=True).pick_index(
+            game, game.legal_actions()
+        )
+        is None
+    )
 
 
 def test_forced_choice_skips_the_model():
@@ -302,8 +353,9 @@ def test_forced_choice_skips_the_model():
     assert model.calls
 
 
-def test_empty_action_list_returns_none():
-    assert LLMAgent(ScriptedChatModel()).pick_index(real_game(), []) is None
+def test_empty_action_list_is_an_error():
+    with pytest.raises(LLMChoiceError, match="no legal actions"):
+        LLMAgent(ScriptedChatModel()).pick_index(real_game(), [])
 
 
 def test_fallback_agent_wraps_any_agent():
@@ -323,7 +375,7 @@ def test_fallback_agent_wraps_any_agent():
         assert is_legal_choice(agent.choose(game, actions), actions)
         assert agent.fallbacks == 1
 
-    good = FallbackAgent(LLMAgent(ScriptedChatModel('{"action": 0}')), RandomAgent(1))
+    good = FallbackAgent(LLMAgent(ScriptedChatModel(['{"action": 0}'])), RandomAgent(1))
     assert is_legal_choice(good.choose(game, actions), actions)
     assert good.fallbacks == 0
 
@@ -429,10 +481,16 @@ def test_ollama_complete_parses_reply_and_wraps_errors(monkeypatch):
         model.complete([{"role": "user", "content": "x"}])
 
 
-def test_unreachable_ollama_never_breaks_a_game():
-    game = real_game(seed=4, max_turns=20)
+def test_unreachable_ollama_is_reported_not_hidden():
     model = OllamaChatModel(host="127.0.0.1:1", timeout=0.5)  # nothing listens
-    llm = LLMAgent(model, seed=1, max_retries=0, max_calls=2)
+    llm = LLMAgent(model, seed=1, max_retries=0)
+    game = real_game(seed=4, max_turns=20)
+    with pytest.raises(LLMChoiceError, match="backend error.*Ollama request failed"):
+        llm.choose(game, game.legal_actions())
+    assert llm.stats["errors"] == 1 and llm.stats["failed"] == 1
+
+    game = real_game(seed=4, max_turns=20)
+    llm = LLMAgent(model, seed=1, max_retries=0, max_calls=2, fallback=True)
     game.play_out(SeatedAgents([llm, RandomAgent(2)]), max_steps=3000)
     assert game.over
     assert llm.stats["errors"] == 2 and llm.stats["fallback"] > 0
@@ -466,11 +524,17 @@ def test_llm_agent_is_seated_in_the_aec_env_against_random():
     assert all(env.terminations.values())
 
 
-def test_aec_env_handles_unusable_output_and_pseudo_actions():
+def test_aec_env_surfaces_unusable_output_unless_fallback_is_opted_in():
     from crystalvision.simulation.learning.policies import RandomPolicy
 
     env = make_env(action_mode="base")
     llm = LLMAgent(ScriptedChatModel(["garbage"]), seed=1, max_retries=0)
+    with pytest.raises(LLMChoiceError):
+        play_aec(env, [RandomPolicy(2), llm], max_steps=3000)
+    assert not env.game.over
+
+    env = make_env(action_mode="base")
+    llm = LLMAgent(ScriptedChatModel(["garbage"]), seed=1, max_retries=0, fallback=True)
     play_aec(env, [RandomPolicy(2), llm], max_steps=3000)
     assert env.game.over
     assert llm.stats["fallback"] > 0
@@ -618,3 +682,19 @@ def test_simulate_cli_sends_num_gpu_and_num_ctx_to_ollama(monkeypatch, capsys):
     assert all(r["options"]["num_gpu"] == 16 for r in sent)
     assert all(r["options"]["num_ctx"] == 4096 for r in sent)
     assert all(r["options"]["temperature"] == 0.0 for r in sent)
+
+
+def test_simulate_cli_reports_llm_failure_unless_fallback(monkeypatch, capsys):
+    from crystalvision import simulate
+
+    def down(self, messages, *, schema=None):
+        raise BackendError("server down")
+
+    monkeypatch.setattr("crystalvision.simulation.llm.OllamaChatModel.complete", down)
+    argv = ["2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1", "--max-turns", "10"]
+    assert simulate.main(argv) == 2
+    out = capsys.readouterr().out
+    assert "LLM decision failed" in out and "server down" in out
+
+    assert simulate.main([*argv, "--llm-fallback"]) == 0
+    assert "LLM stats" in capsys.readouterr().out

@@ -155,6 +155,8 @@ class ScriptedChatModel:
             '{"action": 0}',
         ),
     ) -> None:
+        if isinstance(replies, str):
+            raise TypeError("replies must be a list of strings, not one string")
         self._callable = replies if callable(replies) else None
         self._replies = [] if callable(replies) else list(replies)
         self.calls: list[tuple[list[dict], dict | None]] = []

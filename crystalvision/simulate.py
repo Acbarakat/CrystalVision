@@ -10,6 +10,7 @@ from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
 from crystalvision.simulation.engine.rules import Game, GameRules
+from crystalvision.simulation.llm.agent import LLMChoiceError
 
 
 def build_parser() -> ArgumentParser:
@@ -83,7 +84,8 @@ def build_parser() -> ArgumentParser:
         metavar="SEAT",
         help=(
             "Seat that an LLM player controls (1 or 2) through a local Ollama "
-            "server; the other seat stays random. Failures fall back to random"
+            "server; the other seat stays random. An LLM failure stops the game "
+            "with an error unless --llm-fallback is given"
         ),
     )
     parser.add_argument(
@@ -107,6 +109,14 @@ def build_parser() -> ArgumentParser:
         type=int,
         default=8192,
         help="Context window (options.num_ctx) for --llm (default: 8192)",
+    )
+    parser.add_argument(
+        "--llm-fallback",
+        action="store_true",
+        help=(
+            "Opt in: play a random legal move when the LLM fails (default: "
+            "raise and stop so failures are visible)"
+        ),
     )
     parser.add_argument(
         "--llm-max-calls",
@@ -187,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
             seed=args.seed + args.llm,
             max_calls=args.llm_max_calls,
+            fallback=args.llm_fallback,
         )
         agents[args.llm - 1] = llm_agent
     if args.human and not args.pygame:
@@ -258,6 +269,11 @@ def main(argv: list[str] | None = None) -> int:
         if renderer is not None:
             renderer.render()
             renderer.tick()
+    except LLMChoiceError as err:
+        print(game.render())
+        print(f"LLM stats: {dict(llm_agent.stats)}")
+        print(f"{err} (turn {game.state.turn}; use --llm-fallback to play on)")
+        return 2
     finally:
         if renderer is not None:
             renderer.close()

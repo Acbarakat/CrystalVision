@@ -404,15 +404,19 @@ of one of the legal actions.
   Lists longer than 40 are cut with a note; every shown action is legal.
 * **Reply**: `{"action": N}` (structured-output schema bounded by the list
   length). Bare integers, fenced/embedded JSON and `<think>` blocks are
-  tolerated. An unusable reply (or a backend error) is retried once with a
-  corrective message, then answered by the fallback agent (a seeded
-  `RandomAgent`); a bad model can slow a game, never crash or corrupt it.
-  Only one legal action? The model is not asked. `max_calls` / `max_seconds`
-  bound the whole agent, `max_tokens`/`timeout` bound each call; `agent.stats`
-  counts `llm`/`forced`/`invalid`/`errors`/`fallback`.
-* **Payments and mulligans** are not model decisions: the fallback agent pays
-  (seeded random legal payment, like the AEC env's base mode) and decides the
-  mulligan.
+  tolerated. An unusable reply is retried once with a corrective message;
+  if the model still gives no usable choice, a backend call fails, or a
+  `max_calls` / `max_seconds` budget is spent, the agent **raises
+  `LLMChoiceError`** (and logs a warning) instead of substituting a move, so
+  failures are visible. Substituting random play is opt-in:
+  `LLMAgent(model, fallback=True)` (or `fallback=<any agent>`),
+  `--llm-fallback` on the CLI, or the generic `FallbackAgent` wrapper.
+  Only one legal action? The model is not asked. `max_tokens`/`timeout` bound
+  each call; `agent.stats` counts `llm`/`forced`/`invalid`/`errors`/`failed`
+  (and `fallback` when opted in); `agent.last_error` has the last reason.
+* **Payments and mulligans** are not model decisions: a seeded
+  `payment_agent` (default `RandomAgent`) pays (a random legal payment, like
+  the AEC env's base mode) and decides the mulligan.
 * **Seating.** `Game.play_out(agent)` drives both seats with one agent, so
   seat an LLM against another agent with
   `SeatedAgents([LLMAgent(model), RandomAgent(1)])`. The pygame UI takes
@@ -444,7 +448,8 @@ On a 24 GB GPU this 32 GB model fails to load with `cudaMalloc failed: out of
 memory` at the default offload; `--ollama-num-gpu 16` (or `OLLAMA_NUM_GPU=16`)
 loads it (sent per request as `options.num_gpu`; the context window is
 `options.num_ctx`, `--ollama-num-ctx`, default 8192), at roughly 10 s per decision. Such errors are reported through
-`agent.last_error` and the game falls back to random moves meanwhile.
+`agent.last_error`; by default that stops the game with `LLMChoiceError`
+(CLI exit code 2), and with `--llm-fallback` it plays random moves instead.
 
 Not done: retrieval of rules text (Qdrant) is not used: the prompt carries a
 short rules summary pinned to Comprehensive Rules v3.3 plus card text. There is
