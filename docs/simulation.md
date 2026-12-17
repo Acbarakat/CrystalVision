@@ -26,7 +26,7 @@ independent of it.
 | `crystalvision/simulation/engine/scripting.py` | Lua card-script registry (hot reload, keyword queries) | Working |
 | `crystalvision/simulation/cards/*.lua` | Card definitions as Lua scripts (keywords first) | Brave/Haste/First Strike examples |
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
-| `crystalvision/simulation/llm/` | LLM player (issue #17): state/action serializers, Ollama backend, `LLMAgent`, `FallbackAgent` | Working; offline-tested with a fake model |
+| `crystalvision/simulation/llm/` | LLM player (issue #17): state/action serializers, Ollama/Claude backends, `LLMAgent`, `FallbackAgent`, optional Langfuse tracing/prompts | Working; offline-tested with a fake model |
 | `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
@@ -497,6 +497,67 @@ short rules summary pinned to Comprehensive Rules v3.3 plus card text. There is
 no async variant, few-shot examples or chain-of-thought mode, and no strength
 evaluation beyond smoke runs. Pass/priority and trigger ordering reach the
 model as ordinary actions whenever the engine lists them (issue #16).
+
+#### Langfuse tracing and prompt management (optional)
+
+The LLM player can record every decision in a self-hosted
+[Langfuse](https://langfuse.com) (default `http://localhost:3000`) and read its
+system prompt from Langfuse Prompts. It is off unless asked for and never
+breaks a game: without the SDK, keys or a reachable server the player runs
+untraced with the local prompt, and a Langfuse error mid-game logs one warning
+and switches tracing off.
+
+Enable it:
+
+1. `pip install langfuse` (written against 5.x; it is deliberately **not** a
+   project dependency or in `poetry.lock`).
+2. In the Langfuse UI create an organization/project (for example
+   `CrystalVision`) and copy its API keys (Project settings, API keys).
+3. Export the standard SDK variables (nothing is hard-coded or read from files):
+
+| Variable | Meaning |
+| --- | --- |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Project API keys; tracing stays off unless both are set |
+| `LANGFUSE_HOST` (or `LANGFUSE_BASE_URL`) | Server URL, default `http://localhost:3000` |
+| `LANGFUSE_TRACING_ENVIRONMENT` | Optional environment label (`dev`, `eval`, ...) |
+| `LANGFUSE_TRACING_ENABLED=false` | Force tracing off even with keys set |
+
+```bash
+export LANGFUSE_PUBLIC_KEY=pk-lf-... LANGFUSE_SECRET_KEY=sk-lf-...
+python -m crystalvision.simulation.llm.tracing --seed-prompts   # check keys, create prompts
+python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
+    --llm-backend claude --langfuse
+```
+
+From code: `LLMAgent(model, tracer=default_tracer())` (the tracer argument is
+explicit, so tests never reach the network even if the variables are set);
+`tracer.start_session(seed=..., decks=...)` groups a game's traces into one
+Langfuse session and `tracer.flush()` sends them before the process exits
+(`simulate.py` does both).
+
+What is recorded: one trace per model decision (`fftcg-action`,
+`fftcg-payment`, `fftcg-choice`) holding an `agent` observation (input: the
+messages; output: the chosen index and its label; metadata: kind, seat, turn,
+phase, player names, option count, model, prompt name and source, plus the
+chosen action for payments and the header/source for engine choices) with one
+`generation` per model call (model and `num_gpu`/`num_ctx`, exact messages
+sent, raw reply, `ERROR` level on backend errors, the linked prompt version).
+A corrective retry is a second generation of the same trace and a failed
+decision marks the trace `ERROR` before `LLMChoiceError` is raised. Tags:
+`crystalvision`, `fftcg`, `seed:<n>`, `kind:<action|payment|choice>`. The
+traces contain what the model saw, so the hidden-information policy (reveal
+modes) applies to them too: the opponent's hand never appears in the default
+`forget` mode. Forced single-option decisions are not asked and so not traced.
+
+Prompt management: the system prompt is fetched as the `production`-labelled
+version of `crystalvision-system` (all managed prompts are prefixed
+`crystalvision-`) and falls back to the local `SYSTEM_PROMPT` when Langfuse is
+off, the prompt does not exist, or the fetch fails/times out (3 s).
+`--seed-prompts` creates the missing prompts from the local defaults and never
+overwrites ones edited in the UI; to iterate, create a new version in the UI
+and move the `production` label to it. `LLMAgent(system_prompt=...)` overrides
+everything. Generations link to the exact prompt version used, so Langfuse can
+compare versions.
 
 ### Test coverage
 

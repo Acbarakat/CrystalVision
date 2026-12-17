@@ -17,7 +17,7 @@ import re
 import time
 from collections import Counter
 from dataclasses import replace
-from typing import Sequence
+from typing import Any, Sequence
 
 from ..engine.abilities import ActivateAbility
 from ..engine.actions import Action, PlayCard
@@ -28,10 +28,12 @@ from .observation import (
     REVEAL_MODES,
     SYSTEM_PROMPT,
     describe_actions,
+    describe_payment,
     describe_payment_options,
     describe_state,
     label_action,
 )
+from .tracing import NULL_HANDLE, NULL_TRACER, PromptRef
 
 logger = logging.getLogger(__name__)
 
@@ -200,6 +202,13 @@ class LLMAgent:
         Do not ask the model when only one action is legal.
     max_actions:
         Longest action list shown; longer lists are cut (shown ones are legal).
+    system_prompt:
+        Overrides the system prompt. By default the ``crystalvision-system``
+        prompt (label ``production``) is fetched from Langfuse when ``tracer``
+        is enabled, else the local :data:`SYSTEM_PROMPT` is used.
+    tracer:
+        A :class:`~crystalvision.simulation.llm.tracing.Tracer` recording each
+        decision and model call in Langfuse (default: disabled no-op tracer).
     """
 
     name = "llm"
@@ -221,7 +230,8 @@ class LLMAgent:
         max_actions: int = 40,
         log_lines: int = 10,
         card_text_chars: int = 400,
-        system_prompt: str = SYSTEM_PROMPT,
+        system_prompt: str | None = None,
+        tracer=None,
     ) -> None:
         if reveal_mode not in REVEAL_MODES:
             raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
@@ -242,7 +252,13 @@ class LLMAgent:
         self.max_actions = max_actions
         self.log_lines = log_lines
         self.card_text_chars = card_text_chars
-        self.system_prompt = system_prompt
+        self.tracer = tracer if tracer is not None else NULL_TRACER
+        if system_prompt is None:
+            # Langfuse's "production" prompt when configured, else the local default
+            self.prompt_ref = self.tracer.get_prompt("system", SYSTEM_PROMPT)
+        else:
+            self.prompt_ref = PromptRef(system_prompt)
+        self.system_prompt = self.prompt_ref.text
         self.stats: Counter = Counter()
         self.seconds = 0.0
         self.last_error: str | None = None
@@ -284,7 +300,15 @@ class LLMAgent:
             self.last_error = f"observation failed: {err!r}"
             self._failed()
             return self.payment_agent.choose_payment(game, action)
-        index = self._decide(messages, len(shown), "payment")
+        index = self._decide(
+            messages,
+            len(shown),
+            "payment",
+            game,
+            None,
+            lambda: [describe_payment(game, action, option) for option in shown],
+            {"action": label_action(game, action)},
+        )
         if index is None:  # only with an opt-in fallback
             return self.payment_agent.choose_payment(game, action)
         self.stats["payment_llm"] += 1
@@ -342,7 +366,15 @@ class LLMAgent:
         except Exception as err:  # noqa: BLE001
             self.last_error = f"observation failed: {err!r}"
             return self._failed()
-        index = self._decide(messages, len(options), "choice")
+        index = self._decide(
+            messages,
+            len(options),
+            "choice",
+            game,
+            seat,
+            lambda: list(options),
+            {"header": header, "source": source},
+        )
         if index is not None:
             self.stats["choices_llm"] += 1
         return index
@@ -388,19 +420,91 @@ class LLMAgent:
         except Exception as err:  # noqa: BLE001 - never let a view bug end a game
             self.last_error = f"observation failed: {err!r}"
             return self._failed()
-        index = self._decide(messages, shown, "action")
+        index = self._decide(
+            messages,
+            shown,
+            "action",
+            game,
+            seat,
+            lambda: [label_action(game, action) for action in actions[:shown]],
+        )
         if index is not None:
             self.stats["llm"] += 1
         return index
 
-    def _decide(self, messages: list[dict], shown: int, key: str) -> int | None:
+    def _decide(
+        self,
+        messages: list[dict],
+        shown: int,
+        key: str,
+        game: Game | None = None,
+        seat: int | None = None,
+        labels=None,
+        extra: dict | None = None,
+    ) -> int | None:
         """Ask the model for ``{key: N}`` (N < ``shown``), retrying once.
 
         Returns the index, or None with an opt-in fallback; otherwise a
-        failure raises :class:`LLMChoiceError` (see :meth:`_failed`).
+        failure raises :class:`LLMChoiceError` (see :meth:`_failed`). With an
+        enabled tracer the decision is one Langfuse trace (``labels`` names the
+        options for the trace output; ``extra`` is added to its metadata).
         """
+        if not self.tracer.enabled:
+            return self._ask(messages, shown, key, NULL_HANDLE)
+        metadata = {"kind": key, "options": shown, "model": self._model_name()}
+        metadata.update(self._game_context(game, seat))
+        metadata.update(extra or {})
+        metadata["prompt"] = self.prompt_ref.name or "local"
+        metadata["prompt_source"] = self.prompt_ref.source
+        with self.tracer.decision(
+            f"fftcg-{key}",
+            input=[dict(message) for message in messages],
+            metadata=metadata,
+            tags=(f"kind:{key}",),
+        ) as handle:
+            index = self._ask(messages, shown, key, handle)
+            output: dict[str, Any] = {key: index}
+            if index is not None:
+                try:
+                    output["label"] = labels()[index] if labels else None
+                except Exception:  # noqa: BLE001 - labels are decoration only
+                    output["label"] = None
+            handle.update(output=output)
+            return index
+
+    def _model_name(self) -> str:
+        return str(getattr(self.model, "model", None) or type(self.model).__name__)
+
+    def _model_parameters(self) -> dict:
+        names = ("num_gpu", "num_ctx", "host")
+        return {
+            name: getattr(self.model, name)
+            for name in names
+            if getattr(self.model, name, None) is not None
+        }
+
+    @staticmethod
+    def _game_context(game: Game | None, seat: int | None) -> dict:
+        """Where in the game a decision is made (turn, phase, seat, names)."""
+        if game is None:
+            return {}
+        try:
+            state = game.state
+            seat = game.decision_player if seat is None else seat
+            return {
+                "seat": seat,
+                "turn": state.turn,
+                "turn_player": state.turn_player,
+                "phase": getattr(state.phase, "name", str(state.phase)),
+                "players": " vs ".join(player.name for player in state.players),
+            }
+        except Exception:  # noqa: BLE001 - context is decoration only
+            return {}
+
+    def _ask(self, messages: list[dict], shown: int, key: str, handle) -> int | None:
+        """The retry loop of :meth:`_decide`; ``handle`` records each call."""
         schema = action_schema(shown, key)
-        for _attempt in range(self.max_retries + 1):
+        for attempt in range(self.max_retries + 1):
             if self._budget_spent():
                 self.stats["budget_exhausted"] += 1
                 self.last_error = (
@@ -411,7 +515,15 @@ class LLMAgent:
             started = time.monotonic()
             try:
                 self.stats["calls"] += 1
-                reply = self.model.complete(messages, schema=schema)
+                with handle.generation(
+                    model=self._model_name(),
+                    messages=messages,
+                    model_parameters=self._model_parameters(),
+                    prompt=self.prompt_ref.linked,
+                    metadata={"kind": key, "attempt": attempt},
+                ) as generation:
+                    reply = self.model.complete(messages, schema=schema)
+                    generation.update(output=reply)
             except Exception as err:  # noqa: BLE001 - network, HTTP, timeout, ...
                 self.last_error = f"backend error: {err!r}"
                 logger.warning("LLM backend call failed: %s", self.last_error)

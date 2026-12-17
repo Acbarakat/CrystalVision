@@ -1,0 +1,543 @@
+"""Langfuse tracing + prompt management for the LLM player: all offline fakes.
+
+No test imports ``langfuse`` or opens a socket: the SDK is replaced by the
+small recording fakes below.
+"""
+
+import json
+import types
+from contextlib import contextmanager
+
+import pytest
+
+from crystalvision.simulation.engine.actions import PlayCard
+from crystalvision.simulation.llm import (
+    NULL_TRACER,
+    LangfuseTracer,
+    LLMAgent,
+    LLMChoiceError,
+    ScriptedChatModel,
+    Tracer,
+    default_tracer,
+)
+from crystalvision.simulation.llm import tracing
+from crystalvision.simulation.llm.observation import SYSTEM_PROMPT
+
+from .test_simulation_llm_agent import (
+    first_index,
+    payment_game,
+    real_game,
+)
+
+LANGFUSE_ENV = (
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_HOST",
+    "LANGFUSE_BASE_URL",
+    "LANGFUSE_TRACING_ENABLED",
+    "LANGFUSE_TRACING_ENVIRONMENT",
+)
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    for name in LANGFUSE_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(tracing, "_default", None)
+
+
+class NotFoundError(Exception):
+    """Same class name as the SDK's 404 error (matched by name)."""
+
+
+class FakeObservation:
+    def __init__(self, record):
+        self.record = record
+
+    def update(self, **fields):
+        self.record["updates"].append(fields)
+        for key, value in fields.items():
+            self.record[key] = value
+
+
+class FakePrompt:
+    def __init__(self, prompt, is_fallback=False):
+        self.prompt = prompt
+        self.is_fallback = is_fallback
+
+
+class FakeClient:
+    """Records observations, propagated attributes and prompt traffic."""
+
+    def __init__(self, prompts=None, fail_on=None):
+        self.observations = []
+        self.propagated = []
+        self.prompts = dict(prompts or {})
+        self.created = []
+        self.flushed = 0
+        self.fail_on = fail_on  # method name that raises
+        self.depth = 0
+
+    @contextmanager
+    def start_as_current_observation(self, **fields):
+        if self.fail_on == "observe":
+            raise RuntimeError("langfuse is down")
+        record = {"updates": [], "depth": self.depth, **fields}
+        self.observations.append(record)
+        self.depth += 1
+        try:
+            yield FakeObservation(record)
+        finally:
+            self.depth -= 1
+
+    def propagate(self, **attributes):
+        @contextmanager
+        def scope():
+            if self.fail_on == "propagate":
+                raise RuntimeError("langfuse is down")
+            self.propagated.append(attributes)
+            yield
+
+        return scope()
+
+    def get_prompt(self, name, *, fallback=None, **_kwargs):
+        if self.fail_on == "get_prompt":
+            raise RuntimeError("no route to host")
+        if name in self.prompts:
+            return FakePrompt(self.prompts[name])
+        if fallback is not None:
+            return FakePrompt(fallback, is_fallback=True)
+        raise NotFoundError(f"Prompt {name} not found")
+
+    def create_prompt(self, *, name, prompt, labels, type):
+        self.created.append((name, prompt, labels, type))
+        self.prompts[name] = prompt
+        return FakePrompt(prompt)
+
+    def flush(self):
+        self.flushed += 1
+
+    def kinds(self, as_type):
+        return [o for o in self.observations if o["as_type"] == as_type]
+
+
+def traced(client=None, **agent_args):
+    client = client or FakeClient()
+    tracer = LangfuseTracer(client, client.propagate, environment="test")
+    agent_args.setdefault("seed", 1)
+    return LLMAgent(ScriptedChatModel(first_index), tracer=tracer, **agent_args), (
+        client,
+        tracer,
+    )
+
+
+# ------------------------------------------------------------ disabled path
+def test_tracing_is_off_by_default_and_changes_nothing():
+    llm = LLMAgent(ScriptedChatModel(first_index), seed=1)
+    assert llm.tracer is NULL_TRACER and not llm.tracer.enabled
+    assert llm.system_prompt == SYSTEM_PROMPT
+    game = real_game()
+    assert llm.pick_index(game, game.legal_actions()) == 0
+    assert llm.stats["llm"] == 1
+
+
+def test_disabled_tracer_methods_are_noops():
+    tracer = Tracer()
+    with tracer.decision("x", input=[], metadata={}) as handle:
+        handle.update(output=1)
+        with handle.generation(model="m", messages=[]) as gen:
+            gen.update(output="y")
+    assert tracer.start_session(seed=1) is None
+    assert tracer.get_prompt("system", "local").text == "local"
+    assert tracer.seed_prompts({"system": "x"}) == []
+    tracer.flush()
+
+
+def test_default_tracer_is_disabled_without_keys(monkeypatch):
+    monkeypatch.setattr(
+        tracing, "_import_langfuse", lambda: pytest.fail("must not import the SDK")
+    )
+    assert default_tracer(refresh=True) is NULL_TRACER
+
+
+def test_default_tracer_needs_both_keys(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    assert default_tracer(refresh=True) is NULL_TRACER
+
+
+def test_default_tracer_disabled_when_sdk_missing(monkeypatch, caplog):
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.setattr(tracing, "_import_langfuse", lambda: None)
+    assert default_tracer(refresh=True) is NULL_TRACER
+    assert "langfuse package is missing" in caplog.text
+
+
+def test_default_tracer_respects_tracing_enabled_false(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.setenv("LANGFUSE_TRACING_ENABLED", "false")
+    monkeypatch.setattr(
+        tracing, "_import_langfuse", lambda: pytest.fail("must not import the SDK")
+    )
+    assert default_tracer(refresh=True) is NULL_TRACER
+
+
+def fake_sdk(auth=True, boom=False):
+    created = []
+
+    class Langfuse:
+        def __init__(self, **kwargs):
+            if boom:
+                raise RuntimeError("connection refused")
+            created.append(kwargs)
+            self.kwargs = kwargs
+
+        def auth_check(self):
+            return auth
+
+    return (
+        types.SimpleNamespace(
+            Langfuse=Langfuse, propagate_attributes=lambda **kw: None
+        ),
+        created,
+    )
+
+
+def test_default_tracer_enabled_with_keys_uses_default_host(monkeypatch):
+    sdk, created = fake_sdk()
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.setenv("LANGFUSE_TRACING_ENVIRONMENT", "dev")
+    monkeypatch.setattr(tracing, "_import_langfuse", lambda: sdk)
+    tracer = default_tracer(refresh=True)
+    assert tracer.enabled and tracer.environment == "dev"
+    assert created == [{"host": "http://localhost:3000"}]  # keys come from env only
+    assert default_tracer() is tracer  # cached
+
+
+def test_default_tracer_honours_langfuse_host(monkeypatch):
+    sdk, created = fake_sdk()
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.setenv("LANGFUSE_HOST", "http://langfuse.example:3000")
+    monkeypatch.setattr(tracing, "_import_langfuse", lambda: sdk)
+    assert default_tracer(refresh=True).enabled
+    assert created == [{"host": "http://langfuse.example:3000"}]
+
+
+@pytest.mark.parametrize("auth, boom", [(False, False), (True, True)])
+def test_default_tracer_disabled_when_server_unusable(monkeypatch, caplog, auth, boom):
+    sdk, _ = fake_sdk(auth=auth, boom=boom)
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-test")
+    monkeypatch.setattr(tracing, "_import_langfuse", lambda: sdk)
+    assert default_tracer(refresh=True) is NULL_TRACER
+    assert "tracing disabled" in caplog.text
+
+
+def test_main_reports_when_langfuse_is_not_configured(capsys):
+    assert tracing.main(["--seed-prompts"]) == 1
+    assert "LANGFUSE_PUBLIC_KEY" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ tracing
+def test_action_decision_is_one_trace_with_a_generation():
+    llm, (client, tracer) = traced()
+    tracer.start_session(session_id="game-1", seed=3, decks="2016_FFVII vs 2016_FFX")
+    game = real_game()
+    actions = game.legal_actions()
+    index = llm.pick_index(game, actions)
+
+    assert client.propagated[0]["session_id"] == "game-1"
+    assert client.propagated[0]["trace_name"] == "fftcg-action"
+    assert client.propagated[0]["environment"] == "test"
+    assert {"crystalvision", "fftcg", "seed:3", "kind:action"} <= set(
+        client.propagated[0]["tags"]
+    )
+    assert client.propagated[0]["metadata"]["decks"] == "2016_FFVII vs 2016_FFX"
+
+    (agent,) = client.kinds("agent")
+    (generation,) = client.kinds("generation")
+    assert agent["name"] == "fftcg-action" and agent["depth"] == 0
+    assert generation["depth"] == 1 and generation["name"] == "fftcg.llm"
+    assert generation["input"][0] == {"role": "system", "content": SYSTEM_PROMPT}
+    assert "Legal actions:" in generation["input"][-1]["content"]
+    assert generation["output"] == '{"action": 0}'
+    assert generation["model"] == "ScriptedChatModel"
+    assert agent["metadata"]["turn"] == "1" and agent["metadata"]["seat"] == "0"
+    assert agent["metadata"]["kind"] == "action"
+    assert agent["output"]["action"] == 0 and agent["output"]["label"]
+    assert index == 0
+
+
+def test_hidden_information_is_not_in_the_trace():
+    """The trace holds exactly what the model saw: no opponent hand."""
+    llm, (client, _) = traced()
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+    opponent_hand = [card.name for card in game.state.players[1].hand]
+    traced_text = json.dumps(client.kinds("generation")[0]["input"])
+    assert opponent_hand and not any(
+        f"Hand: {name}" in traced_text for name in opponent_hand
+    )
+
+
+def test_payment_decision_is_traced_with_option_labels():
+    llm, (client, _) = traced()
+    game, action = payment_game()
+    paid = llm.choose_payment(game, action)
+
+    (agent,) = client.kinds("agent")
+    assert agent["name"] == "fftcg-payment"
+    assert agent["metadata"]["kind"] == "payment"
+    assert agent["metadata"]["action"].startswith("Play TARGET")
+    assert agent["output"]["payment"] == 0 and "Backup" in agent["output"]["label"]
+    assert paid.payment is not None
+    assert "kind:payment" in client.propagated[0]["tags"]
+
+
+def test_engine_choice_is_traced_with_header_and_source():
+    llm, (client, _) = traced()
+    game = real_game()
+    index = llm.ask_choice(game, 0, "Choose a target", ["Cloud", "Sephiroth"], "Fire")
+
+    assert index == 0
+    (agent,) = client.kinds("agent")
+    assert agent["name"] == "fftcg-choice"
+    assert agent["metadata"]["header"] == "Choose a target"
+    assert agent["metadata"]["source"] == "Fire"
+    assert agent["output"] == {"choice": 0, "label": "Cloud"}
+
+
+def test_retry_after_an_invalid_reply_records_two_generations():
+    client = FakeClient()
+    tracer = LangfuseTracer(client, client.propagate)
+    llm = LLMAgent(
+        ScriptedChatModel(["nonsense", '{"action": 1}']), seed=1, tracer=tracer
+    )
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+
+    first, second = client.kinds("generation")
+    assert [first["metadata"]["attempt"], second["metadata"]["attempt"]] == [0, 1]
+    assert first["output"] == "nonsense"
+    assert second["input"][-1]["content"].startswith("That was not a valid choice")
+    assert client.kinds("agent")[0]["output"]["action"] == 1
+
+
+def test_failed_decision_is_marked_error_and_still_raises():
+    client = FakeClient()
+    tracer = LangfuseTracer(client, client.propagate)
+    llm = LLMAgent(ScriptedChatModel(["nope", "still nope"]), seed=1, tracer=tracer)
+    game = real_game()
+    with pytest.raises(LLMChoiceError):
+        llm.pick_index(game, game.legal_actions())
+
+    (agent,) = client.kinds("agent")
+    assert agent["level"] == "ERROR" and "LLMChoiceError" in agent["status_message"]
+    assert len(client.kinds("generation")) == 2
+
+
+def test_backend_error_is_recorded_on_the_generation():
+    def boom(_messages, _schema):
+        raise RuntimeError("ollama down")
+
+    client = FakeClient()
+    tracer = LangfuseTracer(client, client.propagate)
+    llm = LLMAgent(ScriptedChatModel(boom), seed=1, tracer=tracer, max_retries=0)
+    game = real_game()
+    with pytest.raises(LLMChoiceError):
+        llm.pick_index(game, game.legal_actions())
+    (generation,) = client.kinds("generation")
+    assert (
+        generation["level"] == "ERROR" and "ollama down" in generation["status_message"]
+    )
+
+
+def test_forced_single_action_makes_no_trace():
+    llm, (client, _) = traced()
+    game = real_game()
+    llm.pick_index(game, [game.legal_actions()[0]])
+    assert client.observations == [] and llm.stats["forced"] == 1
+
+
+def test_metadata_values_are_short_strings():
+    client = FakeClient()
+    tracer = LangfuseTracer(client, client.propagate)
+    tracer.start_session(seed=7, long="x" * 1000, none=None)
+    with tracer.decision("d", metadata={"n": 3}):
+        pass
+    metadata = client.propagated[0]["metadata"]
+    assert metadata["seed"] == "7" and metadata["n"] == "3"
+    assert len(metadata["long"]) == tracing.MAX_METADATA_CHARS
+    assert "none" not in metadata
+
+
+# ------------------------------------------------------- failures are swallowed
+@pytest.mark.parametrize("fail_on", ["observe", "propagate"])
+def test_langfuse_errors_never_break_the_game(fail_on, caplog):
+    client = FakeClient(fail_on=fail_on)
+    llm, _ = traced(client)
+    game = real_game()
+    assert llm.pick_index(game, game.legal_actions()) == 0
+    assert llm.stats["llm"] == 1
+    assert not llm.tracer.enabled  # switched off after the first failure
+    assert "tracing disabled" in caplog.text
+    # later decisions run untraced, without further warnings or errors
+    llm.pick_index(game, game.legal_actions())
+    assert llm.stats["llm"] == 2
+
+
+def test_flush_failure_is_swallowed():
+    client = FakeClient()
+    client.flush = lambda: (_ for _ in ()).throw(RuntimeError("x"))
+    tracer = LangfuseTracer(client, client.propagate)
+    tracer.flush()
+    assert not tracer.enabled
+
+
+def test_flush_reaches_the_client():
+    client = FakeClient()
+    LangfuseTracer(client, client.propagate).flush()
+    assert client.flushed == 1
+
+
+# --------------------------------------------------------------- prompts
+def test_prompt_comes_from_langfuse_when_it_exists():
+    client = FakeClient(prompts={"crystalvision-system": "REMOTE PROMPT"})
+    llm, _ = traced(client)
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+
+    assert llm.system_prompt == "REMOTE PROMPT"
+    assert llm.prompt_ref.name == "crystalvision-system"
+    (generation,) = client.kinds("generation")
+    assert generation["input"][0]["content"] == "REMOTE PROMPT"
+    assert generation["prompt"] is llm.prompt_ref.linked  # linked to the version
+    assert client.kinds("agent")[0]["metadata"]["prompt_source"] == "langfuse"
+
+
+def test_missing_prompt_falls_back_to_the_local_default():
+    llm, (client, _) = traced()
+    assert llm.system_prompt == SYSTEM_PROMPT
+    assert llm.prompt_ref.source == "local"
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+    assert client.kinds("generation")[0]["prompt"] is None
+    assert client.kinds("agent")[0]["metadata"]["prompt_source"] == "local"
+
+
+def test_prompt_fetch_error_falls_back_and_disables_tracing(caplog):
+    client = FakeClient(fail_on="get_prompt")
+    llm, _ = traced(client)
+    assert llm.system_prompt == SYSTEM_PROMPT and not llm.tracer.enabled
+
+
+def test_blank_remote_prompt_is_ignored():
+    client = FakeClient(prompts={"crystalvision-system": "   "})
+    llm, _ = traced(client)
+    assert llm.system_prompt == SYSTEM_PROMPT
+
+
+def test_explicit_system_prompt_beats_langfuse():
+    client = FakeClient(prompts={"crystalvision-system": "REMOTE"})
+    llm, _ = traced(client, system_prompt="MINE")
+    assert llm.system_prompt == "MINE" and llm.prompt_ref.source == "local"
+
+
+def test_prompt_names_are_prefixed_once():
+    assert tracing.prompt_name("system") == "crystalvision-system"
+    assert tracing.prompt_name("crystalvision-system") == "crystalvision-system"
+    assert tracing.SYSTEM_PROMPT_NAME == "crystalvision-system"
+    assert tracing.PROMPT_LABEL == "production"
+
+
+def test_prompt_is_fetched_by_label():
+    seen = []
+
+    class Client(FakeClient):
+        def get_prompt(self, name, **kwargs):
+            seen.append((name, kwargs))
+            return super().get_prompt(name, **kwargs)
+
+    client = Client()
+    LangfuseTracer(client, client.propagate).get_prompt("system", "local")
+    ((name, kwargs),) = seen
+    assert name == "crystalvision-system"
+    assert kwargs["label"] == "production" and kwargs["fallback"] == "local"
+    assert kwargs["type"] == "text"
+
+
+def test_seed_prompts_creates_only_the_missing_ones():
+    client = FakeClient(prompts={"crystalvision-existing": "edited in the UI"})
+    tracer = LangfuseTracer(client, client.propagate)
+    created = tracer.seed_prompts({"existing": "default", "system": "S"})
+
+    assert created == ["crystalvision-system"]
+    assert client.created == [("crystalvision-system", "S", ["production"], "text")]
+    assert client.prompts["crystalvision-existing"] == "edited in the UI"
+    assert tracer.seed_prompts({"system": "S"}) == []  # idempotent
+
+
+def test_seed_prompts_does_not_create_on_other_errors():
+    client = FakeClient(fail_on="get_prompt")
+    tracer = LangfuseTracer(client, client.propagate)
+    assert tracer.seed_prompts({"system": "S"}) == [] and client.created == []
+
+
+def test_default_prompts_hold_the_local_system_prompt():
+    assert tracing.default_prompts() == {"system": SYSTEM_PROMPT}
+
+
+def test_main_seeds_prompts(monkeypatch, capsys):
+    client = FakeClient()
+    tracer = LangfuseTracer(client, client.propagate)
+    monkeypatch.setattr(tracing, "default_tracer", lambda refresh=False: tracer)
+    assert tracing.main(["--seed-prompts"]) == 0
+    assert "crystalvision-system" in capsys.readouterr().out
+    assert client.created and client.flushed == 1
+
+
+# ------------------------------------------------------------ simulate CLI
+def test_simulate_cli_langfuse_flag_runs_untraced_without_langfuse(capsys):
+    from crystalvision import simulate
+
+    code = simulate.main(
+        [
+            "2016_FFVII",
+            "2016_FFX",
+            "--seed",
+            "1",
+            "--max-turns",
+            "2",
+            "--llm",
+            "1",
+            "--llm-fallback",
+            "--llm-max-calls",
+            "0",
+            "--langfuse",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code in (0, 1)
+    assert "Langfuse tracing is not available" in out
+
+
+def test_play_card_payment_unaffected_by_tracer_choice():
+    """Same model replies give the same moves with and without tracing."""
+    game, action = payment_game()
+    plain = LLMAgent(ScriptedChatModel(first_index), seed=1).choose_payment(
+        game, action
+    )
+    llm, _ = traced()
+    assert llm.choose_payment(game, action) == plain
+    assert isinstance(action, PlayCard)
+
+
+def test_simulate_cli_langfuse_needs_an_llm_player(capsys):
+    from crystalvision import simulate
+
+    with pytest.raises(SystemExit):
+        simulate.main(["2016_FFVII", "2016_FFX", "--langfuse"])
+    assert "needs --llm" in capsys.readouterr().err

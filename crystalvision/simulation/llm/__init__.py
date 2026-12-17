@@ -20,6 +20,7 @@ from .backends import (
 )
 from .choices import attach_choices
 from .observation import describe_actions, describe_state, label_action
+from .tracing import LangfuseTracer, NULL_TRACER, Tracer, default_tracer
 
 __all__ = [
     "DEFAULT_CLAUDE_MODEL",
@@ -30,6 +31,10 @@ __all__ = [
     "FallbackAgent",
     "LLMChoiceError",
     "LLMAgent",
+    "LangfuseTracer",
+    "NULL_TRACER",
+    "Tracer",
+    "default_tracer",
     "OllamaChatModel",
     "ScriptedChatModel",
     "SeatedAgents",
