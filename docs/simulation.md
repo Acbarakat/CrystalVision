@@ -437,12 +437,13 @@ here is the IQ4_XS quant of Qwen4-35B-A3B):
 ollama pull smtek/Qwen4-35B-A3B:IQ4_XS   # already present locally
 python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
     --llm-model smtek/Qwen4-35B-A3B:IQ4_XS --max-turns 30
-# --ollama-host http://host:11434, --ollama-num-gpu N, --llm-max-calls N
+# --ollama-host http://host:11434, --ollama-num-gpu N, --ollama-num-ctx N, --llm-max-calls N
 ```
 
 On a 24 GB GPU this 32 GB model fails to load with `cudaMalloc failed: out of
 memory` at the default offload; `--ollama-num-gpu 16` (or `OLLAMA_NUM_GPU=16`)
-loads it, at roughly 10 s per decision. Such errors are reported through
+loads it (sent per request as `options.num_gpu`; the context window is
+`options.num_ctx`, `--ollama-num-ctx`, default 8192), at roughly 10 s per decision. Such errors are reported through
 `agent.last_error` and the game falls back to random moves meanwhile.
 
 Not done: retrieval of rules text (Qdrant) is not used: the prompt carries a

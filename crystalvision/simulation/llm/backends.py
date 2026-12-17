@@ -25,6 +25,17 @@ DEFAULT_OLLAMA_MODEL = "smtek/Qwen4-35B-A3B:IQ4_XS"
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 
 
+def _env_int(name: str, default: int | None = None) -> int | None:
+    """Integer value of environment variable ``name``, else ``default``."""
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+
+
 class ChatModel(Protocol):
     """Anything that can answer a chat (see the module docstring)."""
 
@@ -46,7 +57,9 @@ class OllamaChatModel:
     per-call token/time budget; ``think=False`` keeps reasoning models from
     spending that budget on a hidden chain of thought. ``num_gpu`` (or the
     ``OLLAMA_NUM_GPU`` variable) caps the GPU layers for models too big for
-    the card's memory.
+    the card's memory and ``num_ctx`` (default 8192; ``OLLAMA_NUM_CTX`` when
+    ``num_ctx=None``) sizes the context window. Both are sent per request as
+    ``options.num_gpu`` / ``options.num_ctx`` and are omitted when unset.
     """
 
     def __init__(
@@ -73,11 +86,11 @@ class OllamaChatModel:
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.think = think
-        self.num_ctx = num_ctx
+        self.num_ctx = (
+            _env_int("OLLAMA_NUM_CTX", num_ctx) if num_ctx is None else num_ctx
+        )
         self.keep_alive = keep_alive
-        if num_gpu is None and os.environ.get("OLLAMA_NUM_GPU"):
-            num_gpu = int(os.environ["OLLAMA_NUM_GPU"])
-        self.num_gpu = num_gpu
+        self.num_gpu = _env_int("OLLAMA_NUM_GPU") if num_gpu is None else num_gpu
 
     def request_payload(
         self, messages: Sequence[dict], schema: dict | None = None

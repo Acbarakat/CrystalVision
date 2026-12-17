@@ -103,6 +103,12 @@ def build_parser() -> ArgumentParser:
         help="GPU layers Ollama may use for --llm (lower it on CUDA out-of-memory)",
     )
     parser.add_argument(
+        "--ollama-num-ctx",
+        type=int,
+        default=8192,
+        help="Context window (options.num_ctx) for --llm (default: 8192)",
+    )
+    parser.add_argument(
         "--llm-max-calls",
         type=int,
         default=None,
@@ -174,7 +180,10 @@ def main(argv: list[str] | None = None) -> int:
 
         llm_agent = LLMAgent(
             OllamaChatModel(
-                args.llm_model, args.ollama_host, num_gpu=args.ollama_num_gpu
+                args.llm_model,
+                args.ollama_host,
+                num_gpu=args.ollama_num_gpu,
+                num_ctx=args.ollama_num_ctx,
             ),
             seed=args.seed + args.llm,
             max_calls=args.llm_max_calls,

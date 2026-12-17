@@ -365,6 +365,28 @@ def test_ollama_model_and_host_come_from_the_environment(monkeypatch):
     assert OllamaChatModel("explicit").model == "explicit"
 
 
+def test_ollama_num_gpu_and_num_ctx_are_request_options(monkeypatch):
+    monkeypatch.delenv("OLLAMA_NUM_GPU", raising=False)
+    monkeypatch.delenv("OLLAMA_NUM_CTX", raising=False)
+    default = OllamaChatModel().request_payload([])
+    assert "num_gpu" not in default["options"]  # unset: server decides
+
+    tuned = OllamaChatModel(num_gpu=16, num_ctx=4096).request_payload([])
+    assert tuned["options"]["num_gpu"] == 16
+    assert tuned["options"]["num_ctx"] == 4096
+    assert "num_gpu" not in tuned  # an option, not a top-level field
+
+    assert "num_ctx" not in OllamaChatModel(num_ctx=None).request_payload([])["options"]
+    monkeypatch.setenv("OLLAMA_NUM_GPU", "12")
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "2048")
+    env_model = OllamaChatModel(num_ctx=None)
+    assert (env_model.num_gpu, env_model.num_ctx) == (12, 2048)
+    assert OllamaChatModel(num_gpu=16).num_gpu == 16  # explicit wins
+    monkeypatch.setenv("OLLAMA_NUM_GPU", "lots")
+    with pytest.raises(ValueError, match="OLLAMA_NUM_GPU"):
+        OllamaChatModel()
+
+
 class FakeResponse:
     def __init__(self, body):
         self.body = body
@@ -553,6 +575,7 @@ def test_simulate_cli_llm_flags():
         ["2016_FFVII", "2016_FFX", "--llm", "2", "--llm-model", "m:tag"]
     )
     assert (args.llm, args.llm_model, args.ollama_host) == (2, "m:tag", None)
+    assert (args.ollama_num_gpu, args.ollama_num_ctx) == (None, 8192)
     assert build_parser().parse_args(["a", "b"]).llm is None
 
 
@@ -569,3 +592,29 @@ def test_simulate_cli_runs_an_llm_seat_offline(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "LLM stats" in out
     assert code == 0
+
+
+def test_simulate_cli_sends_num_gpu_and_num_ctx_to_ollama(monkeypatch, capsys):
+    from crystalvision import simulate
+
+    sent = []
+
+    def fake_urlopen(request, timeout):
+        sent.append(json.loads(request.data))
+        return FakeResponse({"message": {"content": '{"action": 0}'}})
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    code = simulate.main(
+        [
+            "2016_FFVII", "2016_FFX", "--seed", "3", "--llm", "1",
+            "--llm-model", "smtek/Qwen4-35B-A3B:IQ4_XS",
+            "--ollama-num-gpu", "16", "--ollama-num-ctx", "4096",
+            "--max-turns", "10",
+        ]
+    )  # fmt: skip
+    capsys.readouterr()
+    assert code == 0 and sent
+    assert {r["model"] for r in sent} == {"smtek/Qwen4-35B-A3B:IQ4_XS"}
+    assert all(r["options"]["num_gpu"] == 16 for r in sent)
+    assert all(r["options"]["num_ctx"] == 4096 for r in sent)
+    assert all(r["options"]["temperature"] == 0.0 for r in sent)
