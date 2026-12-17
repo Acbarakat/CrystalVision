@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import replace
 from typing import Any, Sequence
 
@@ -40,6 +40,9 @@ from .prompts import PromptBook
 from .tracing import NULL_TRACER
 
 logger = logging.getLogger(__name__)
+
+# Stands in for the game state in past user messages of the chat history.
+OMITTED_STATE = "(earlier game state omitted)"
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
 _JSON_OBJECT = re.compile(r"\{[^{}]*\}")
@@ -215,6 +218,23 @@ class LLMAgent:
     tracer:
         A :class:`~crystalvision.simulation.llm.tracing.Tracer` recording each
         decision and model call in Langfuse (default: disabled no-op tracer).
+    history_turns:
+        Chat mode: keep the last N decisions of each seat as conversation
+        history (default 0 = single-turn, every call is fresh). Each past
+        decision is a user message (the kind's prompt: legal actions, payment
+        options or choice options) and the assistant's reply (the accepted
+        ``{"action": N}``-style answer, canonicalised), placed after the system
+        prompt and before the current prompt; actions, payments and engine
+        choices all count. Rejected replies and retries are not kept. History
+        is per seat and dropped when a different game starts or on
+        :meth:`reset_history`.
+    history_state:
+        Keep the full game state in past user messages (default False: they
+        carry a short placeholder instead, since the current prompt already has
+        the up-to-date state; True costs a state's worth of tokens per turn).
+    history_max_chars:
+        Also bound the history to this many characters, dropping the oldest
+        turns first (default 20000; None for no character bound).
     """
 
     name = "llm"
@@ -238,7 +258,12 @@ class LLMAgent:
         card_text_chars: int = 400,
         system_prompt: str | None = None,
         tracer=None,
+        history_turns: int = 0,
+        history_state: bool = False,
+        history_max_chars: int | None = 20000,
     ) -> None:
+        if history_turns < 0:
+            raise ValueError("history_turns must be >= 0")
         if reveal_mode not in REVEAL_MODES:
             raise ValueError(f"reveal_mode must be one of {REVEAL_MODES}")
         self.model = model
@@ -258,6 +283,11 @@ class LLMAgent:
         self.max_actions = max_actions
         self.log_lines = log_lines
         self.card_text_chars = card_text_chars
+        self.history_turns = history_turns
+        self.history_state = history_state
+        self.history_max_chars = history_max_chars
+        self._memory: dict[int, deque] = {}  # seat -> past (prompt, reply) turns
+        self._memory_game: Game | None = None
         self.tracer = tracer if tracer is not None else NULL_TRACER
         # Each prompt: Langfuse's "production" version when configured, else the
         # local Jinja template (see prompts.py)
@@ -457,8 +487,9 @@ class LLMAgent:
         the decision is one Langfuse trace (``labels`` names the options for
         the trace output; ``extra`` is added to its metadata).
         """
+        past, turns = self._past(game, seat)
         if not self.tracer.enabled:
-            return self._ask(key, state_inputs, variables, shown, ())
+            return self._ask(key, state_inputs, variables, shown, (), past, turns)
         metadata = {"kind": key, "options": shown, "model": self._model_name()}
         metadata.update(self._game_context(game, seat))
         metadata.update(extra or {})
@@ -468,6 +499,7 @@ class LLMAgent:
         metadata["prompt_source"] = prompt.source
         metadata["system_prompt_version"] = self.prompts.ref("system").version
         metadata["state_prompt_version"] = self.prompts.ref("state").version
+        metadata["history_messages"] = len(past)
         with self.tracer.decision(
             f"fftcg-{key}",
             input={"state": state_inputs, **variables},
@@ -475,7 +507,13 @@ class LLMAgent:
             tags=(f"kind:{key}",),
         ) as handle:
             index = self._ask(
-                key, state_inputs, variables, shown, self.tracer.callbacks()
+                key,
+                state_inputs,
+                variables,
+                shown,
+                self.tracer.callbacks(),
+                past,
+                turns,
             )
             output: dict[str, Any] = {key: index}
             if index is not None:
@@ -485,6 +523,36 @@ class LLMAgent:
                     output["label"] = None
             handle.update(output=output)
             return index
+
+    def reset_history(self) -> None:
+        """Forget every seat's conversation history."""
+        self._memory.clear()
+        self._memory_game = None
+
+    def _past(self, game: Game | None, seat: int | None) -> tuple[list, deque | None]:
+        """``(past messages, the seat's turn store)``; ``([], None)`` when off."""
+        if self.history_turns <= 0 or game is None:
+            return [], None
+        if game is not self._memory_game:  # a new game: nothing carries over
+            self._memory.clear()
+            self._memory_game = game
+        seat = game.decision_player if seat is None else seat
+        turns = self._memory.setdefault(seat, deque())
+        while len(turns) > self.history_turns:
+            turns.popleft()
+        if self.history_max_chars is not None:
+            while len(turns) > 1 and self._chars(turns) > self.history_max_chars:
+                turns.popleft()
+            if turns and self._chars(turns) > self.history_max_chars:
+                turns.clear()  # one turn alone is over the bound
+        messages: list = []
+        for prompt, reply in turns:
+            messages += [HumanMessage(content=prompt), AIMessage(content=reply)]
+        return messages, turns
+
+    @staticmethod
+    def _chars(turns) -> int:
+        return sum(len(prompt) + len(reply) for prompt, reply in turns)
 
     def _model_name(self) -> str:
         return str(getattr(self.model, "model", None) or type(self.model).__name__)
@@ -518,7 +586,14 @@ class LLMAgent:
         )
 
     def _ask(
-        self, key: str, state_inputs: dict, variables: dict, shown: int, callbacks
+        self,
+        key: str,
+        state_inputs: dict,
+        variables: dict,
+        shown: int,
+        callbacks,
+        past: Sequence = (),
+        turns: deque | None = None,
     ) -> int | None:
         """The retry loop of :meth:`_decide`: one LangChain run per attempt."""
         try:
@@ -550,7 +625,7 @@ class LLMAgent:
             try:
                 self.stats["calls"] += 1
                 reply = chain.invoke(
-                    {**variables, "history": history},
+                    {**variables, "conversation": list(past), "history": history},
                     config={
                         "callbacks": list(callbacks),
                         "run_name": f"fftcg-{key}",
@@ -566,6 +641,21 @@ class LLMAgent:
                 self.seconds += time.monotonic() - started
             index = parse_action_index(reply, shown, key)
             if index is not None:
+                if turns is not None:  # chat mode: remember this decision
+                    shown_state = state if self.history_state else OMITTED_STATE
+                    turns.append(
+                        (
+                            self.prompts.render(
+                                key, **{**variables, "state": shown_state}
+                            ),
+                            json.dumps({key: index}),
+                        )
+                    )
+                    while len(turns) > self.history_turns:
+                        turns.popleft()
+                    self.stats["history_turns"] = sum(
+                        len(t) for t in self._memory.values()
+                    )
                 return index
             self.last_error = f"unusable reply: {str(reply)[:80]!r}"
             logger.warning("LLM reply was not a valid choice: %s", self.last_error)

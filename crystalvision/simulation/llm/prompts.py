@@ -2,8 +2,8 @@
 
 Prompts are LangChain prompt templates (``template_format="jinja2"``): a
 :class:`~langchain_core.prompts.ChatPromptTemplate` per decision kind (system
-message, the kind's user template, optional ``history`` for the corrective
-retry) that is piped into the chat model. LangChain renders Jinja in a sandbox.
+message, optional ``conversation`` of earlier decisions, the kind's user
+template, optional ``history`` for the corrective retry) that is piped into the chat model. LangChain renders Jinja in a sandbox.
 
 Every prompt the model sees is a template file in ``templates/*.j2``; nothing is
 spelled out in Python except the *variables* a decision fills in. Langfuse
@@ -215,6 +215,7 @@ class PromptBook:
         prompt = ChatPromptTemplate.from_messages(
             [
                 SystemMessage(content=self.system),  # literal: never templated
+                MessagesPlaceholder("conversation", optional=True),  # earlier turns
                 ("human", self.refs[kind].text),
                 MessagesPlaceholder("history", optional=True),
             ],
@@ -227,7 +228,9 @@ class PromptBook:
     def chat_prompt(self, kind: str) -> ChatPromptTemplate:
         """Chat prompt of decision ``kind`` (``action``, ``payment``, ``choice``).
 
-        Takes the kind's variables, plus an optional ``history`` message list.
+        Takes the kind's variables, plus optional ``conversation`` (earlier
+        decisions, before the prompt) and ``history`` (the corrective retry,
+        after it) message lists.
         """
         return self.chat_prompts[kind]
 

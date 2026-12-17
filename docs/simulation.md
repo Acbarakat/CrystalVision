@@ -482,6 +482,26 @@ python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 3 --llm 1 \
     --llm-backend claude --max-turns 40      # --llm-model to pick another model
 ```
 
+Chat mode (message history). By default every decision is a fresh single turn
+(system prompt + one user prompt). `--llm-history N` /
+`LLMAgent(history_turns=N)` keeps the last N decisions of the seat as
+conversation, placed between the system prompt and the current prompt (so the
+prefix stays stable between calls): for each earlier decision a user message,
+the same action / payment / choice prompt the model saw (legal actions, payment
+options or choice options, with the numbering), and an assistant message, its
+accepted reply as canonical JSON (`{"action": 3}`). Actions, payments and engine
+choices all count, per seat; rejected replies, corrective retries and failed
+decisions are not kept, and the history is dropped when a different game starts
+(or `agent.reset_history()`). Past user messages carry a short placeholder
+instead of the game state, since the current prompt has the up-to-date one;
+`--llm-history-state` / `history_state=True` keeps the full state in them too
+(roughly a state's worth of tokens per kept turn). Context growth is bounded
+twice: by the window N and by `history_max_chars` (default 20000, oldest turns
+dropped first; `None` removes the bound). Langfuse sees the history in each
+generation's input and `history_messages` in the trace metadata. Only the model
+side changes: the engine still validates every choice and failures still raise
+`LLMChoiceError`.
+
 Run it against a local Ollama (model name from `ollama list`; the "XS" Qwen
 here is the IQ4_XS quant of Qwen4-35B-A3B):
 

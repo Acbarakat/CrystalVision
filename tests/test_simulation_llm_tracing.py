@@ -751,3 +751,27 @@ def test_unusable_state_template_falls_back_to_the_local_one(caplog):
     llm.pick_index(game, game.legal_actions())
     assert "Turn 1; it is your turn." in client.generations[0]["input"][1]["content"]
     assert "unknown variables" in caplog.text
+
+
+def test_history_is_visible_to_langfuse_as_the_conversation():
+    client = FakeClient()
+    llm = LLMAgent(
+        ScriptedChatModel(first_index),
+        seed=1,
+        history_turns=2,
+        tracer=LangfuseTracer(client),
+    )
+    game = real_game()
+    llm.pick_index(game, game.legal_actions())
+    llm.pick_index(game, game.legal_actions())
+
+    first, second = client.generations
+    assert [m["role"] for m in first["input"]] == ["system", "user"]
+    assert [m["role"] for m in second["input"]] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    agents = client.kinds("agent")
+    assert [a["metadata"]["history_messages"] for a in agents] == ["0", "2"]

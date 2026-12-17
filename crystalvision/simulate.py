@@ -137,6 +137,25 @@ def build_parser() -> ArgumentParser:
         help="Stop asking the model after this many calls (random afterwards)",
     )
     parser.add_argument(
+        "--llm-history",
+        type=int,
+        default=0,
+        metavar="N",
+        help=(
+            "Chat mode for --llm: keep the last N decisions (legal options and "
+            "the model's replies) as conversation history (default 0: every "
+            "call is a fresh single turn)"
+        ),
+    )
+    parser.add_argument(
+        "--llm-history-state",
+        action="store_true",
+        help=(
+            "With --llm-history, keep the full game state in past turns too "
+            "(more tokens; default: a short placeholder)"
+        ),
+    )
+    parser.add_argument(
         "--langfuse",
         action="store_true",
         help=(
@@ -205,6 +224,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.langfuse and args.llm is None:
         parser.error("--langfuse traces the LLM player, so it needs --llm")
+    if args.llm_history < 0:
+        parser.error("--llm-history must be >= 0")
+    if (args.llm_history or args.llm_history_state) and args.llm is None:
+        parser.error("--llm-history and --llm-history-state need --llm")
     agents = [RandomAgent(args.seed), RandomAgent(args.seed + 1)]
     llm_agent = None
     if args.llm is not None:
@@ -249,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
             max_calls=args.llm_max_calls,
             fallback=args.llm_fallback,
             tracer=tracer,
+            history_turns=args.llm_history,
+            history_state=args.llm_history_state,
         )
         agents[args.llm - 1] = llm_agent
     if args.human and not args.pygame:
