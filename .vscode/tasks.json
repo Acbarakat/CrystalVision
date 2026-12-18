@@ -374,6 +374,7 @@
                 "2",
                 "--llm-backend",
                 "claude",
+                "--langfuse",
                 "--reveal=persist",
                 "--seed",
                 "42"
