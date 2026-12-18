@@ -9,6 +9,7 @@ delay.
 from __future__ import annotations
 
 import functools
+import math
 import os
 import re
 import threading
@@ -324,6 +325,7 @@ class PygameUI:
         self._ui_thread = threading.current_thread()
         # Label drawn while an agent decision is in flight (None when idle).
         self.thinking: str | None = None
+        self.thinking_seat: int | None = None  # whose decision is in flight
         self._closed = False
         self.renderer = PygameRenderer(
             game,
@@ -481,6 +483,7 @@ class PygameUI:
 
         worker = threading.Thread(target=work, name="ui-ai-decision", daemon=True)
         self.thinking = "Opponent is thinking"
+        self.thinking_seat = 1 - self.human_player
         try:
             worker.start()
             while worker.is_alive():
@@ -490,7 +493,7 @@ class PygameUI:
                 self._draw()
                 worker.join(1 / self.fps)
         finally:
-            self.thinking = None
+            self.thinking = self.thinking_seat = None
         if "error" in outcome:
             raise outcome["error"]
         return outcome["value"]
@@ -517,14 +520,39 @@ class PygameUI:
         self.renderer.pygame.display.flip()
 
     def _draw_thinking(self) -> None:
-        """Banner shown while an agent decision runs on the worker thread."""
+        """Pulsing badge centred in the thinking seat's half of the board."""
         if self.thinking is None:
             return
         pygame = self.renderer.pygame
-        dots = "." * (1 + pygame.time.get_ticks() // 400 % 3)
-        self.renderer.inner.blit_text(
-            self.thinking + dots, 16, 8, size=22, color=(255, 220, 120)
-        )
+        inner = self.renderer.inner
+        screen = inner.screen
+        width, height = screen.get_size()
+        now = pygame.time.get_ticks()
+
+        font = inner.get_font(os.path.join("font", "Minecraft.ttf"), 24)
+        label = font.render(self.thinking, True, (255, 236, 170))
+        dot, gap = 7, 22
+        badge_w = label.get_width() + 3 * gap + 56
+        badge_h = 60
+        # The seat whose decision is pending owns the top or bottom half
+        # (seat 0 draws at the bottom, see ``_row_y``); sit at the half's centre.
+        center_y = height * 3 // 4 if self.thinking_seat == 0 else height // 4
+        rect = pygame.Rect(0, 0, badge_w, badge_h)
+        rect.center = (width // 2, center_y)
+
+        badge = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pulse = (math.sin(now / 350) + 1) / 2  # 0..1, breathes the border
+        pygame.draw.rect(badge, (18, 24, 44, 215), badge.get_rect(), border_radius=18)
+        border = (255, int(170 + 60 * pulse), int(60 + 60 * pulse), 255)
+        pygame.draw.rect(badge, border, badge.get_rect(), width=3, border_radius=18)
+        for index in range(3):  # three dots bounce in turn
+            phase = (now / 450 - index / 3) % 1
+            lift = int(8 * abs(math.sin(phase * math.pi)))
+            x = 28 + index * gap
+            pygame.draw.circle(badge, (255, 214, 102), (x, badge_h // 2 - lift), dot)
+        badge.blit(label, (28 + 3 * gap, (badge_h - label.get_height()) // 2))
+        screen.blit(badge, rect.topleft)
+        self.overlay_rects.append(rect)  # cards beneath are not hoverable
 
     # ------------------------------------------------------------------
     # Hover inspection (issue #20)

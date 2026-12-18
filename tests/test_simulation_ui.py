@@ -977,7 +977,7 @@ def test_ai_decision_runs_off_the_ui_thread_while_rendering(monkeypatch):
         assert agent.threads and agent.threads[0] is not threading.main_thread()
         # The window kept drawing, with the thinking banner, during the call.
         assert sum(1 for label in frames if label) >= 3
-        assert ui.thinking is None
+        assert ui.thinking is None and ui.thinking_seat is None
     finally:
         ui.renderer.pygame.quit()
 
@@ -988,7 +988,7 @@ def test_ai_decision_error_reraises_on_the_ui_thread(monkeypatch):
     try:
         with pytest.raises(RuntimeError, match="model down"):
             ui._think(agent.choose, game, game.legal_actions())
-        assert ui.thinking is None
+        assert ui.thinking is None and ui.thinking_seat is None
     finally:
         ui.renderer.pygame.quit()
 
@@ -1002,7 +1002,7 @@ def test_closing_the_window_while_the_ai_thinks_stops_play(monkeypatch):
         ui.renderer.handle_events = lambda: False
         with pytest.raises(WindowClosed):
             ui._think(agent.choose, game, game.legal_actions())
-        assert ui.thinking is None
+        assert ui.thinking is None and ui.thinking_seat is None
         agent.release.set()
         assert ui.play() is None  # closed: no further decision, no action applied
         assert len(agent.threads) == 1
@@ -1055,5 +1055,36 @@ def test_default_random_ai_is_not_offloaded(monkeypatch):
     ui = PygameUI(make_game(), choice_agent=RandomAgent(seed=1))
     try:
         assert ui._think(threading.current_thread) is threading.main_thread()
+    finally:
+        ui.renderer.pygame.quit()
+
+
+@pytest.mark.parametrize("human_player, top_half", [(0, True), (1, False)])
+def test_thinking_badge_is_centred_in_the_ai_seats_half(
+    monkeypatch, human_player, top_half
+):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    ui = PygameUI(
+        make_game(),
+        human_player=human_player,
+        ai_delay_ms=0,
+        ai_agent=SlowAgent(threading.Event()),
+    )
+    try:
+        ui._draw()
+        assert ui.overlay_rects == []  # idle: no badge
+        ui.thinking, ui.thinking_seat = "Opponent is thinking", 1 - human_player
+        ui._draw()
+        (rect,) = ui.overlay_rects
+        screen = ui.renderer.inner.screen
+        width, height = screen.get_size()
+        assert rect.centerx == width // 2
+        # Seat 0 plays on the bottom half, seat 1 on the top half.
+        assert (rect.centery < height // 2) == top_half
+        assert rect.centery == (height // 4 if top_half else height * 3 // 4)
+        assert screen.get_at(rect.center) != (7, 99, 36, 255)  # badge, not felt
     finally:
         ui.renderer.pygame.quit()
