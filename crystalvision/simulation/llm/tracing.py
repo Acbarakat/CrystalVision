@@ -12,14 +12,20 @@ runs with the local prompt. A Langfuse call that fails mid-game (server down,
 ...) logs one warning and disables tracing for the rest of the run: telemetry
 never ends a game.
 
-What is recorded, per model decision (``kind`` is ``action``, ``payment``,
-``choice`` or ``mulligan``, the turn-0 keep-or-mulligan decision): one trace (name ``fftcg-<kind>``) holding an ``agent``
-observation with the messages and game context as input/metadata and the
-chosen index and label as output. The model calls are LangChain runs reported by
-Langfuse's LangChain callback handler (:meth:`Tracer.callbacks`): a chain
-observation per attempt with a ``generation`` inside (model, parameters,
+What is recorded: one Langfuse trace per game (:meth:`Tracer.start_session`
+starts it; its name is ``fftcg-game`` and its ``session_id`` the game's
+session). The game root observation is opened by the game's first decision,
+normally the turn-0 mulligan, and stays open until the game ends
+(:meth:`Tracer.end_session`, also done by :meth:`Tracer.flush` and by the
+next ``start_session``). Every model decision (``kind`` is ``mulligan``, the
+turn-0 keep-or-mulligan decision, ``action``, ``payment`` or ``choice``) is an
+``agent`` observation (name ``fftcg-<kind>``) *nested under that one root*,
+with the messages and game context as input/metadata and the chosen index and
+label as output; none is a root of its own. The model calls are LangChain runs
+reported by Langfuse's LangChain callback handler (:meth:`Tracer.callbacks`): a
+chain observation per attempt with a ``generation`` inside (model, parameters,
 messages, reply, token usage when the provider reports it and the linked
-Langfuse prompt version). Traces of one game share a Langfuse ``session_id`` (:meth:`Tracer.start_session`).
+Langfuse prompt version).
 """
 
 from __future__ import annotations
@@ -54,6 +60,7 @@ DEFAULT_TAGS = ("crystalvision", "fftcg")
 # Langfuse propagated metadata values: at most this many characters *after* the
 # SDK JSON-encodes them (quotes and escapes count), else it drops the value
 MAX_METADATA_CHARS = 200
+GAME_TRACE_NAME = "fftcg-game"  # the one trace (and its root) of a game
 SYSTEM_PROMPT_NAME = prompt_name("history/system")
 PROMPT_FETCH_TIMEOUT = 3  # seconds; a slow server must not stall a game
 
@@ -157,6 +164,9 @@ class Tracer:
     def start_session(self, session_id: str | None = None, **_metadata) -> str | None:
         return None
 
+    def end_session(self) -> None:
+        return None
+
     def callbacks(self) -> list:
         """LangChain callbacks to pass in a run config (none when disabled)."""
         return []
@@ -203,6 +213,7 @@ class LangfuseTracer(Tracer):
         self.session_id: str | None = None
         self.context: dict[str, Any] = {}
         self.enabled = True
+        self._root = None  # the open game root observation, if any
 
     # -- failure policy ---------------------------------------------------
     def _guard(self, call):
@@ -218,14 +229,52 @@ class LangfuseTracer(Tracer):
 
     # -- session ------------------------------------------------------------
     def start_session(self, session_id: str | None = None, **metadata) -> str:
-        """Group the following decisions under one Langfuse session (a game).
+        """Start a game: one Langfuse session and one trace for it.
 
-        ``metadata`` (e.g. ``seed``, ``decks``, ``seat``) is attached to every
-        trace until the next ``start_session``.
+        The trace's root observation is opened lazily by the first decision
+        (the turn-0 mulligan) and every later decision nests under it.
+        ``metadata`` (e.g. ``seed``, ``decks``, ``seat``) is attached to the
+        trace and its observations until the next ``start_session``. A game
+        still open is ended first.
         """
+        self.end_session()
         self.session_id = session_id or f"fftcg-{int(time.time())}-{os.getpid()}"
         self.context = {key: value for key, value in metadata.items()}
         return self.session_id
+
+    def end_session(self) -> None:
+        """End the open game root observation (the trace is complete)."""
+        root, self._root = self._root, None
+        if root is None:
+            return
+        try:
+            root.end()
+        except Exception as err:  # noqa: BLE001 - tracing must never break a game
+            self.enabled = False
+            logger.warning("Langfuse call failed, tracing disabled: %r", err)
+
+    def _game_root(self):
+        """The game's root observation, opened on first use under its own
+        ``propagate_attributes`` scope (session, trace name, session tags and
+        metadata, but none of the first decision's).
+
+        It is not made the *current* observation: each decision nests under it
+        explicitly, so it does not matter which thread or call stack asks.
+        """
+        if self._root is None:
+            with propagate_attributes(
+                session_id=self.session_id,
+                trace_name=GAME_TRACE_NAME,
+                tags=self._tags(),
+                metadata=self._metadata(None),
+            ):
+                self._root = self.client.start_observation(
+                    name=GAME_TRACE_NAME,
+                    as_type="span",
+                    input=self._metadata(None),
+                    metadata=self._metadata(None),
+                )
+        return self._root
 
     def _metadata(self, extra: dict | None) -> dict[str, str]:
         merged = {**self.context, **(extra or {})}
@@ -244,14 +293,14 @@ class LangfuseTracer(Tracer):
 
     # -- observations ---------------------------------------------------------
     @contextmanager
-    def _observe(self, name: str, as_type: str, **fields) -> Iterator[Any]:
+    def _observe(self, name: str, as_type: str, parent, **fields) -> Iterator[Any]:
         if not self.enabled:
             yield NULL_HANDLE
             return
         stack = ExitStack()
         try:
             observation = stack.enter_context(
-                self.client.start_as_current_observation(
+                parent.start_as_current_observation(
                     name=name, as_type=as_type, **fields
                 )
             )
@@ -278,17 +327,19 @@ class LangfuseTracer(Tracer):
         metadata: dict | None = None,
         tags: Sequence[str] = (),
     ) -> Iterator[Any]:
-        """One trace for one model decision; yields a handle (``update``,
-        ``generation``). Errors raised inside are recorded and re-raised."""
+        """One model decision, nested under the game's root observation (see
+        the module docstring); yields a handle (``update``). Errors raised
+        inside are recorded (on the decision and on the root) and re-raised."""
         if not self.enabled:
             yield NULL_HANDLE
             return
         stack = ExitStack()
         try:
+            root = self._game_root()
             stack.enter_context(
                 propagate_attributes(
                     session_id=self.session_id,
-                    trace_name=name,
+                    trace_name=GAME_TRACE_NAME,
                     tags=self._tags(tags),
                     metadata=self._metadata(metadata),
                 )
@@ -300,9 +351,16 @@ class LangfuseTracer(Tracer):
             return
         try:
             with self._observe(
-                name, "agent", input=input, metadata=self._metadata(metadata)
+                name, "agent", root, input=input, metadata=self._metadata(metadata)
             ) as handle:
-                yield handle
+                try:
+                    yield handle
+                except BaseException as err:
+                    message = f"{name}: {type(err).__name__}: {err}"
+                    self._guard(
+                        lambda: root.update(level="ERROR", status_message=message)
+                    )
+                    raise
         finally:
             self._guard(stack.close)
 
@@ -379,6 +437,8 @@ class LangfuseTracer(Tracer):
         return (True, getattr(fetched, "prompt", None))
 
     def flush(self) -> None:
+        """End the game's root observation, then send everything."""
+        self.end_session()
         self._guard(self.client.flush)
 
 
