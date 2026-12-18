@@ -1,5 +1,6 @@
 """Tests for the interactive pygame UI of the FFTCG engine."""
 
+import threading
 from dataclasses import replace
 
 import pytest
@@ -914,5 +915,145 @@ def test_hand_limit_discard_offered_to_turn_player_only_in_full_ui(monkeypatch):
         assert game.state.turn == 2 and len(game.state.players[0].hand) == 5
         assert all(seat == 0 for seat, _ in seen)
         assert not any(isinstance(a, DiscardToHandLimit) for a in game.legal_actions())
+    finally:
+        ui.renderer.pygame.quit()
+
+
+class SlowAgent:
+    """An AI seat that blocks like an LLM call until the test releases it."""
+
+    def __init__(self, release, fail=None):
+        self.release = release
+        self.fail = fail
+        self.threads = []
+        self.stats = {}
+
+    def choose(self, game, actions):
+        self.threads.append(threading.current_thread())
+        self.release.wait(5)
+        if self.fail is not None:
+            raise self.fail
+        return actions[-1]
+
+    def choose_mulligan(self, game, player_index):
+        self.threads.append(threading.current_thread())
+        self.release.wait(5)
+        return True
+
+    def ask_choice(self, game, seat, header, options, source=""):
+        self.threads.append(threading.current_thread())
+        self.release.wait(5)
+        return 1
+
+
+def slow_ui(monkeypatch, agent, auto_start=True):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=auto_start)
+    ui = PygameUI(game, ai_delay_ms=0, end_delay_ms=0, ai_agent=agent)
+    frames = []
+    original = ui._draw
+
+    def counting_draw(*args, **kwargs):
+        frames.append(ui.thinking)
+        original(*args, **kwargs)
+        if len([f for f in frames if f]) == 3:
+            agent.release.set()  # the "model" answers after a few frames
+
+    ui._draw = counting_draw
+    return ui, game, frames
+
+
+def test_ai_decision_runs_off_the_ui_thread_while_rendering(monkeypatch):
+    agent = SlowAgent(threading.Event())
+    ui, game, frames = slow_ui(monkeypatch, agent)
+    try:
+        actions = game.legal_actions()
+        choice = ui._think(agent.choose, game, actions)
+
+        assert choice == actions[-1]
+        assert agent.threads and agent.threads[0] is not threading.main_thread()
+        # The window kept drawing, with the thinking banner, during the call.
+        assert sum(1 for label in frames if label) >= 3
+        assert ui.thinking is None
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_ai_decision_error_reraises_on_the_ui_thread(monkeypatch):
+    agent = SlowAgent(threading.Event(), fail=RuntimeError("model down"))
+    ui, game, _ = slow_ui(monkeypatch, agent)
+    try:
+        with pytest.raises(RuntimeError, match="model down"):
+            ui._think(agent.choose, game, game.legal_actions())
+        assert ui.thinking is None
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_closing_the_window_while_the_ai_thinks_stops_play(monkeypatch):
+    from crystalvision.simulation.engine.ui import WindowClosed
+
+    agent = SlowAgent(threading.Event())
+    ui, game, _ = slow_ui(monkeypatch, agent)
+    try:
+        ui.renderer.handle_events = lambda: False
+        with pytest.raises(WindowClosed):
+            ui._think(agent.choose, game, game.legal_actions())
+        assert ui.thinking is None
+        agent.release.set()
+        assert ui.play() is None  # closed: no further decision, no action applied
+        assert len(agent.threads) == 1
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_play_applies_the_ai_choice_on_the_ui_thread(monkeypatch):
+    agent = SlowAgent(threading.Event())
+    ui, game, _ = slow_ui(monkeypatch, agent)
+    applied = []
+    real_apply = game.apply
+
+    def apply(action, player_index=None):
+        applied.append((threading.current_thread(), player_index))
+        return real_apply(action, player_index=player_index)
+
+    game.apply = apply
+    ui.max_steps = 1
+    try:
+        game.state.turn_player = 1  # the AI seat acts first
+        game.state.priority_player = 1
+        ui.play()
+        assert applied and applied[0][0] is threading.main_thread()
+        assert len(agent.threads) == 1
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_ai_mulligan_and_mid_effect_choices_are_offloaded(monkeypatch):
+    agent = SlowAgent(threading.Event())
+    ui, game, _ = slow_ui(monkeypatch, agent, auto_start=False)
+    try:
+        assert ui._choose_mulligan(1) is True
+        assert agent.threads[0] is not threading.main_thread()
+        agent.release.clear()
+        agent.threads.clear()
+        # The hook installed on the agent hands the model call to the worker.
+        assert agent.ask_choice(game, 1, "Pick", ["a", "b"]) == 1
+        assert agent.threads[0] is not threading.main_thread()
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_default_random_ai_is_not_offloaded(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    ui = PygameUI(make_game(), choice_agent=RandomAgent(seed=1))
+    try:
+        assert ui._think(threading.current_thread) is threading.main_thread()
     finally:
         ui.renderer.pygame.quit()

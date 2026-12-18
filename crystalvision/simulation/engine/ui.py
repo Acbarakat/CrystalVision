@@ -8,8 +8,10 @@ delay.
 
 from __future__ import annotations
 
+import functools
 import os
 import re
+import threading
 from dataclasses import replace
 from typing import Sequence
 
@@ -274,6 +276,10 @@ def action_label(game: Game, action: Action) -> str:
     return repr(action)
 
 
+class WindowClosed(Exception):
+    """The window was closed while an agent decision was in flight."""
+
+
 class PygameUI:
     """Play a game in a pygame window, one human seat and one agent seat."""
 
@@ -312,6 +318,13 @@ class PygameUI:
         # Agent for the non-human seat: random unless one is supplied (e.g. an
         # ``LLMAgent``); it must pay its own costs like ``RandomAgent.choose``.
         self.ai = ai_agent if ai_agent is not None else RandomAgent()
+        # A supplied agent (an LLM) may take seconds per decision: it runs on a
+        # worker thread (``_think``) while this thread keeps the window alive.
+        self._offload_ai = ai_agent is not None
+        self._ui_thread = threading.current_thread()
+        # Label drawn while an agent decision is in flight (None when idle).
+        self.thinking: str | None = None
+        self._closed = False
         self.renderer = PygameRenderer(
             game,
             render_mode="human",
@@ -432,6 +445,55 @@ class PygameUI:
         for agent, seat in ((choice_agent, human_player), (ai_agent, 1 - human_player)):
             if hasattr(agent, "attach"):
                 agent.attach(game, seat)
+        if self._offload_ai and hasattr(ai_agent, "ask_choice"):
+            # Mid-resolution choices run inside ``game.apply`` on this thread;
+            # the model call itself goes to the worker like every other one.
+            ask_choice = ai_agent.ask_choice
+
+            @functools.wraps(ask_choice)
+            def ask_in_background(*args, **kwargs):
+                return self._think(ask_choice, *args, **kwargs)
+
+            ai_agent.ask_choice = ask_in_background
+
+    def _think(self, fn, *args, **kwargs):
+        """Call ``fn`` (an AI decision) off the UI thread; return its result.
+
+        The window keeps drawing and draining input while it runs, so it never
+        freezes; input is discarded (nothing is queued, so no duplicate action
+        can follow) and closing the window raises ``WindowClosed``. ``fn`` must
+        only read the game: every mutation stays on this thread. Exceptions
+        (e.g. ``LLMChoiceError``) re-raise here.
+        """
+        if (
+            not self._offload_ai
+            or self.thinking is not None  # already on the worker's behalf
+            or threading.current_thread() is not self._ui_thread
+        ):
+            return fn(*args, **kwargs)
+        outcome: dict = {}
+
+        def work() -> None:
+            try:
+                outcome["value"] = fn(*args, **kwargs)
+            except BaseException as err:  # noqa: BLE001 - re-raised below
+                outcome["error"] = err
+
+        worker = threading.Thread(target=work, name="ui-ai-decision", daemon=True)
+        self.thinking = "Opponent is thinking"
+        try:
+            worker.start()
+            while worker.is_alive():
+                if not self.renderer.handle_events():
+                    self._closed = True
+                    raise WindowClosed
+                self._draw()
+                worker.join(1 / self.fps)
+        finally:
+            self.thinking = None
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["value"]
 
     # ------------------------------------------------------------------
     # Drawing
@@ -451,7 +513,18 @@ class PygameUI:
             self._draw_game_over()
 
         self._draw_hover_preview()
+        self._draw_thinking()
         self.renderer.pygame.display.flip()
+
+    def _draw_thinking(self) -> None:
+        """Banner shown while an agent decision runs on the worker thread."""
+        if self.thinking is None:
+            return
+        pygame = self.renderer.pygame
+        dots = "." * (1 + pygame.time.get_ticks() // 400 % 3)
+        self.renderer.inner.blit_text(
+            self.thinking + dots, 16, 8, size=22, color=(255, 220, 120)
+        )
 
     # ------------------------------------------------------------------
     # Hover inspection (issue #20)
@@ -2159,9 +2232,15 @@ class PygameUI:
             import inspect
 
             callback = agent.choose_mulligan
-            if len(inspect.signature(callback).parameters) >= 2:
-                return bool(callback(self.game, player_index))
-            return bool(callback(self.game))
+            args = (self.game, player_index)
+            if len(inspect.signature(callback).parameters) < 2:
+                args = (self.game,)
+            try:
+                if agent is self.ai:
+                    return bool(self._think(callback, *args))
+            except WindowClosed:
+                return False  # keep; ``play`` then returns at once
+            return bool(callback(*args))
         if player_index != self.human_player:
             return False
 
@@ -2197,6 +2276,8 @@ class PygameUI:
         steps = 0
         try:
             while not game.over and steps < self.max_steps:
+                if self._closed:
+                    return None
                 actions = game.legal_actions()
                 if not actions:
                     break
@@ -2211,7 +2292,7 @@ class PygameUI:
                     self._draw()
                     if not self._wait(self.ai_delay_ms):
                         return None
-                    choice = self.ai.choose(game, actions)
+                    choice = self._think(self.ai.choose, game, actions)
 
                 if choice is None:
                     return None
@@ -2222,5 +2303,7 @@ class PygameUI:
             self._draw()
             self._wait(self.end_delay_ms)
             return game.state.winner
+        except WindowClosed:
+            return None
         finally:
             self.renderer.close()
