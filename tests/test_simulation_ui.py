@@ -1088,3 +1088,61 @@ def test_thinking_badge_is_centred_in_the_ai_seats_half(
         assert screen.get_at(rect.center) != (7, 99, 36, 255)  # badge, not felt
     finally:
         ui.renderer.pygame.quit()
+
+
+def test_phase_statuses_mark_current_done_and_upcoming():
+    from crystalvision.simulation.engine.state import Phase
+    from crystalvision.simulation.engine.ui import phase_statuses
+
+    game = make_game()
+    for phase in Phase:
+        game.state.phase = phase
+        rows = phase_statuses(game)
+        assert [label for _, label, _ in rows] == [
+            "Active",
+            "Draw",
+            "Main 1",
+            "Attack",
+            "Main 2",
+            "End",
+        ]
+        statuses = [status for _, _, status in rows]
+        assert statuses.count("current") == 1
+        current = statuses.index("current")
+        assert rows[current][0] is phase
+        assert set(statuses[:current]) <= {"done"}
+        assert set(statuses[current + 1 :]) <= {"upcoming"}
+
+
+def test_phase_tracker_draws_a_lit_chip_for_the_current_phase(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.state import Phase, Step
+    from crystalvision.simulation.engine.ui import STEP_LABELS, PygameUI
+
+    assert set(STEP_LABELS) == set(Step)
+    ui = PygameUI(make_game(), choice_agent=RandomAgent(seed=1))
+    try:
+        game = ui.game
+        screen = ui.renderer.inner.screen
+        width, height = screen.get_size()
+        # chip_w 96 + gap 6, six chips right-aligned with a 16px margin
+        left = width - 16 - 6 * 102 + 6
+        y = height // 2
+
+        def chip_pixel(index: int):
+            return screen.get_at((left + index * 102 + 90, y - 12))[:3]
+
+        game.state.phase = Phase.MAIN_1
+        game.state.turn_player = ui.human_player
+        ui._draw()
+        main_1, attack = chip_pixel(2), chip_pixel(3)
+        assert main_1 != attack  # the current chip is lit, upcoming ones are not
+        assert main_1[0] > 60 and main_1[0] > attack[0]  # gold-tinted fill
+
+        # Opponent's turn: same chip, red accent rather than gold.
+        game.state.turn_player = 1 - ui.human_player
+        ui._draw()
+        assert chip_pixel(2)[1] < main_1[1]
+    finally:
+        ui.renderer.pygame.quit()

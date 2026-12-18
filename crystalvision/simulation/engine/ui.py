@@ -277,6 +277,86 @@ def action_label(game: Game, action: Action) -> str:
     return repr(action)
 
 
+# Turn structure shown by the phase tracker (CR 8.2): label per phase.
+PHASE_ORDER = (
+    (Phase.ACTIVE, "Active"),
+    (Phase.DRAW, "Draw"),
+    (Phase.MAIN_1, "Main 1"),
+    (Phase.ATTACK, "Attack"),
+    (Phase.MAIN_2, "Main 2"),
+    (Phase.END, "End"),
+)
+
+
+# Attack sub-steps, shown on the Attack chip while an attack is in progress.
+STEP_LABELS = {
+    Step.ATTACK_DECLARATION: "Declare",
+    Step.ATTACK_RESPONSE: "Respond",
+    Step.BLOCKER_DECLARATION: "Block",
+    Step.BLOCK_RESPONSE: "Respond",
+    Step.DAMAGE_RESOLUTION: "Damage",
+}
+
+
+def phase_statuses(game: Game) -> list[tuple[Phase, str, str]]:
+    """``(phase, label, status)`` per phase; status is done/current/upcoming."""
+    phases = [phase for phase, _ in PHASE_ORDER]
+    current = phases.index(game.state.phase) if game.state.phase in phases else -1
+    return [
+        (
+            phase,
+            label,
+            "current" if i == current else "done" if i < current else "upcoming",
+        )
+        for i, (phase, label) in enumerate(PHASE_ORDER)
+    ]
+
+
+def _draw_phase_icon(pygame, surface, phase: Phase, rect, color) -> None:
+    """A small pictogram for ``phase``, drawn with primitives inside ``rect``."""
+    cx, cy = rect.center
+    r = rect.width // 2 - 2
+    draw = pygame.draw
+    if phase in (Phase.ACTIVE, Phase.DRAW):
+        # A card; Active untaps it (up arrow), Draw pulls one (down arrow).
+        card = pygame.Rect(0, 0, r, r * 3 // 2 + 2)
+        card.center = (cx - r // 3, cy)
+        draw.rect(surface, color, card, width=2, border_radius=2)
+        up = phase is Phase.ACTIVE
+        ax = cx + r // 2 + 1
+        top, bottom = (cy - r + 1, cy + r - 1) if up else (cy + r - 1, cy - r + 1)
+        draw.line(surface, color, (ax, top), (ax, bottom), 2)
+        tip = top if up else bottom
+        sign = 1 if up else -1
+        draw.polygon(
+            surface,
+            color,
+            [(ax, tip), (ax - 4, tip + 5 * sign), (ax + 4, tip + 5 * sign)],
+        )
+    elif phase in (Phase.MAIN_1, Phase.MAIN_2):
+        # Play area: a diamond (a played card) with the phase number inside.
+        draw.polygon(
+            surface,
+            color,
+            [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)],
+            width=2,
+        )
+        draw.circle(surface, color, (cx, cy), 2 + (phase is Phase.MAIN_2) * 2)
+    elif phase is Phase.ATTACK:
+        # Crossed swords: two blades with a guard each.
+        for sign in (1, -1):
+            draw.line(
+                surface, color, (cx - r * sign, cy + r), (cx + r * sign, cy - r), 3
+            )
+            gx, gy = cx - sign * r * 2 // 3, cy + r * 2 // 3
+            draw.line(
+                surface, color, (gx - 4 * sign, gy - 4), (gx + 4 * sign, gy + 4), 2
+            )
+    else:  # END: a crescent moon
+        draw.circle(surface, color, (cx, cy), r)
+        draw.circle(surface, (10, 35, 28), (cx + r // 2 + 1, cy - r // 3), r - 1)
+
+
 class WindowClosed(Exception):
     """The window was closed while an agent decision was in flight."""
 
@@ -509,6 +589,7 @@ class PygameUI:
             applied_effects=self.game.applied_effects,
         )
         self._draw_log()
+        self._draw_phase_tracker()
         if actions is not None and self._may_show_actions():
             self._draw_action_panel(actions)
 
@@ -518,6 +599,54 @@ class PygameUI:
         self._draw_hover_preview()
         self._draw_thinking()
         self.renderer.pygame.display.flip()
+
+    def _draw_phase_tracker(self) -> None:
+        """Turn-phase strip on the centre bar: icon chips, current one lit.
+
+        Gold when it is the human's turn, red on the opponent's; finished
+        phases dim, upcoming ones are muted. While an attack is in progress
+        the Attack chip shows the step (declaration, block, damage, ...).
+        """
+        game = self.game
+        if not game.started:
+            return
+        pygame = self.renderer.pygame
+        inner = self.renderer.inner
+        screen = inner.screen
+        width, height = screen.get_size()
+        mine = game.state.turn_player == self.human_player
+        accent = (255, 214, 102) if mine else (255, 120, 100)
+        font = inner.get_font(os.path.join("font", "Minecraft.ttf"), 14)
+        chip_w, chip_h, gap = 96, 34, 6
+        statuses = phase_statuses(game)
+        x = width - 16 - len(statuses) * (chip_w + gap) + gap
+        y = height // 2 - chip_h // 2
+        pulse = (math.sin(pygame.time.get_ticks() / 300) + 1) / 2
+        for phase, label, status in statuses:
+            chip = pygame.Rect(x, y, chip_w, chip_h)
+            if status == "current":
+                fill = tuple(int(c * (0.30 + 0.12 * pulse)) for c in accent)
+                color, border = accent, accent
+            elif status == "done":
+                fill, color, border = (24, 52, 44), (120, 150, 130), (50, 84, 70)
+            else:
+                fill, color, border = (14, 40, 32), (90, 110, 100), (34, 62, 52)
+            pygame.draw.rect(screen, fill, chip, border_radius=8)
+            pygame.draw.rect(
+                screen,
+                border,
+                chip,
+                width=2 if status == "current" else 1,
+                border_radius=8,
+            )
+            icon = pygame.Rect(0, 0, 22, 22)
+            icon.center = (chip.x + 18, chip.centery)
+            _draw_phase_icon(pygame, screen, phase, icon, color)
+            if phase is Phase.ATTACK and status == "current" and game.state.step:
+                label = STEP_LABELS.get(game.state.step, label)
+            text = font.render(label, True, color)
+            screen.blit(text, (chip.x + 34, chip.centery - text.get_height() // 2))
+            x += chip_w + gap
 
     def _draw_thinking(self) -> None:
         """Pulsing badge centred in the thinking seat's half of the board."""
