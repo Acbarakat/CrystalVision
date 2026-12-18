@@ -1,5 +1,6 @@
 """Tests for the interactive pygame UI of the FFTCG engine."""
 
+import threading
 from dataclasses import replace
 
 import pytest
@@ -914,5 +915,234 @@ def test_hand_limit_discard_offered_to_turn_player_only_in_full_ui(monkeypatch):
         assert game.state.turn == 2 and len(game.state.players[0].hand) == 5
         assert all(seat == 0 for seat, _ in seen)
         assert not any(isinstance(a, DiscardToHandLimit) for a in game.legal_actions())
+    finally:
+        ui.renderer.pygame.quit()
+
+
+class SlowAgent:
+    """An AI seat that blocks like an LLM call until the test releases it."""
+
+    def __init__(self, release, fail=None):
+        self.release = release
+        self.fail = fail
+        self.threads = []
+        self.stats = {}
+
+    def choose(self, game, actions):
+        self.threads.append(threading.current_thread())
+        self.release.wait(5)
+        if self.fail is not None:
+            raise self.fail
+        return actions[-1]
+
+    def choose_mulligan(self, game, player_index):
+        self.threads.append(threading.current_thread())
+        self.release.wait(5)
+        return True
+
+    def ask_choice(self, game, seat, header, options, source=""):
+        self.threads.append(threading.current_thread())
+        self.release.wait(5)
+        return 1
+
+
+def slow_ui(monkeypatch, agent, auto_start=True):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = Game([make_deck("A"), make_deck("B")], seed=1, auto_start=auto_start)
+    ui = PygameUI(game, ai_delay_ms=0, end_delay_ms=0, ai_agent=agent)
+    frames = []
+    original = ui._draw
+
+    def counting_draw(*args, **kwargs):
+        frames.append(ui.thinking)
+        original(*args, **kwargs)
+        if len([f for f in frames if f]) == 3:
+            agent.release.set()  # the "model" answers after a few frames
+
+    ui._draw = counting_draw
+    return ui, game, frames
+
+
+def test_ai_decision_runs_off_the_ui_thread_while_rendering(monkeypatch):
+    agent = SlowAgent(threading.Event())
+    ui, game, frames = slow_ui(monkeypatch, agent)
+    try:
+        actions = game.legal_actions()
+        choice = ui._think(agent.choose, game, actions)
+
+        assert choice == actions[-1]
+        assert agent.threads and agent.threads[0] is not threading.main_thread()
+        # The window kept drawing, with the thinking banner, during the call.
+        assert sum(1 for label in frames if label) >= 3
+        assert ui.thinking is None and ui.thinking_seat is None
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_ai_decision_error_reraises_on_the_ui_thread(monkeypatch):
+    agent = SlowAgent(threading.Event(), fail=RuntimeError("model down"))
+    ui, game, _ = slow_ui(monkeypatch, agent)
+    try:
+        with pytest.raises(RuntimeError, match="model down"):
+            ui._think(agent.choose, game, game.legal_actions())
+        assert ui.thinking is None and ui.thinking_seat is None
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_closing_the_window_while_the_ai_thinks_stops_play(monkeypatch):
+    from crystalvision.simulation.engine.ui import WindowClosed
+
+    agent = SlowAgent(threading.Event())
+    ui, game, _ = slow_ui(monkeypatch, agent)
+    try:
+        ui.renderer.handle_events = lambda: False
+        with pytest.raises(WindowClosed):
+            ui._think(agent.choose, game, game.legal_actions())
+        assert ui.thinking is None and ui.thinking_seat is None
+        agent.release.set()
+        assert ui.play() is None  # closed: no further decision, no action applied
+        assert len(agent.threads) == 1
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_play_applies_the_ai_choice_on_the_ui_thread(monkeypatch):
+    agent = SlowAgent(threading.Event())
+    ui, game, _ = slow_ui(monkeypatch, agent)
+    applied = []
+    real_apply = game.apply
+
+    def apply(action, player_index=None):
+        applied.append((threading.current_thread(), player_index))
+        return real_apply(action, player_index=player_index)
+
+    game.apply = apply
+    ui.max_steps = 1
+    try:
+        game.state.turn_player = 1  # the AI seat acts first
+        game.state.priority_player = 1
+        ui.play()
+        assert applied and applied[0][0] is threading.main_thread()
+        assert len(agent.threads) == 1
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_ai_mulligan_and_mid_effect_choices_are_offloaded(monkeypatch):
+    agent = SlowAgent(threading.Event())
+    ui, game, _ = slow_ui(monkeypatch, agent, auto_start=False)
+    try:
+        assert ui._choose_mulligan(1) is True
+        assert agent.threads[0] is not threading.main_thread()
+        agent.release.clear()
+        agent.threads.clear()
+        # The hook installed on the agent hands the model call to the worker.
+        assert agent.ask_choice(game, 1, "Pick", ["a", "b"]) == 1
+        assert agent.threads[0] is not threading.main_thread()
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_default_random_ai_is_not_offloaded(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    ui = PygameUI(make_game(), choice_agent=RandomAgent(seed=1))
+    try:
+        assert ui._think(threading.current_thread) is threading.main_thread()
+    finally:
+        ui.renderer.pygame.quit()
+
+
+@pytest.mark.parametrize("human_player, top_half", [(0, True), (1, False)])
+def test_thinking_badge_is_centred_in_the_ai_seats_half(
+    monkeypatch, human_player, top_half
+):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    ui = PygameUI(
+        make_game(),
+        human_player=human_player,
+        ai_delay_ms=0,
+        ai_agent=SlowAgent(threading.Event()),
+    )
+    try:
+        ui._draw()
+        assert ui.overlay_rects == []  # idle: no badge
+        ui.thinking, ui.thinking_seat = "Opponent is thinking", 1 - human_player
+        ui._draw()
+        (rect,) = ui.overlay_rects
+        screen = ui.renderer.inner.screen
+        width, height = screen.get_size()
+        assert rect.centerx == width // 2
+        # Seat 0 plays on the bottom half, seat 1 on the top half.
+        assert (rect.centery < height // 2) == top_half
+        assert rect.centery == (height // 4 if top_half else height * 3 // 4)
+        assert screen.get_at(rect.center) != (7, 99, 36, 255)  # badge, not felt
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_phase_statuses_mark_current_done_and_upcoming():
+    from crystalvision.simulation.engine.state import Phase
+    from crystalvision.simulation.engine.ui import phase_statuses
+
+    game = make_game()
+    for phase in Phase:
+        game.state.phase = phase
+        rows = phase_statuses(game)
+        assert [label for _, label, _ in rows] == [
+            "Active",
+            "Draw",
+            "Main 1",
+            "Attack",
+            "Main 2",
+            "End",
+        ]
+        statuses = [status for _, _, status in rows]
+        assert statuses.count("current") == 1
+        current = statuses.index("current")
+        assert rows[current][0] is phase
+        assert set(statuses[:current]) <= {"done"}
+        assert set(statuses[current + 1 :]) <= {"upcoming"}
+
+
+def test_phase_tracker_draws_a_lit_chip_for_the_current_phase(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.state import Phase, Step
+    from crystalvision.simulation.engine.ui import STEP_LABELS, PygameUI
+
+    assert set(STEP_LABELS) == set(Step)
+    ui = PygameUI(make_game(), choice_agent=RandomAgent(seed=1))
+    try:
+        game = ui.game
+        screen = ui.renderer.inner.screen
+        width, height = screen.get_size()
+        # chip_w 96 + gap 6, six chips right-aligned with a 16px margin
+        left = width - 16 - 6 * 102 + 6
+        y = height // 2
+
+        def chip_pixel(index: int):
+            return screen.get_at((left + index * 102 + 90, y - 12))[:3]
+
+        game.state.phase = Phase.MAIN_1
+        game.state.turn_player = ui.human_player
+        ui._draw()
+        main_1, attack = chip_pixel(2), chip_pixel(3)
+        assert main_1 != attack  # the current chip is lit, upcoming ones are not
+        assert main_1[0] > 60 and main_1[0] > attack[0]  # gold-tinted fill
+
+        # Opponent's turn: same chip, red accent rather than gold.
+        game.state.turn_player = 1 - ui.human_player
+        ui._draw()
+        assert chip_pixel(2)[1] < main_1[1]
     finally:
         ui.renderer.pygame.quit()
