@@ -59,6 +59,7 @@ resolve top. Both pass with an empty stack: end the step/phase.
 ## Targeting
 
 - Targets are chosen at declaration and locked (11.3.3, 11.6.5, 11.8.9).
+  See "Target declaration and responses" below for how the engine does it.
 - "Choose" needs at least one legal target to play/activate. An auto-ability
   with no legal target still triggers but is removed immediately (11.8.4).
 - At resolution: all targets illegal -> whole effect cancelled (11.11.2);
@@ -66,6 +67,49 @@ resolve top. Both pass with an empty stack: end the step/phase.
 - "All"/"each": no choice; evaluate the set at resolution.
 - Unqualified "Forward" means any Forward on either field.
 - Nothing can choose itself.
+
+## Target declaration and responses
+
+A "choose" is declared when a Summon is cast or an ability is used or placed,
+not when it resolves, so the opponent sees the target and gets priority to
+respond (11.1.6) before it resolves; the response resolves first (LIFO,
+11.11.1). Example: a Summon that deals 5000 damage to a 1000-power Forward
+can be answered with a +6000 power effect on that Forward, which resolves
+first, so the Forward survives.
+
+- `Game.declare_targets` runs the Lua handler once on a copy of the game
+  (`engine/clone.py`) in recording mode as the object is put on the stack.
+  Every `ctx:choose_*` / `choose_target(s)` goes through the usual target
+  selectors (human UI, agents, LLM), which are shown the real game, and the
+  chosen permanents are recorded in call order as a `TargetDeclaration`.
+  The copy is then thrown away, so nothing else happens. The declaration is
+  stored on the `StackObject` (`StackObject.targets`; the UI stack line and
+  the LLM observation show it), "when chosen" triggers fire at this point,
+  and the log says `... chooses <target>`.
+- Resolution replays the declaration and never asks again (11.11.2). A
+  declared target is valid only while it is still on the field, still matches
+  the printed filter and can still be chosen: a target that left the field
+  (a card that returns is a new card, 7.4), changed controller, or gained
+  "cannot be chosen" in response is invalid. If the declared target of a
+  single-target effect is invalid the whole effect is cancelled and a Summon
+  still goes to the Break Zone (11.3.9, 11.11.10); with several targets the
+  effect applies to those still valid (11.11.2.1). It never picks another.
+- Only scripts that call a `choose_*` target helper are declared (checked
+  once per script, `CardScript.chooses_targets`). Outside `Game.apply`
+  (direct engine calls in tests) nothing goes on a stack, so the effect
+  chooses as it resolves, as before.
+- "Select" effects (`keep_one_forward_each_player`, searches, discards,
+  "you may") are decided on resolution (11.11.5.1) and are not declared.
+  The declaration run uses plain defaults for them, so the player is not
+  asked twice.
+- Auto-abilities declare their targets when placed on the stack (11.8.9).
+  EX Bursts do not use the stack (11.10) and choose as they resolve.
+- Known limits: a trigger or effect that picks a second target after the
+  first target's effect changed the board is declared against the copy's
+  board, and a target created by the effect itself while declaring cannot be
+  declared (it is chosen on resolution). A handler that errors while
+  declaring falls back to choosing on resolution. If every target of a
+  multi-choice effect is invalid, the clauses that need no target still run.
 
 ## Activated abilities
 
@@ -167,7 +211,7 @@ instead of the Break Zone this turn" replacement (Bahamut) and "at the end of
 the turn" delayed abilities (Kefka) are shared primitives; see
 `docs/card-scripting.md`. It still lacks general replacement effects beyond
 these hooks, a full player-choice UI for
-searches and multi-target effects, and full response-priority stack windows.
+searches and multi-target effects.
 Scripts depending on those mechanics must be treated as incomplete until those
 shared rules are implemented.
 

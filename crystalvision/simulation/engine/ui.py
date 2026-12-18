@@ -183,7 +183,15 @@ def stack_text(game: Game) -> str:
     if not stack:
         return ""
     names = [game.state.players[item.controller].name for item in stack]
-    entries = [f"{item.label} [{name}]" for item, name in zip(stack, names)]
+    entries = [
+        f"{item.label} [{name}]"
+        + (
+            " -> " + ", ".join(target.card.name for target in item.targets)
+            if item.targets
+            else ""
+        )
+        for item, name in zip(stack, names)
+    ]
     return f"Stack ({len(stack)}), top first: " + " / ".join(reversed(entries))
 
 

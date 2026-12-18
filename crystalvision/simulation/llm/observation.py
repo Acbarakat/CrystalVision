@@ -141,7 +141,15 @@ def _stack_lines(game: Game, seat: int) -> list[str]:
     lines = [f"Stack ({len(stack)}), top resolves first:"]
     for item in reversed(stack):
         owner = "you" if item.controller == seat else "opponent"
-        lines.append(f"  - {item.label} [{owner}]")
+        # Targets are chosen as it goes on the stack, so a response can
+        # answer them (CR 11.3.3, 11.6.5, 11.11.2).
+        chosen = ", ".join(
+            f"{target.card.name} (power {game.power_of(target)},"
+            f" damage {target.damage})"
+            for target in item.targets
+        )
+        suffix = f" targeting {chosen}" if chosen else ""
+        lines.append(f"  - {item.label} [{owner}]{suffix}")
     return lines
 
 
