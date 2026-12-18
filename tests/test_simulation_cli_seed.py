@@ -33,7 +33,7 @@ def play_tasks() -> list[dict]:
 
 def test_play_tasks_pin_seed_42_except_showdown():
     tasks = play_tasks()
-    assert len(tasks) == 3
+    assert len(tasks) == 4  # + Human vs Claude
     showdown = [task for task in tasks if "--showdown" in task["args"]]
     normal = [task for task in tasks if "--showdown" not in task["args"]]
     assert [task["label"] for task in showdown] == [

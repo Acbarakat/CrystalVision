@@ -257,6 +257,17 @@ def _start_game(game: Game, agents, showdown: bool) -> None:
         game.start()
 
 
+def _report_llm_failure(game: Game, llm_agent, err: LLMChoiceError) -> int:
+    """Print where a failed LLM decision stopped the game; the exit code (2)."""
+    print(game.render())
+    print(f"LLM stats: {dict(llm_agent.stats)}")
+    if len(llm_agent.usage.summary()) > 1:
+        print(f"LLM usage: {llm_agent.usage.summary()}")
+    turn = game.state.turn if game.started else 0  # 0: the opening mulligan
+    print(f"{err} (turn {turn}; use --llm-fallback to play on)")
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     load_env()  # a .env may hold LANGFUSE_* / OLLAMA_* (existing variables win)
     parser = build_parser()
@@ -372,8 +383,18 @@ def main(argv: list[str] | None = None) -> int:
             reveal_mode=args.reveal,
             ai_agent=llm_agent,
         )
-        ui.start_with_mulligan()  # dialogue; game.start() inside
-        ui.play()
+        try:
+            # Turn 0 first: the dialogue asks each seat (the LLM through
+            # ``choose_mulligan``, so its mulligan is the first, root decision
+            # of the Langfuse session and of its chat history); game.start()
+            # is inside.
+            ui.start_with_mulligan()
+            ui.play()
+        except LLMChoiceError as err:
+            return _report_llm_failure(game, llm_agent, err)
+        finally:
+            if llm_agent is not None:
+                llm_agent.tracer.flush()  # short runs must not lose traces
         print(game.render())
         return 0 if game.over else 1
 
@@ -412,13 +433,7 @@ def main(argv: list[str] | None = None) -> int:
             renderer.render()
             renderer.tick()
     except LLMChoiceError as err:
-        print(game.render())
-        print(f"LLM stats: {dict(llm_agent.stats)}")
-        if len(llm_agent.usage.summary()) > 1:
-            print(f"LLM usage: {llm_agent.usage.summary()}")
-        turn = game.state.turn if game.started else 0  # 0: the opening mulligan
-        print(f"{err} (turn {turn}; use --llm-fallback to play on)")
-        return 2
+        return _report_llm_failure(game, llm_agent, err)
     finally:
         if renderer is not None:
             renderer.close()
