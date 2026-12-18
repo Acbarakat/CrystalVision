@@ -211,10 +211,20 @@ class _Choices:
         if self.agent(player_index) is None or not hand:
             return prev(game, player_index, hand)
         options = [_card_summary(card) for card in hand]
+        if not game.discard_optional:
+            index = self.ask(
+                player_index, "Choose a card to discard from your hand", options
+            )
+            return prev(game, player_index, hand) if index is None else index
+        # "You may discard": the last option declines.
         index = self.ask(
-            player_index, "Choose a card to discard from your hand", options
+            player_index,
+            "You may discard a card from your hand; choose one, or decline",
+            options + ["Do not discard"],
         )
-        return prev(game, player_index, hand) if index is None else index
+        if index is None:
+            return prev(game, player_index, hand)
+        return None if index >= len(hand) else index
 
     # -- yes/no ----------------------------------------------------------------
     def optional(self, game, player_index, source):

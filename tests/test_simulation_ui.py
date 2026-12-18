@@ -634,6 +634,88 @@ def test_card_choice_panel_keyboard_fail_and_render(monkeypatch):
         ui.renderer.pygame.quit()
 
 
+def test_optional_discard_human_prompt_and_decline(monkeypatch):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    game = make_game()
+    ui = PygameUI(game, choice_agent=None, ai_delay_ms=0, end_delay_ms=0)
+    try:
+        hand = (make_card("H0"), make_card("H1"))
+        asked = []
+
+        def fake_choose(choices, source, requirement, allow_fail=True, **options):
+            asked.append((tuple(choices), requirement, allow_fail, options))
+            return answers.pop(0)
+
+        monkeypatch.setattr(ui, "_choose_card", fake_choose)
+        game.discard_optional = True
+        answers = [hand[1]]
+        assert game.discard_selector(game, ui.human_player, hand) == 1
+        answers = [None]
+        assert game.discard_selector(game, ui.human_player, hand) is None
+        assert asked[0][2] is True
+        assert asked[0][3]["fail_label"] == "Do not discard"
+
+        # The opponent seat and mandatory discards never open the dialogue.
+        asked.clear()
+        assert game.discard_selector(game, 1 - ui.human_player, hand) is None
+        game.discard_optional = False
+        assert game.discard_selector(game, ui.human_player, hand) is None
+        assert not asked
+    finally:
+        ui.renderer.pygame.quit()
+
+
+def test_bahamut_fury_ex_burst_human_flow_hits_the_forward_picked(monkeypatch):
+    """Own Forwards are listed first: Enter-mashing damages your own Forward."""
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    from crystalvision.simulation.engine.cards import load_card_database
+    from crystalvision.simulation.engine.ui import PygameUI
+
+    cards = load_card_database()
+    filler, fury = cards.get("1-014C"), cards.get("1-190S")
+
+    def run(keys):
+        game = Game(
+            [[filler] * 30, [filler] * 30],
+            rules=GameRules(starting_hand=0),
+            auto_start=False,
+        )
+        ui = PygameUI(game, human_player=0, choice_agent=None, ai_delay_ms=0)
+        try:
+            mine, theirs = Permanent(filler), Permanent(filler)
+            game.state.players[0].forwards.append(mine)
+            game.state.players[1].forwards.append(theirs)
+            game.state.players[0].hand = [filler]
+            game.state.players[0].deck = [fury] + [filler] * 29
+            events = [pygame.event.Event(pygame.KEYDOWN, key=key) for key in keys]
+            rendered = []
+            monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+            monkeypatch.setattr(ui.renderer.pygame.display, "flip", lambda: None)
+            monkeypatch.setattr(
+                ui.renderer.inner,
+                "blit_text",
+                lambda text, *_a, **_k: rendered.append(str(text)),
+            )
+            game._damage_player(0)
+            assert not events
+            return mine.damage, theirs.damage, "\n".join(rendered)
+        finally:
+            ui.renderer.pygame.quit()
+
+    enter, down = pygame.K_RETURN, pygame.K_DOWN
+    # Yes, first target (own Forward), discard the card: your own Forward takes 7000.
+    mine, theirs, _ = run([enter, enter, enter])
+    assert (mine, theirs) == (7000, 0)
+    # Yes, pick the opponent's Forward, decline the discard: they take 5000.
+    mine, theirs, text = run([enter, down, enter, down, enter])
+    assert (mine, theirs) == (0, 5000)
+    assert " - yours" in text and " - opponent's" in text
+
+
 def test_backup_overflow_human_routing_and_opponent_fallback(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     pytest.importorskip("pygame")

@@ -1140,6 +1140,23 @@ def test_discard_choice_applies_the_chosen_hand_index():
     assert game.discard_selector(game, 1, tuple(game.state.players[1].hand)) is None
 
 
+def test_optional_discard_offers_a_decline_option():
+    game, _ = choice_game()
+    hand = tuple(game.state.players[0].hand)
+    llm, prompts = attached(game, pick(len(hand)))
+    game.discard_optional = True
+    assert game.discard_selector(game, 0, hand) is None  # last option declines
+    text = prompts[0][0]
+    assert "You may discard" in text and f"[{len(hand)}] Do not discard" in text
+
+    llm, prompts = attached(game, pick(1))
+    assert game.discard_selector(game, 0, hand) == 1
+    game.discard_optional = False
+    llm, prompts = attached(game, pick(1))
+    assert game.discard_selector(game, 0, hand) == 1
+    assert "Do not discard" not in prompts[0][0]
+
+
 def test_optional_and_ex_burst_yes_no():
     game, source = choice_game()
     for index, expected in ((0, True), (1, False)):
