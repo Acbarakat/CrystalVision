@@ -111,13 +111,21 @@ def fake_callbacks(monkeypatch):
 
 
 class FakeObservation:
-    def __init__(self, record):
+    def __init__(self, record, client=None):
         self.record = record
+        self.client = client
 
     def update(self, **fields):
         self.record["updates"].append(fields)
         for key, value in fields.items():
             self.record[key] = value
+
+    def end(self):
+        self.record["ended"] = True
+
+    def start_as_current_observation(self, **fields):
+        """A child observation (the real SDK nests it under this one)."""
+        return self.client.observe(parent=self.record, **fields)
 
 
 class FakePrompt:
@@ -140,20 +148,29 @@ class FakeClient:
         self.flushed = 0
         self.fail_on = fail_on  # method name that raises
         self.generations = []  # model runs seen by the LangChain handler
-        self.depth = 0
         FakeClient.current = self
 
-    @contextmanager
-    def start_as_current_observation(self, **fields):
+    def start_observation(self, **fields):
+        """A root observation that stays open until ``end`` (not current)."""
         if self.fail_on == "observe":
             raise RuntimeError("langfuse is down")
-        record = {"updates": [], "depth": self.depth, **fields}
+        record = {"updates": [], "depth": 0, "parent": None, "ended": False, **fields}
         self.observations.append(record)
-        self.depth += 1
-        try:
-            yield FakeObservation(record)
-        finally:
-            self.depth -= 1
+        return FakeObservation(record, self)
+
+    def start_as_current_observation(self, **fields):
+        """A root observation of its own (what the tracer must never use for
+        decisions: they nest under the game root)."""
+        return self.observe(parent=None, **fields)
+
+    @contextmanager
+    def observe(self, parent, **fields):
+        if self.fail_on == "observe":
+            raise RuntimeError("langfuse is down")
+        depth = 0 if parent is None else parent["depth"] + 1
+        record = {"updates": [], "depth": depth, "parent": parent, **fields}
+        self.observations.append(record)
+        yield FakeObservation(record, self)
 
     def propagate(self, **attributes):
         @contextmanager
@@ -307,7 +324,7 @@ def test_main_reports_when_langfuse_is_not_configured(capsys):
 
 
 # ------------------------------------------------------------------ tracing
-def test_action_decision_is_one_trace_with_a_generation():
+def test_action_decision_is_nested_under_the_game_root_with_a_generation():
     llm, (client, tracer) = traced()
     tracer.start_session(session_id="game-1", seed=3, decks="2016_FFVII vs 2016_FFX")
     game = real_game()
@@ -315,15 +332,18 @@ def test_action_decision_is_one_trace_with_a_generation():
     index = llm.pick_index(game, actions)
 
     assert client.propagated[0]["session_id"] == "game-1"
-    assert client.propagated[0]["trace_name"] == "fftcg-action"
+    assert client.propagated[0]["trace_name"] == tracing.GAME_TRACE_NAME
     assert {"crystalvision", "fftcg", "seed:3", "kind:action"} <= set(
-        client.propagated[0]["tags"]
+        client.propagated[-1]["tags"]
     )
-    assert client.propagated[0]["metadata"]["decks"] == "2016_FFVII vs 2016_FFX"
+    assert client.propagated[-1]["metadata"]["decks"] == "2016_FFVII vs 2016_FFX"
 
+    (root,) = client.kinds("span")
     (agent,) = client.kinds("agent")
     (generation,) = client.kinds("generation")
-    assert agent["name"] == "fftcg-action" and agent["depth"] == 0
+    assert root["name"] == "fftcg-game" and root["depth"] == 0 and not root["ended"]
+    assert root["metadata"]["decks"] == "2016_FFVII vs 2016_FFX"
+    assert agent["name"] == "fftcg-action" and agent["parent"] is root
     assert set(agent["input"]) == {"state", "actions", "last_index"}
     assert (
         generation["metadata"]["attempt"] == 0
@@ -362,7 +382,7 @@ def test_payment_decision_is_traced_with_option_labels():
     assert agent["metadata"]["action"].startswith("Play TARGET")
     assert agent["output"]["payment"] == 0 and "Backup" in agent["output"]["label"]
     assert paid.payment is not None
-    assert "kind:payment" in client.propagated[0]["tags"]
+    assert "kind:payment" in client.propagated[-1]["tags"]
 
 
 def test_engine_choice_is_traced_with_header_and_source():
@@ -404,6 +424,8 @@ def test_failed_decision_is_marked_error_and_still_raises():
 
     (agent,) = client.kinds("agent")
     assert agent["level"] == "ERROR" and "LLMChoiceError" in agent["status_message"]
+    (root,) = client.kinds("span")  # the game root shows the failure too
+    assert root["level"] == "ERROR" and "fftcg-action" in root["status_message"]
     assert len(client.kinds("generation")) == 2
 
 
@@ -434,7 +456,7 @@ def test_metadata_values_are_short_strings():
     tracer.start_session(seed=7, long="x" * 1000, none=None)
     with tracer.decision("d", metadata={"n": 3}):
         pass
-    metadata = client.propagated[0]["metadata"]
+    metadata = client.propagated[-1]["metadata"]
     assert metadata["seed"] == "7" and metadata["n"] == "3"
     # the SDK JSON-encodes values (+ quotes) and drops those over 200 characters
     assert len(json.dumps(metadata["long"])) == tracing.MAX_METADATA_CHARS
@@ -476,6 +498,84 @@ def test_flush_reaches_the_client():
     client = FakeClient()
     LangfuseTracer(client).flush()
     assert client.flushed == 1
+
+
+# ----------------------------------------------- one root trace per game
+def test_a_game_is_one_root_trace_with_the_mulligan_first_and_decisions_nested():
+    client = FakeClient()
+    tracer = LangfuseTracer(client)
+    session = tracer.start_session(seed=3, decks="A vs B")
+    assert client.observations == []  # the root opens with the first decision
+    for name, turn in (
+        ("fftcg-mulligan", 0),
+        ("fftcg-action", 1),
+        ("fftcg-payment", 1),
+        ("fftcg-action", 8),
+        ("fftcg-choice", 8),
+    ):
+        with tracer.decision(name, metadata={"turn": turn}):
+            pass
+
+    (root,) = client.kinds("span")  # the only root observation of the game
+    assert root["name"] == tracing.GAME_TRACE_NAME and root["parent"] is None
+    assert [o["name"] for o in client.observations] == [
+        "fftcg-game",
+        "fftcg-mulligan",
+        "fftcg-action",
+        "fftcg-payment",
+        "fftcg-action",
+        "fftcg-choice",
+    ]
+    assert [o["metadata"]["turn"] for o in client.kinds("agent")] == list("01188")
+    assert all(o["parent"] is root and o["depth"] == 1 for o in client.kinds("agent"))
+    assert not root["ended"]  # open for the whole game ...
+    tracer.flush()
+    assert root["ended"] and client.flushed == 1  # ... closed when it is flushed
+    # every decision carries the one session and the one trace name
+    assert {p["session_id"] for p in client.propagated} == {session}
+    assert {p["trace_name"] for p in client.propagated} == {"fftcg-game"}
+    root_scope = client.propagated[0]  # the root's own scope: no decision's tags
+    assert {"crystalvision", "fftcg", "seed:3"} <= set(root_scope["tags"])
+    assert not any(tag.startswith("kind:") for tag in root_scope["tags"])
+    assert root_scope["metadata"]["decks"] == "A vs B"
+
+
+def test_the_next_session_gets_its_own_root():
+    client = FakeClient()
+    tracer = LangfuseTracer(client)
+    tracer.start_session(session_id="one")
+    with tracer.decision("fftcg-mulligan"):
+        pass
+    first = client.kinds("span")[0]
+    tracer.start_session(session_id="two")
+    assert first["ended"]
+    with tracer.decision("fftcg-mulligan"):
+        pass
+    second = client.kinds("span")[1]
+    assert second is not first and not second["ended"]
+    assert client.kinds("agent")[1]["parent"] is second
+    tracer.end_session()
+    tracer.end_session()  # idempotent
+    assert second["ended"]
+
+
+def test_ending_a_session_without_a_root_does_nothing():
+    tracer = Tracer()
+    tracer.start_session(seed=1)
+    tracer.end_session()
+    client = FakeClient()
+    LangfuseTracer(client).end_session()
+    assert client.observations == []
+
+
+def test_a_failing_root_end_is_swallowed(caplog):
+    client = FakeClient()
+    tracer = LangfuseTracer(client)
+    with tracer.decision("fftcg-mulligan"):
+        pass
+    tracer._root.end = lambda: (_ for _ in ()).throw(RuntimeError("down"))
+    tracer.flush()
+    assert not tracer.enabled and "tracing disabled" in caplog.text
 
 
 # --------------------------------------------------------------- prompts

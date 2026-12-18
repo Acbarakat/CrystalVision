@@ -629,12 +629,15 @@ From code: `LLMAgent(model)` is traced when configured (it calls
 `default_tracer()`; `tracer=False` opts out and any `Tracer` can be passed). The
 repo's tests clear the `LANGFUSE_*` keys (`tests/conftest.py`) and use fakes, so
 they never reach the network even if your shell has the variables set;
-`tracer.start_session(seed=..., decks=...)` groups a game's traces into one
-Langfuse session and `tracer.flush()` sends them before the process exits
+`tracer.start_session(seed=..., decks=...)` starts a game's Langfuse session and
+trace and `tracer.flush()` ends the trace and sends it before the process exits
 (`simulate.py` does both).
 
-What is recorded: one trace per model decision (`fftcg-action`,
-`fftcg-payment`, `fftcg-choice`, `fftcg-mulligan`) holding an `agent` observation (input: the
+What is recorded: one trace per game (name `fftcg-game`, one Langfuse session).
+Its root observation is opened by the turn-0 mulligan and stays open for the
+game; every model decision (`fftcg-mulligan` first, then `fftcg-action`,
+`fftcg-payment`, `fftcg-choice`) is an `agent` observation nested under that root,
+never a root of its own (input: the
 prompt variables; output: the chosen index and its label; metadata: kind, seat, turn,
 phase, player names, option count, model, prompt name and source, plus the
 chosen action for payments and the header/source for engine choices) with one
@@ -643,7 +646,7 @@ LangChain run per attempt, reported by Langfuse's LangChain callback handler
 `StrOutputParser` chain with a `generation` inside (model, invocation parameters
 such as `num_gpu`/`num_ctx`, exact messages sent, raw reply, `ERROR` level on
 backend errors, the linked prompt version). A corrective retry is a second run in
-the same trace and a failed decision marks the trace `ERROR` before
+the same decision and a failed decision marks it, and the game root, `ERROR` before
 `LLMChoiceError` is raised. Tags:
 `crystalvision`, `fftcg`, `seed:<n>`, `kind:<action|payment|choice|mulligan>`. The
 traces contain what the model saw, so the hidden-information policy (reveal

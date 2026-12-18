@@ -87,21 +87,26 @@ def run_task(capsys):
     return simulate.main([*DECKS, "--human", "--pygame", "--llm", "2", "--seed", "42"])
 
 
-def test_the_mulligan_is_the_first_traced_decision_of_the_session(
+def test_the_game_is_one_root_trace_with_the_mulligan_first_and_decisions_nested(
     client, fake_ui, monkeypatch, capsys
 ):
     sent = fake_ollama(monkeypatch)
     assert run_task(capsys) in (0, 1)
     out = capsys.readouterr().out
     assert "Langfuse session: fftcg-" in out
+    (root,) = client.kinds("span")  # one root trace for the whole game
+    assert root["name"] == "fftcg-game" and root["parent"] is None
     traces = client.kinds("agent")
     assert traces[0]["name"] == "fftcg-mulligan"
     assert traces[0]["metadata"]["turn"] == "0"
     assert all(t["name"] != "fftcg-mulligan" for t in traces[1:])  # no second root
     assert len(traces) > 1 and traces[1]["metadata"]["turn"] != "0"
-    # every trace of the game shares the one session, started before the mulligan
+    # every decision (the mulligan first, then the later ones) nests under it
+    assert all(t["parent"] is root for t in traces)
+    assert root["ended"]  # closed when the game's traces were flushed
+    # ... and shares the one session, started before the mulligan
     assert len({p["session_id"] for p in client.propagated}) == 1
-    assert client.propagated[0]["trace_name"] == "fftcg-mulligan"
+    assert {p["trace_name"] for p in client.propagated} == {"fftcg-game"}
     # chat history: the mulligan is the root of the conversation of the next call
     messages = sent[1]["messages"]
     assert [m["role"] for m in messages[:3]] == ["system", "user", "assistant"]
