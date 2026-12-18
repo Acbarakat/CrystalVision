@@ -18,6 +18,7 @@ yet; see ``docs/card-scripting.md`` for the security notes.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -40,6 +41,12 @@ from lupa import lua54 as lupa
 log = logging.getLogger(__name__)
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "cards"
+
+# A script that calls a ``ctx:choose_*`` target helper (not ``choose_element``,
+# which is a value, not a target) has targets to declare when its Summon or
+# ability goes on the stack (CR 11.3.3, 11.6.5, 11.8.9). "Select" effects
+# (``keep_one_forward_each_player``) are decided on resolution (11.11.5.1).
+_CHOOSES_TARGETS = re.compile(r"choose_(?!element\b)\w+")
 
 
 class ScriptError(RuntimeError):
@@ -141,6 +148,7 @@ class CardScript:
     gained_elements: tuple[str, ...] = ()
     replace_break_zone_with_removal: bool = False
     damage_replacements: tuple[DamageReplacement, ...] = ()
+    chooses_targets: bool = False  # source calls a ``ctx:choose_*`` target helper
 
     def __post_init__(self) -> None:
         if self.handlers is None:
@@ -239,6 +247,21 @@ class LuaCardRegistry:
                 abilities_by_id.setdefault(ability.id, ability)
         self._scripts = scripts
         self._abilities_by_id = abilities_by_id
+        # Lua function -> its script calls ``choose_*`` (see may_choose_targets).
+        handler_choice: dict[Any, bool] = {}
+        for script in scripts.values():
+            functions = list(script.handlers.values())
+            functions += [
+                ability.handler
+                for ability in (
+                    (script.activated,) if script.activated is not None else ()
+                )
+                + script.extra_activated
+            ]
+            for function in functions:
+                if function is not None:
+                    handler_choice[function] = script.chooses_targets
+        self._handler_choice = handler_choice
         # Read by the rules engine's break check: when no grant is negative,
         # printed power plus temporary bonus is a floor on current power.
         self.power_grants_nonnegative = all(
@@ -368,6 +391,7 @@ class LuaCardRegistry:
             gained_elements=gained_elements,
             replace_break_zone_with_removal=replace_break_zone_with_removal,
             damage_replacements=tuple(damage_replacements),
+            chooses_targets=bool(_CHOOSES_TARGETS.search(source)),
         )
 
     def get(self, code: str) -> CardScript | None:
@@ -379,6 +403,14 @@ class LuaCardRegistry:
 
     def has_keyword(self, code: str, keyword: str) -> bool:
         return keyword in self.keywords(code)
+
+    def may_choose_targets(self, handler: Any) -> bool:
+        """Whether a Lua handler may choose targets (so they need declaring).
+
+        Looked up by function; a handler the registry does not know (a Lua
+        closure made at run time) may choose, to be safe.
+        """
+        return self._handler_choice.get(handler, True)
 
     def handler(self, code: str, event_name: str):
         """Return the Lua handler for an event, if the card defines one."""

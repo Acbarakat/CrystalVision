@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, TypeAlias
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, TypeAlias
 
 from .actions import Payment
 from .cards import Card
@@ -324,6 +324,113 @@ def sequential_target_selection(
         chosen.append(picked)
         remaining.remove(picked)
     return tuple(chosen)
+
+
+class EffectCancelled(Exception):
+    """Every declared target is invalid at resolution: nothing happens (11.11.2)."""
+
+
+class DeclaredPick(NamedTuple):
+    """One target choice a Summon/ability made when it went on the stack.
+
+    ``permanents`` is empty when nothing could be chosen, and ``None`` when the
+    choice could not be declared and is made live on resolution.
+    """
+
+    permanents: tuple[Permanent, ...] | None
+    notify: bool = False  # a single "choose" that fires "when chosen" triggers
+
+
+class TargetDeclaration:
+    """Targets chosen as a Summon/ability is put on the stack (CR v3.3).
+
+    A "choose" is declared while the Summon is cast (11.3.3) or the ability is
+    used or placed (11.6.5, 11.7.5, 11.8.9), so the opponent sees it and can
+    respond before it resolves (11.1.6). Resolution only re-checks that the
+    declared targets are still valid, never choosing again (11.11.2); a
+    choice that was not declared is made on resolution (11.11.5.1).
+
+    Choices are recorded in call order while the effect runs on a copy of the
+    game (:meth:`Game.declare_targets`), then replayed in the same order when
+    the real effect resolves.
+    """
+
+    def __init__(self) -> None:
+        self.picks: list[DeclaredPick] = []
+        self.recording = False
+        self._cursor = 0
+
+    @property
+    def targets(self) -> tuple[Permanent, ...]:
+        """Every declared target, in the order chosen."""
+        seen: list[Permanent] = []
+        for pick in self.picks:
+            for permanent in pick.permanents or ():
+                if not any(permanent is other for other in seen):
+                    seen.append(permanent)
+        return tuple(seen)
+
+    def record(self, permanents: tuple[Permanent, ...], notify: bool = False) -> None:
+        self.picks.append(DeclaredPick(tuple(permanents), notify))
+
+    def translate(self, originals: dict[int, Permanent]) -> None:
+        """Swap recorded copies for the real permanents (``id(copy)`` -> real).
+
+        A pick naming a permanent the real game does not have (one created
+        while the effect ran on the copy) cannot be declared; it stays live.
+        """
+        translated: list[DeclaredPick] = []
+        for pick in self.picks:
+            real = tuple(originals.get(id(p)) for p in pick.permanents or ())
+            if pick.permanents is None or any(p is None for p in real):
+                translated.append(DeclaredPick(None))
+            else:
+                translated.append(DeclaredPick(real, pick.notify))
+        self.picks = translated
+        self.recording = False
+
+    def rewind(self) -> None:
+        self._cursor = 0
+
+    def only_pick(self, pick: DeclaredPick) -> bool:
+        """Whether ``pick`` is the only choice that declared any target."""
+        return all(other is pick or not other.permanents for other in self.picks)
+
+    def next_pick(self) -> DeclaredPick | None:
+        """The next declared choice, or ``None`` when the effect asks for more."""
+        if self._cursor >= len(self.picks):
+            return None
+        pick = self.picks[self._cursor]
+        self._cursor += 1
+        return pick
+
+    def all_invalid(self, game: Game) -> bool:
+        """True when it declared targets and none is still on the field (11.11.2)."""
+        targets = self.targets
+        return bool(targets) and all(game._owner_index(t) is None for t in targets)
+
+
+def announce_targets(
+    game: Game,
+    declaration: TargetDeclaration,
+    controller: int,
+    source: Permanent | Card,
+) -> None:
+    """Log the declared targets and fire their "when chosen" triggers.
+
+    Called once, on the real game, as the Summon/ability goes on the stack.
+    """
+    source_label = _source_label(source)
+    effect = _ability_name(source)
+    for pick in declaration.picks:
+        if not pick.permanents:
+            continue
+        labels = ", ".join(_permanent_label(p) for p in pick.permanents)
+        game.state.record(f"{source_label} - {effect}: chooses {labels}")
+    for pick in declaration.picks:
+        if pick.notify:
+            for permanent in pick.permanents or ():
+                notify_chosen(game, permanent, controller, source)
 
 
 class LuaTarget:
@@ -799,12 +906,16 @@ class LuaEffectContext:
         source: Permanent | Card,
         event: GameEvent | None = None,
         x_value: int = 0,
+        declaration: TargetDeclaration | None = None,
     ) -> None:
         self.game = game
         self.controller = controller
         self.source_card = source
         self.event = event
         self.x = int(x_value)
+        # Targets declared when this effect went on the stack: recorded while
+        # declaring, replayed on resolution (None: choose live, as before).
+        self.declaration = declaration
 
     def x_value(self) -> int:
         """The X paid for a 《X》 ability cost (0 when the cost has no X)."""
@@ -896,22 +1007,78 @@ class LuaEffectContext:
         self.game.rng.shuffle(player.deck)
         return removed
 
-    def _choose(self, refs: tuple[PermanentRef, ...]) -> LuaTarget | None:
-        refs = self.game.filter_target_refs(self.controller, refs, self.source_card)
-        if not refs:
+    def _declared_refs(
+        self, refs: tuple[PermanentRef, ...]
+    ) -> tuple[PermanentRef, ...] | None:
+        """Replay the next declared choice among ``refs``; ``None`` = choose now.
+
+        Only declared targets that are still among ``refs`` are returned
+        (11.11.2.1); the choice is never made again.
+        """
+        declaration = self.declaration
+        if declaration is None or declaration.recording:
             return None
-        reference = self.game.ability_resolver.target_selector(
-            self.game, self.controller, self.source_card, refs
-        )
+        pick = declaration.next_pick()
+        if pick is None or pick.permanents is None:
+            return None
+        chosen = []
+        for permanent in pick.permanents:
+            ref = next(
+                (r for r in refs if self.game.resolve_permanent(r) is permanent),
+                None,
+            )
+            # Valid only while it still matches the printed filter and can
+            # still be chosen: "cannot be chosen" given in response makes a
+            # declared target invalid (11.11.2, official FAQ 13-121R).
+            if ref is None or self.game.is_protected_from(
+                permanent, "choose", self.source_card, self.controller
+            ):
+                self.game.state.record(
+                    f"{_source_label(self.source_card)} - "
+                    f"{_ability_name(self.source_card)}: "
+                    f"{_permanent_label(permanent)} is no longer a valid target"
+                )
+            else:
+                chosen.append(ref)
+        if pick.permanents and not chosen and declaration.only_pick(pick):
+            raise EffectCancelled  # its one chosen target is gone: 11.11.2
+        return tuple(chosen)
+
+    def _record_pick(
+        self, refs: tuple[PermanentRef, ...], notify: bool = False
+    ) -> None:
+        """While declaring: remember what was chosen, in call order."""
+        declaration = self.declaration
+        if declaration is not None and declaration.recording:
+            declaration.record(
+                tuple(self.game.resolve_permanent(ref) for ref in refs), notify
+            )
+
+    def _choose(self, refs: tuple[PermanentRef, ...]) -> LuaTarget | None:
+        legal = self.game.filter_target_refs(self.controller, refs, self.source_card)
+        # Already declared: still valid if it still matches the printed filter
+        # (``refs``), whatever restrictions appeared since (11.11.2).
+        declared = self._declared_refs(refs)
+        if declared is not None:
+            reference = declared[0] if declared else None
+        else:
+            reference = None
+            if legal:
+                reference = self.game.ability_resolver.target_selector(
+                    self.game, self.controller, self.source_card, legal
+                )
+            self._record_pick((reference,) if reference is not None else (), True)
         if reference is None:
             return None
         permanent = self.game.resolve_permanent(reference)
-        source_label = _source_label(self.source_card)
-        effect = _ability_name(self.source_card)
-        target_label = _permanent_label(permanent)
-        self.game.state.record(f"{source_label} - {effect}: chooses {target_label}")
         wrapped = self._wrap_target(permanent)
-        notify_chosen(self.game, permanent, self.controller, self.source_card)
+        recording = self.declaration is not None and self.declaration.recording
+        if declared is None and not recording:  # chosen now, not declared earlier
+            source_label = _source_label(self.source_card)
+            effect = _ability_name(self.source_card)
+            target_label = _permanent_label(permanent)
+            self.game.state.record(f"{source_label} - {effect}: chooses {target_label}")
+            notify_chosen(self.game, permanent, self.controller, self.source_card)
         return wrapped
 
     def target_candidates(self, spec: Any = None) -> tuple[PermanentRef, ...]:
@@ -1029,17 +1196,48 @@ class LuaEffectContext:
         ``exclude_self`` (the legacy ``choose_*`` helpers also never exclude it).
         Every chosen ref is validated against the legal set.
         """
+        # Declared when the Summon/ability went on the stack: replay it among
+        # the targets that still match the printed filter (11.11.2).
+        declared = self._declared_refs(self._matching_refs(spec))
+        source_label = _source_label(self.source_card)
+        effect = _ability_name(self.source_card)
+        if declared is not None:
+            selected: tuple[PermanentRef, ...] = declared
+        else:
+            chosen = self._choose_now(spec, source_label, effect)
+            if chosen is None:  # no legal target
+                return []
+            selected = chosen
+        # Resolve refs to permanents before any effect moves cards around.
+        targets = [
+            self._wrap_target(self.game.resolve_permanent(ref)) for ref in selected
+        ]
+        recording = self.declaration is not None and self.declaration.recording
+        if declared is None and not recording:  # chosen now, not declared earlier
+            if targets:
+                labels = ", ".join(_permanent_label(t.permanent) for t in targets)
+                self.game.state.record(f"{source_label} - {effect}: chooses {labels}")
+            else:
+                self.game.state.record(f"{source_label} - {effect}: chooses no target")
+        return targets
+
+    def _choose_now(
+        self, spec: Any, source_label: str, effect: str
+    ) -> tuple[PermanentRef, ...] | None:
+        """Ask the selectors for the targets matching ``spec`` (and record them).
+
+        ``None`` when there is no legal target.
+        """
         refs = self.target_candidates(spec)
         count = _spec_get(spec, "count")
         max_count = max(0, int(count if count is not None else 1))
         min_count = 0 if _spec_get(spec, "up_to") else max_count
         max_count = min(max_count, len(refs))
         min_count = min(min_count, max_count)
-        source_label = _source_label(self.source_card)
-        effect = _ability_name(self.source_card)
         if max_count == 0:
             self.game.state.record(f"{source_label} - {effect}: no legal target")
-            return []
+            self._record_pick(())
+            return None
 
         if max_count == 1 and min_count == 1:
             picked = self.game.ability_resolver.target_selector(
@@ -1073,17 +1271,8 @@ class LuaEffectContext:
         illegal = [ref for ref in selected if ref not in refs]
         if illegal:
             raise ValueError(f"Target selection must choose legal targets: {illegal!r}")
-
-        # Resolve refs to permanents before any effect moves cards around.
-        targets = [
-            self._wrap_target(self.game.resolve_permanent(ref)) for ref in selected
-        ]
-        if targets:
-            labels = ", ".join(_permanent_label(t.permanent) for t in targets)
-            self.game.state.record(f"{source_label} - {effect}: chooses {labels}")
-        else:
-            self.game.state.record(f"{source_label} - {effect}: chooses no target")
-        return targets
+        self._record_pick(selected)
+        return selected
 
     def choose_target(self, spec: Any = None) -> LuaTarget | None:
         """Single-target form of ``choose_targets`` (``count`` forced to 1)."""
@@ -2265,11 +2454,11 @@ def notify_chosen(
 ) -> None:
     """Fire "when chosen by your opponent's Summon or ability" auto-abilities.
 
-    There is no priority stack for Summons/abilities in this engine: choices
-    are made while the choosing effect resolves. The triggered ability
-    therefore resolves immediately at choice time, which keeps the printed
-    order (it resolves before the choosing Summon/ability's effect) without
-    resolving unrelated pending triggers.
+    Targets are declared as the choosing Summon/ability goes on the stack
+    (:class:`TargetDeclaration`), but this "when chosen" trigger still
+    resolves immediately at that moment, which keeps the printed order (it
+    resolves before the choosing Summon/ability's effect) without resolving
+    unrelated pending triggers.
     """
     owner = game._owner_index(permanent)
     if owner is None or owner == chooser:
@@ -2296,8 +2485,31 @@ def run_lua_effect(
     source: Permanent | Card,
     event: GameEvent | None = None,
     x_value: int = 0,
+    declaration: TargetDeclaration | None = None,
 ) -> None:
-    handler(LuaEffectContext(game, controller, source, event, x_value))
+    """Run a Lua effect handler.
+
+    ``declaration`` holds the targets chosen when the Summon/ability went on
+    the stack: the effect replays them instead of choosing again, and is
+    cancelled when every declared target is gone (CR 11.11.2).
+    """
+    if declaration is not None and not declaration.recording:
+        declaration.rewind()
+        cancelled = declaration.all_invalid(game)
+    else:
+        cancelled = False
+    if not cancelled:
+        try:
+            handler(
+                LuaEffectContext(game, controller, source, event, x_value, declaration)
+            )
+        except EffectCancelled:
+            cancelled = True
+    if cancelled:
+        game.state.record(
+            f"{_source_label(source)} - {_ability_name(source)}: "
+            "no valid target remains; it is cancelled"
+        )
 
 
 # Cards normally live as Lua scripts in crystalvision/simulation/cards/.
@@ -2730,8 +2942,13 @@ class AbilityResolver:
         while self.stack:
             self.resolve_pending(game, self.stack.pop())
 
-    def resolve_pending(self, game: Game, pending: PendingAbility) -> None:
-        """Resolve one triggered ability."""
+    def resolve_pending(
+        self,
+        game: Game,
+        pending: PendingAbility,
+        declaration: TargetDeclaration | None = None,
+    ) -> None:
+        """Resolve one triggered ability (``declaration``: its declared targets)."""
         definition = pending.definition
         if pending.lua_handler is not None:
             run_lua_effect(
@@ -2740,6 +2957,7 @@ class AbilityResolver:
                 pending.controller,
                 pending.source,
                 pending.event,
+                declaration=declaration,
             )
             return
         targets = (
@@ -3089,6 +3307,7 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
     )
     if granted is not None:
         _use_granted_ability(source, granted)
+    declaration: TargetDeclaration | None = None
     if lua_ability is not None:
         if lua_ability.once_per_turn:
             source.abilities_used_turn = game.state.turn
@@ -3100,8 +3319,17 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
             max(0, len(payment.spent_cp) - len(cp_cost)) if lua_ability.x_cost else 0
         )
 
+        declaration = game.declare_targets(handler, controller, source, x_value=x_value)
+
         def resolve() -> None:
-            run_lua_effect(game, handler, controller, source, x_value=x_value)
+            run_lua_effect(
+                game,
+                handler,
+                controller,
+                source,
+                x_value=x_value,
+                declaration=declaration,
+            )
 
     else:
         pending = PendingAbility(
@@ -3114,7 +3342,16 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
     # Costs are paid and locked; the ability goes on the stack (11.6, 11.7).
     from .rules import StackObject
 
-    game.push_stack(StackObject("ability", controller, label, resolve, source=source))
+    game.push_stack(
+        StackObject(
+            "ability",
+            controller,
+            label,
+            resolve,
+            source=source,
+            declaration=declaration,
+        )
+    )
 
 
 # ----------------------------------------------------------------------

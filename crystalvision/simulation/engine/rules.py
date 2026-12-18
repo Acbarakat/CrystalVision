@@ -72,6 +72,8 @@ from .abilities import (
     lua_ability_for_action,
     resolve_activation,
     run_lua_effect,
+    TargetDeclaration,
+    announce_targets,
 )
 from .cards import Card
 from .state import (
@@ -127,6 +129,13 @@ class StackObject:
     resolve: Callable[[], None]
     card: Card | None = None
     source: Permanent | None = None
+    # Targets chosen as it went on the stack (CR 11.3.3, 11.6.5, 11.8.9).
+    declaration: TargetDeclaration | None = None
+
+    @property
+    def targets(self) -> tuple[Permanent, ...]:
+        """The targets already declared, visible to both players."""
+        return self.declaration.targets if self.declaration else ()
 
 
 GameAction = Action | ActivateAbility
@@ -2358,6 +2367,131 @@ class Game:
             raise IllegalAction(error)
         return error is None
 
+    def declare_targets(
+        self,
+        handler: Any,
+        controller: int,
+        source: Permanent | Card,
+        event: Any = None,
+        x_value: int = 0,
+    ) -> TargetDeclaration | None:
+        """Choose a Summon/ability's targets as it is put on the stack.
+
+        A "choose" is declared on cast/activation (CR 11.3.3, 11.6.5, 11.7.5,
+        11.8.9), so the opponent can respond before it resolves; resolution
+        replays these choices and only checks they are still valid (11.11.2).
+        The effect runs once on a copy of the game, in recording mode, so
+        every choice goes through the usual selectors (human, agent, LLM) and
+        nothing else happens; the copy is then discarded. Returns ``None``
+        (choose on resolution, as "select" effects do, 11.11.5.1) outside
+        :meth:`apply`, or when the handler has no target choice to declare.
+        """
+        registry = _get_registry() if _get_registry is not None else None
+        if (
+            handler is None
+            or registry is None
+            or not self._in_apply
+            or not registry.may_choose_targets(handler)
+        ):
+            return None
+        from .clone import clone
+
+        resolver = self.ability_resolver
+        # Selectors (UI, agents) are shared with the copy, never copied.
+        memo: dict[int, Any] = {id(self.state.log): []}
+        for selector in (
+            resolver.target_selector,
+            resolver.multi_target_selector,
+            self.ex_burst_selector,
+            self.discard_selector,
+            self.optional_selector,
+            self.element_selector,
+            self.backup_overflow_selector,
+            self.search_choice_selector,
+            self.damage_division_selector,
+        ):
+            if selector is not None:
+                memo[id(selector)] = selector
+        copy, copy_source, copy_event = clone((self, source, event), memo)
+        # id(permanent on the copy) -> the real permanent, for every field card.
+        originals: dict[int, Permanent] = {}
+        for player in self.state.players:
+            for zone in ("forwards", "backups", "monsters"):
+                for permanent in getattr(player, zone):
+                    twin = memo.get(id(permanent))
+                    if twin is not None:
+                        originals[id(twin)] = permanent
+
+        def real_ref(ref: PermanentRef) -> PermanentRef | None:
+            """The same field card's reference on the real game."""
+            real = originals.get(id(copy.resolve_permanent(ref)))
+            if real is None:  # made while declaring: not on the real game
+                return None
+            zone = getattr(self.state.players[ref.player], ref.zone)
+            return PermanentRef(
+                ref.player, ref.zone, next(i for i, p in enumerate(zone) if p is real)
+            )
+
+        def ask(select, refs, *args):
+            """Offer the real game's players the choice; answer in copy refs."""
+            offered = {}
+            for ref in refs:
+                twin = real_ref(ref)
+                if twin is not None:
+                    offered[twin] = ref
+            if not offered:
+                return None if not args else ()
+            resolver.target_declinable = copy.ability_resolver.target_declinable
+            try:
+                picked = select(self, controller, source, tuple(offered), *args)
+            finally:
+                resolver.target_declinable = False
+            if picked is None:
+                return None
+            if isinstance(picked, PermanentRef):
+                return offered[picked]
+            return tuple(offered[ref] for ref in picked)
+
+        # Targets are chosen by the real selectors, shown the real game.
+        copy.ability_resolver.target_selector = lambda _g, _c, _s, refs: ask(
+            resolver.target_selector, refs
+        )
+        if resolver.multi_target_selector is not None:
+            copy.ability_resolver.multi_target_selector = (
+                lambda _g, _c, _s, refs, low, high: ask(
+                    resolver.multi_target_selector, refs, low, high
+                )
+            )
+        # Any other choice the effect makes (discard, search, "you may") is
+        # not a target: it uses the plain defaults and is made on resolution.
+        copy.ex_burst_selector = lambda _game, _player, _card: True
+        copy.discard_selector = lambda _game, _player, _hand: None
+        copy.optional_selector = lambda _game, _player, _source: True
+        copy.element_selector = None
+        copy.backup_overflow_selector = lambda _game, _player, choices: (
+            choices[0] if choices else None
+        )
+        copy.search_choice_selector = None
+        copy.damage_division_selector = None
+        copy._in_apply = True  # a nested Summon waits on the stack, as for real
+        declaration = TargetDeclaration()
+        declaration.recording = True
+        try:
+            run_lua_effect(
+                copy,
+                handler,
+                controller,
+                copy_source,
+                copy_event,
+                x_value,
+                declaration=declaration,
+            )
+        except Exception:  # noqa: BLE001 - choose on resolution instead
+            return None
+        declaration.translate(originals)
+        announce_targets(self, declaration, controller, source)
+        return declaration
+
     def push_stack(self, item: StackObject) -> None:
         """Put a cast Summon / activated ability on the stack (11.3.2, 11.6).
 
@@ -2384,13 +2518,22 @@ class Game:
             return
         pending, resolver.stack = list(resolver.stack), []
         for item in pending:
+            # Its targets are chosen as it is placed (11.8.9).
+            declaration = self.declare_targets(
+                item.lua_handler, item.controller, item.source, item.event
+            )
             self.state.stack.append(
                 StackObject(
                     "trigger",
                     item.controller,
                     f"{item.source.card.code} {item.source.card.name} auto-ability",
-                    (lambda item=item: resolver.resolve_pending(self, item)),
+                    (
+                        lambda item=item, declaration=declaration: (
+                            resolver.resolve_pending(self, item, declaration)
+                        )
+                    ),
                     source=item.source,
+                    declaration=declaration,
                 )
             )
         self.state.response_passed = set()
@@ -2639,18 +2782,30 @@ class Game:
         self.cast_history.append((self.state.turn, controller, card))
         self.ability_resolver.collect(self, SummonCast(controller, card))
         self.ability_resolver.resolve_all(self)
+        handler = (
+            _get_registry().handler(card.code, "play")
+            if _get_registry is not None
+            else None
+        )
+        # "Choose" targets are declared as the Summon is cast (11.3.3).
+        declaration = self.declare_targets(handler, controller, card)
         self.push_stack(
             StackObject(
                 "summon",
                 controller,
                 f"{card.code} {card.name} (Summon)",
-                lambda: self._resolve_summon(player, card, controller),
+                lambda: self._resolve_summon(player, card, controller, declaration),
                 card=card,
+                declaration=declaration,
             )
         )
 
     def _resolve_summon(
-        self, player: PlayerState, card: Card, controller: int | None = None
+        self,
+        player: PlayerState,
+        card: Card,
+        controller: int | None = None,
+        declaration: TargetDeclaration | None = None,
     ) -> None:
         """Run a Summon's effect, then put it in its owner's Break Zone (11.11.10)."""
         if controller is None:
@@ -2662,7 +2817,7 @@ class Game:
         )
 
         if handler is not None:
-            run_lua_effect(self, handler, controller, card)
+            run_lua_effect(self, handler, controller, card, declaration=declaration)
         player.break_zone.append(card)
 
     def _declare_attack(self, action: Attack) -> None:
