@@ -318,6 +318,7 @@ def fingerprint(game) -> str:
         ),
         _freeze(game.rule_process_leavers),
         _freeze(game.cast_history),
+        _freeze(getattr(game, "turn_effects", [])),
         tuple(
             (
                 item.definition.id,

@@ -46,7 +46,12 @@ SCRIPT_DIR = Path(__file__).resolve().parents[1] / "cards"
 # which is a value, not a target) has targets to declare when its Summon or
 # ability goes on the stack (CR 11.3.3, 11.6.5, 11.8.9). "Select" effects
 # (``keep_one_forward_each_player``) are decided on resolution (11.11.5.1).
-_CHOOSES_TARGETS = re.compile(r"choose_(?!element\b)\w+")
+# Target choices (field Characters, Break Zone cards) and modal "Select 1 of
+# the N following actions" are declared as the Summon/ability goes on the
+# stack.
+_CHOOSES_TARGETS = re.compile(
+    r"choose_(?!element\b|option\b)\w+|select_mode\b|return_card_from_break_zone\b"
+)
 
 
 class ScriptError(RuntimeError):
@@ -78,6 +83,17 @@ HANDLER_KEYS = {
     # "When the Forward that took damage from <this> is put from the field
     # into the Break Zone on the same turn" (damage-source tracking).
     "on_damaged_forward_break_zone": "damaged_forward_break_zone",
+    # "When X is chosen by a Summon [or an ability]" (either player's);
+    # resolved immediately by abilities.notify_chosen like the opponent form.
+    "on_chosen": "chosen",
+    # "When <a Character you control> is chosen by your opponent's Summon or
+    # ability": runs on this card for each of its controller's Characters
+    # (itself included) the opponent chooses; ``ctx:chosen_target()``.
+    "on_ally_chosen_by_opponent": "ally_chosen_by_opponent",
+    # A second printed auto-ability with the same trigger as on_attack /
+    # on_block (2-078R Vincent): collected as a separate trigger.
+    "on_attack_2": "attack_2",
+    "on_block_2": "block_2",
 }
 
 
@@ -100,6 +116,39 @@ class LuaActivatedAbility:
     window: str | None = None
     condition: Any = None
     handler: Any = None
+    # "Dull 1 active [Card Name (X)]" cost: an active Character you control
+    # with that Card Name (2-015H Palom, 2-135H Porom).
+    dull_named: str | None = None
+    # "Put 1 [Card Name (X)] or 1 [Card Name (Y)] into the Break Zone" cost:
+    # a Character you control with one of these Card Names (2-096H Leblanc).
+    sacrifice_named: tuple[str, ...] = ()
+    # "You may use <this> Special Ability by discarding <type/Element> instead
+    # of a same-name card": (card type or None, Element or None) (2-094H Rydia).
+    special_discard_alt: tuple[str | None, str | None] | None = None
+
+
+class CountSpec(NamedTuple):
+    """Characters a printed "for each ..." / "if you control ..." counts.
+
+    ``kind`` is Forward/Backup/Monster/Character and ``scope`` mine/opponent/
+    all (relative to the grant's source). ``names`` and ``jobs`` together are
+    one any-of test (printed "[Card Name (Monk)] and [Job (Monk)]"); empty
+    both means any card. ``categories``/``elements`` are any-of filters too,
+    ``dull`` limits to dull (``True``) or active (``False``) Characters,
+    ``exclude_self`` drops the source ("other than X") and ``min_count`` is
+    the threshold an "if you control" condition needs.
+    """
+
+    kind: str = "Character"
+    scope: str = "mine"
+    names: tuple[str, ...] = ()
+    jobs: tuple[str, ...] = ()
+    categories: tuple[str, ...] = ()
+    elements: tuple[str, ...] = ()
+    exclude_self: bool = False
+    dull: bool | None = None
+    min_count: int = 1
+    max_cost: int | None = None
 
 
 class PowerGrant(NamedTuple):
@@ -113,6 +162,14 @@ class PowerGrant(NamedTuple):
     ``control_name`` / ``control_category`` are "if you control ..."
     conditions; ``control_other`` excludes cards sharing the source's name
     (printed "other than <name>").
+
+    Opus II additions: ``card_names`` (Card Name filter; with ``job`` either
+    one matches, printed "[Job (Ninja)] and [Card Name (Ninja)] Forwards"),
+    ``exclude_self`` ("other than X"), ``max_cost`` (Forwards of cost N or
+    less), ``scale = "count"`` with ``count`` (one ``amount`` per matching
+    Character), ``require`` (an "if you control ..." :class:`CountSpec`
+    threshold) and ``all_forwards`` (every Forward its controller controls
+    matches the spec, printed "If all the Forwards you control have ...").
     """
 
     amount: int
@@ -123,6 +180,33 @@ class PowerGrant(NamedTuple):
     control_category: str | None = None
     control_type: str | None = None
     control_other: bool = False
+    card_names: tuple[str, ...] = ()
+    exclude_self: bool = False
+    max_cost: int | None = None
+    count: CountSpec | None = None
+    require: CountSpec | None = None
+    all_forwards: CountSpec | None = None
+
+
+class StaticGrant(NamedTuple):
+    """A continuous keyword grant (``static_grants`` row).
+
+    Filters on the receiving Character: ``card_name`` / ``job`` (either one
+    matches when both are set), ``max_cost``, ``category``, ``element``,
+    ``kind`` (``"Forward"`` limits it to Forwards), ``exclude_self`` ("other
+    than X"); ``min_damage`` is an "if you have received N points of damage
+    or more" condition on the source's controller (2-081L Gabranth).
+    """
+
+    keyword: str
+    card_name: str | None = None
+    max_cost: int | None = None
+    job: str | None = None
+    category: str | None = None
+    element: str | None = None
+    kind: str | None = None
+    exclude_self: bool = False
+    min_damage: int | None = None
 
 
 class DamageReplacement(NamedTuple):
@@ -141,9 +225,7 @@ class CardScript:
     activated: LuaActivatedAbility | None = None
     extra_activated: tuple[LuaActivatedAbility, ...] = ()
     data: Any = None
-    static_grants: tuple[
-        tuple[str, str | None, int | None, str | None, str | None], ...
-    ] = ()
+    static_grants: tuple[StaticGrant, ...] = ()
     power_grants: tuple[PowerGrant, ...] = ()
     gained_elements: tuple[str, ...] = ()
     replace_break_zone_with_removal: bool = False
@@ -175,6 +257,38 @@ class CardScript:
 
 def _opt_str(value: Any) -> str | None:
     return str(value) if value else None
+
+
+def _str_tuple(value: Any) -> tuple[str, ...]:
+    """A Lua string list (or a single string / nil) as a Python tuple."""
+    if value is None or value is False:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    return tuple(str(item) for item in value.values())
+
+
+def _opt_int(value: Any) -> int | None:
+    return int(value) if value is not None else None
+
+
+def count_spec(table: Any) -> CountSpec | None:
+    """Parse a Lua :class:`CountSpec` table (``nil`` -> ``None``)."""
+    if table is None:
+        return None
+    dull = table["dull"]
+    return CountSpec(
+        kind=str(table["kind"] or "Character"),
+        scope=str(table["scope"] or "mine"),
+        names=_str_tuple(table["name"]),
+        jobs=_str_tuple(table["job"]),
+        categories=_str_tuple(table["category"]),
+        elements=_str_tuple(table["element"]),
+        exclude_self=bool(table["exclude_self"]),
+        dull=None if dull is None else bool(dull),
+        min_count=int(table["min"] if table["min"] is not None else 1),
+        max_cost=_opt_int(table["max_cost"]),
+    )
 
 
 class LuaCardRegistry:
@@ -269,6 +383,20 @@ class LuaCardRegistry:
             for script in scripts.values()
             for grant in script.power_grants
         )
+        # "All Forwards lose Haste. Forwards cannot gain Haste." (2-031C):
+        # code -> keywords every Forward loses while the card is on the field.
+        self.forward_keyword_losses: dict[str, frozenset[str]] = {}
+        # "The Forwards forming a party with <this> gain First Strike."
+        # (2-060C): code -> keywords its party members gain.
+        self.party_keyword_grants: dict[str, frozenset[str]] = {}
+        for code, script in scripts.items():
+            for key, table in (
+                ("forwards_lose_keywords", self.forward_keyword_losses),
+                ("party_grants", self.party_keyword_grants),
+            ):
+                value = script.value(key)
+                if value:
+                    table[code] = frozenset(str(item) for _, item in value.items())
 
     def load_script(self, path: Path) -> CardScript:
         source = path.read_text(encoding="utf-8").replace("\x00", "")
@@ -296,9 +424,11 @@ class LuaCardRegistry:
             if activated_data is not None:
                 activated_list.append(
                     LuaActivatedAbility(
-                        id=f"{code}:lua-activated"
-                        if key == "activated"
-                        else f"{code}:lua-{key}",
+                        id=(
+                            f"{code}:lua-activated"
+                            if key == "activated"
+                            else f"{code}:lua-{key}"
+                        ),
                         card_code=code,
                         cp_cost=tuple(
                             str(cp) for cp in (activated_data["cp_cost"] or {}).values()
@@ -321,6 +451,18 @@ class LuaCardRegistry:
                         ),
                         condition=activated_data["condition"],
                         handler=activated_data["on_resolve"],
+                        dull_named=_opt_str(activated_data["dull_named"]),
+                        sacrifice_named=_str_tuple(activated_data["sacrifice_named"]),
+                        special_discard_alt=(
+                            (
+                                _opt_str(activated_data["special_discard_alt"]["type"]),
+                                _opt_str(
+                                    activated_data["special_discard_alt"]["element"]
+                                ),
+                            )
+                            if activated_data["special_discard_alt"] is not None
+                            else None
+                        ),
                     )
                 )
         activated = activated_list[0] if activated_list else None
@@ -330,16 +472,16 @@ class LuaCardRegistry:
         if static_data is not None:
             for _, grant in static_data.items():
                 static_grants.append(
-                    (
-                        str(grant["keyword"]),
-                        str(grant["card_name"]) if grant["card_name"] else None,
-                        (
-                            int(grant["max_cost"])
-                            if grant["max_cost"] is not None
-                            else None
-                        ),
-                        str(grant["job"]) if grant["job"] else None,
-                        str(grant["category"]) if grant["category"] else None,
+                    StaticGrant(
+                        keyword=str(grant["keyword"]),
+                        card_name=_opt_str(grant["card_name"]),
+                        max_cost=_opt_int(grant["max_cost"]),
+                        job=_opt_str(grant["job"]),
+                        category=_opt_str(grant["category"]),
+                        element=_opt_str(grant["element"]),
+                        kind=_opt_str(grant["kind"]),
+                        exclude_self=bool(grant["exclude_self"]),
+                        min_damage=_opt_int(grant["min_damage"]),
                     )
                 )
 
@@ -357,6 +499,12 @@ class LuaCardRegistry:
                         control_category=_opt_str(grant["control_category"]),
                         control_type=_opt_str(grant["control_type"]),
                         control_other=bool(grant["control_other"]),
+                        card_names=_str_tuple(grant["card_name"]),
+                        exclude_self=bool(grant["exclude_self"]),
+                        max_cost=_opt_int(grant["max_cost"]),
+                        count=count_spec(grant["count"]),
+                        require=count_spec(grant["require"]),
+                        all_forwards=count_spec(grant["all_forwards"]),
                     )
                 )
 

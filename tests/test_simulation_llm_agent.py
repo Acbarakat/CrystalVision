@@ -1184,6 +1184,23 @@ def test_element_and_backup_overflow_choices():
     assert "put into the Break Zone" in prompts[1][0]
 
 
+def test_mode_job_and_payment_choices():
+    from crystalvision.simulation.engine.actions import Payment
+
+    game, source = choice_game()
+    llm, prompts = attached(game, pick(1))
+    assert game.mode_selector(game, 0, source.card, ["first", "second"]) == 1
+    assert "Select one of these actions" in prompts[0][0]
+    assert game.job_selector(game, 0, source.card, ["Knight", "Monk"]) == "Monk"
+    assert "Name a Job" in prompts[1][0]
+    payments = [Payment(spent_cp=("Fire",)), Payment(spent_cp=("Ice",))]
+    assert game.effect_payment_selector(game, 0, source.card, payments) is payments[1]
+    assert "[1] pay Ice" in prompts[2][0]
+    # The other seat keeps the engine defaults.
+    assert game.mode_selector(game, 1, source.card, ["first", "second"]) == 0
+    assert game.job_selector(game, 1, source.card, ["Knight", "Monk"]) == "Knight"
+
+
 def test_damage_division_lists_legal_splits():
     game, source = choice_game()
     targets = tuple(game.state.players[1].forwards[:2])
