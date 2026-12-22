@@ -8,14 +8,21 @@ Out of scope for this first version: Limit Break and Warp/Priming.
 Priority and the stack follow CR v3.3 11.1 (verified against the official
 v3.0 text; Game Research confirmed v3.3 is unchanged for these rules):
 Summons and action/Special abilities go on the stack and their controller
-regains priority (11.3.8, 11.6.11, 11.7.11); triggered auto-abilities are
-placed turn player first (11.8.7); two consecutive passes resolve the top
-object, after which the turn player gains priority (11.1.5, 11.1.7), or end the
-phase/step when the stack is empty. Priority exists in both Main Phases and in
-every Attack Phase step (10.1.1.2, 10.1.2.6, 10.1.3.6, 10.1.4.4); Characters
-are cast only by the turn player with an empty stack and cannot be responded
-to (9.3.1.5, 11.4.1). EX Bursts resolve immediately and cannot be answered
-(11.10.2). A holder whose only legal action is Pass passes automatically.
+regains priority (11.3.8, 11.6.11, 11.7.11). Before anyone gains priority,
+rule processes and trigger placement repeat until neither has work: the turn
+player places all of their pending auto-abilities in the order they choose,
+then the non-turn player all of theirs (11.1.3-11.1.4, 11.8.7, 12.3); one
+whose "choose" has no legal target is removed instead (11.8.4). Two
+consecutive passes resolve the top object, after which the turn player gains
+priority (11.1.5, 11.1.7), or end the phase/step when the stack is empty.
+Priority exists in both Main Phases and in every Attack Phase step (10.1.1.2,
+10.1.2.6, 10.1.3.6, 10.1.4.4); Characters are cast only by the turn player
+with an empty stack and cannot be responded to (9.3.1.5, 11.4.1). Rule
+processes run between First Strike and normal damage, and triggers wait until
+all battle damage is dealt (15.2.3.3). EX Bursts resolve after the whole
+damage, in the order dealt, and cannot be answered (6.5.2.1, 11.10.2). A
+holder whose only legal action is Pass passes automatically. Outside
+:meth:`Game.apply` (direct engine calls) triggers resolve at once instead.
 """
 
 from __future__ import annotations
@@ -26,9 +33,10 @@ import math
 import random
 import re
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from .actions import (
     Action,
@@ -49,6 +57,7 @@ from .abilities import (
     CardAttacked,
     CardEnteredField,
     CardLeftField,
+    PendingAbility,
     PermanentRef,
     SummonCast,
     TargetSelector,
@@ -74,6 +83,7 @@ from .abilities import (
     run_lua_effect,
     TargetDeclaration,
     announce_targets,
+    legal_targets,
 )
 from .cards import Card
 from .state import (
@@ -340,6 +350,10 @@ class Game:
             ]
             | None
         ) = None,
+        trigger_order_selector: (
+            Callable[[Game, int, tuple[PendingAbility, ...]], Sequence[int] | None]
+            | None
+        ) = None,
     ) -> None:
         if len(decks) != 2:
             raise ValueError("Exactly two decks are required")
@@ -352,8 +366,11 @@ class Game:
 
         self.rules = rules or GameRules()
         self.ability_resolver = AbilityResolver(target_selector)
-        self.ability_resolver.defer = lambda: self._in_apply
+        # Triggers wait for the next priority inside apply(), and always
+        # while combat or player damage is being dealt (_holding_triggers).
+        self.ability_resolver.defer = lambda: self._in_apply or self._trigger_hold > 0
         self._in_apply = False
+        self._trigger_hold = 0
         self.ex_burst_selector = ex_burst_selector or (
             lambda _game, _player, _card: True
         )
@@ -373,6 +390,12 @@ class Game:
         # (game, controller, source, targets, total, unit) -> amount per
         # target for "divide N damage among them"; None = round-robin units.
         self.damage_division_selector = damage_division_selector
+        # (game, controller, triggers) -> placement order of that player's
+        # own pending auto-abilities (CR 11.8.7): positions into ``triggers``,
+        # first placed first (so it resolves last). Asked only for two or
+        # more; ``None`` (or returning ``None``) keeps the order they
+        # triggered in.
+        self.trigger_order_selector = trigger_order_selector
         self.rng = random.Random(seed)
         self.state = GameState(
             players=[
@@ -2409,6 +2432,7 @@ class Game:
             self.backup_overflow_selector,
             self.search_choice_selector,
             self.damage_division_selector,
+            self.trigger_order_selector,
         ):
             if selector is not None:
                 memo[id(selector)] = selector
@@ -2473,6 +2497,7 @@ class Game:
         )
         copy.search_choice_selector = None
         copy.damage_division_selector = None
+        copy.trigger_order_selector = None
         copy._in_apply = True  # a nested Summon waits on the stack, as for real
         declaration = TargetDeclaration()
         declaration.recording = True
@@ -2508,35 +2533,156 @@ class Game:
         state.record(f"{item.label} is put on the stack")
 
     def _place_triggers(self) -> None:
-        """Place triggered auto-abilities on the stack (11.8.7).
+        """Place the pending triggered auto-abilities on the stack (11.8.7).
 
-        The resolver queues turn player's triggers first, then the non-turn
-        player's, so the stack resolves the non-turn player's first (LIFO).
+        The turn player places all of their pending auto-abilities in the
+        order they choose, then the non-turn player all of theirs, whatever
+        event each came from. The stack resolves LIFO, so the non-turn
+        player's resolve first and each player's own order is reversed.
+        Each one declares its targets as it is placed (11.8.9). One whose
+        required "choose" has no legal target is removed at once instead,
+        with all of its effects, and nobody can respond to it (11.8.4); the
+        others are still placed. Auto-abilities triggered while placing wait
+        for the next pass of :meth:`_settle_triggers`. Anything placed means
+        both players must forfeit priority again before the next resolution.
         """
         resolver = self.ability_resolver
         if not resolver.stack:
             return
-        pending, resolver.stack = list(resolver.stack), []
-        for item in pending:
-            # Its targets are chosen as it is placed (11.8.9).
-            declaration = self.declare_targets(
-                item.lua_handler, item.controller, item.source, item.event
+        turn = self.state.turn_player
+        placed = False
+        for controller in (turn, 1 - turn):
+            self._order_own_triggers(controller)
+            own = [item for item in resolver.stack if item.controller == controller]
+            if not own:
+                continue
+            resolver.stack = [
+                item for item in resolver.stack if item.controller != controller
+            ]
+            for item in own:
+                placed = self._place_trigger(item) or placed
+        if placed:
+            self.state.response_passed = set()
+
+    def _order_own_triggers(self, controller: int) -> None:
+        """Let ``controller`` order their own pending auto-abilities (11.8.7).
+
+        Asks :attr:`trigger_order_selector` for two or more, then applies
+        the order with :meth:`AbilityResolver.order_own_triggers`.
+        """
+        resolver = self.ability_resolver
+        slots = [
+            index
+            for index, item in enumerate(resolver.stack)
+            if item.controller == controller
+        ]
+        selector = self.trigger_order_selector
+        if len(slots) < 2 or selector is None:
+            return
+        order = selector(self, controller, tuple(resolver.stack[i] for i in slots))
+        if order is None:
+            return
+        order = [int(position) for position in order]
+        if sorted(order) != list(range(len(slots))):
+            raise ValueError(
+                f"Trigger order must list each of the {len(slots)} "
+                f"auto-abilities once: {order!r}"
             )
-            self.state.stack.append(
-                StackObject(
-                    "trigger",
-                    item.controller,
-                    f"{item.source.card.code} {item.source.card.name} auto-ability",
-                    (
-                        lambda item=item, declaration=declaration: (
-                            resolver.resolve_pending(self, item, declaration)
-                        )
-                    ),
-                    source=item.source,
-                    declaration=declaration,
-                )
+        resolver.order_own_triggers(
+            self, controller, [slots[position] for position in order]
+        )
+
+    def _place_trigger(self, item: PendingAbility) -> bool:
+        """Declare one auto-ability's targets and put it on the stack.
+
+        Returns False when it was removed instead (no legal target, 11.8.4).
+        """
+        resolver = self.ability_resolver
+        label = f"{item.source.card.code} {item.source.card.name} auto-ability"
+        # Its targets are chosen as it is placed (11.8.9).
+        declaration = self.declare_targets(
+            item.lua_handler, item.controller, item.source, item.event
+        )
+        if self._trigger_has_no_target(item, declaration):
+            self.state.record(f"{label} has no legal target and is removed")
+            return False
+
+        def resolve() -> None:
+            resolver.resolve_pending(self, item, declaration)
+
+        self.state.stack.append(
+            StackObject(
+                "trigger",
+                item.controller,
+                label,
+                resolve,
+                source=item.source,
+                declaration=declaration,
             )
-        self.state.response_passed = set()
+        )
+        self.state.record(f"{label} is put on the stack")
+        return True
+
+    def _trigger_has_no_target(
+        self, item: PendingAbility, declaration: TargetDeclaration | None
+    ) -> bool:
+        """Whether a required "choose" of ``item`` has no legal target (11.8.4)."""
+        if item.lua_handler is not None:
+            return declaration is not None and declaration.no_legal_target
+        definition = item.definition
+        return (
+            definition.target_forwards
+            and item.target is None
+            and not legal_targets(self, item.controller)
+        )
+
+    def _settle_triggers(self) -> None:
+        """Rule processes, then trigger placement, until neither has work.
+
+        CR 11.1.3-11.1.4, 11.8.7 and 12.3: before anyone gains priority, all
+        rule processes are resolved, then the pending auto-abilities are put
+        on the stack (turn player's, then non-turn player's); this repeats
+        until no rule process and no auto-ability is left.
+        """
+        resolver = self.ability_resolver
+        for _guard in range(10000):
+            self._apply_rule_processes()
+            if self.over or not resolver.stack:
+                return
+            self._place_triggers()
+        raise RuntimeError("Trigger placement did not settle")
+
+    @contextmanager
+    def _holding_triggers(self) -> Iterator[None]:
+        """Queue every auto-ability triggered inside the block until it ends.
+
+        Combat damage (First Strike damage included, CR 15.2.3.3) and a
+        player's damage with its EX Bursts (6.5.2.1, 11.10.2) finish before
+        any auto-ability they trigger is placed. Inside :meth:`apply` these
+        wait for the next priority anyway; in direct engine calls they
+        resolve when the outermost block ends.
+        """
+        self._trigger_hold += 1
+        try:
+            yield
+        finally:
+            self._trigger_hold -= 1
+        if not self.over:
+            self.ability_resolver.resolve_all(self)
+
+    @property
+    def priority_player(self) -> int | None:
+        """The seat holding priority now, or ``None`` outside a priority window.
+
+        CR 11.1: the holder may cast/activate (``PlayCard`` /
+        ``ActivateAbility``) or forfeit priority (``Pass``).
+        """
+        if not self._has_priority_point():
+            return None
+        state = self.state
+        if state.response_player is None:
+            return state.turn_player
+        return state.response_player
 
     def _priority_pass(self, seat: int) -> None:
         """``seat`` forfeits priority (11.1.6, 11.1.7)."""
@@ -2565,10 +2711,9 @@ class Game:
         for _guard in range(100000):
             if self.over:
                 return
-            self._apply_rule_processes()
+            self._settle_triggers()
             if self.over:
                 return
-            self._place_triggers()
             if not self._has_priority_point():
                 return
             state = self.state
@@ -3526,6 +3671,26 @@ class Game:
         return []
 
     def _resolve_combat(self) -> None:
+        """Deal battle damage (10.1.4.1-10.1.4.3).
+
+        Auto-abilities triggered by any of it, First Strike damage included,
+        are placed only once all of it is dealt (15.2.3.3, 10.1.4.3).
+        """
+        with self._holding_triggers():
+            self._deal_battle_damage()
+
+    def _first_strike_checkpoint(self) -> None:
+        """Between First Strike and normal damage (CR 15.2.3.3).
+
+        Rule processes run before the turn player gains this priority
+        (11.1.3), so a Forward broken by First Strike damage is put in the
+        Break Zone and deals no damage (12.4.5). Nobody can cast a Summon or
+        use an ability in this priority, so no window is offered, and the
+        auto-abilities it triggered wait until normal damage is dealt.
+        """
+        self._apply_rule_processes()
+
+    def _deal_battle_damage(self) -> None:
         blocker = self.state.blocker
         members = self._attacking_members()
         if not members:
@@ -3549,12 +3714,11 @@ class Game:
         )
         blk_first = has_keyword(blocker, "First Strike", self.state.turn, self)
 
+        # Forwards still on the field are still in the battle: First Strike
+        # damage breaks a Forward before normal damage, so it deals none
+        # (_first_strike_checkpoint), while one that cannot be broken stays.
         def attack_damage_details() -> list[tuple[Permanent, int]]:
-            living = [
-                member
-                for member in members
-                if self._is_on_field(member) and not self.is_broken(member)
-            ]
+            living = [member for member in members if self._is_on_field(member)]
             return [(member, self.power_of(member)) for member in living]
 
         def attack_damage() -> int:
@@ -3576,11 +3740,7 @@ class Game:
             return tuple(member for member, _amount in attack_damage_details())
 
         def blocker_target() -> Permanent | None:
-            living = [
-                member
-                for member in members
-                if self._is_on_field(member) and not self.is_broken(member)
-            ]
+            living = [member for member in members if self._is_on_field(member)]
             return living[0] if living else None
 
         def blocker_hits() -> None:
@@ -3600,11 +3760,13 @@ class Game:
             self._deal_forward_damage(
                 blocker, attack_damage(), attack_damage_source(), attack_dealers()
             )
-            if not self.is_broken(blocker):
-                blocker_hits()
+            self._first_strike_checkpoint()
+            if not self.over:
+                blocker_hits()  # only if the blocker is still on the field
         elif blk_first:
             blocker_hits()
-            if any(not self.is_broken(member) for member in members):
+            self._first_strike_checkpoint()
+            if not self.over and attack_damage_details():
                 self._deal_forward_damage(
                     blocker, attack_damage(), attack_damage_source(), attack_dealers()
                 )
@@ -3630,6 +3792,11 @@ class Game:
         )
 
     def _resolve_unblocked(self) -> None:
+        """Unblocked attack: 1 damage to the defender, then its triggers."""
+        with self._holding_triggers():
+            self._deal_unblocked_damage()
+
+    def _deal_unblocked_damage(self) -> None:
         defender = self.opponent()
         attacker = self.state.attacker
         party = [member for member in self.state.party if self._is_on_field(member)]
@@ -3663,8 +3830,22 @@ class Game:
         amount: int = 1,
         source: Permanent | None = None,
     ) -> None:
+        """Deal ``amount`` damage to a player, then resolve its EX Bursts.
+
+        Every point goes to the Damage Zone first, then each revealed EX
+        Burst resolves in the order dealt; EX Bursts never use the stack and
+        nobody can respond to them (6.5.2.1, 11.10.2). Auto-abilities
+        triggered by the damage or by an EX Burst are placed only after the
+        last one (11.8.7).
+        """
         if self.over or amount <= 0:
             return
+        with self._holding_triggers():
+            self._deal_player_damage(player_index, amount, source)
+
+    def _deal_player_damage(
+        self, player_index: int, amount: int, source: Permanent | None
+    ) -> None:
         player = self.state.players[player_index]
         burst_cards: list[Card] = []
         dealt = 0
