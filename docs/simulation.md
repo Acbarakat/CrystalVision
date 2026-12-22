@@ -144,14 +144,40 @@ Priority and the stack (CR v3.3 9.3, 10.1, 11.1; verified against the
 official v3.0 PDF, with Game Research confirming the v3.3 wording is
 unchanged for these rules): `GameState.stack` holds Summons, action/Special
 abilities and triggered auto-abilities, bottom first. `Game.decision_player`
-names the seat holding priority (`GameState.response_player`).
+names the seat making the current decision and `Game.priority_player` the
+seat holding priority (`None` outside a priority window); both read
+`GameState.response_player`.
 
 - Casting a Summon or activating an ability pays and locks its cost, puts it on
   the stack and gives its controller priority again (11.3.8, 11.6.11,
-  11.7.11). Triggers are placed turn player first, so the stack resolves the
-  non-turn player's first (11.8.7). Two consecutive passes resolve the top
-  object, then the turn player gains priority (11.1.5, 11.1.7). With an empty
-  stack they end the phase/step (9.3.1.2, 11.1.7).
+  11.7.11). Two consecutive passes resolve the top object, then the turn
+  player gains priority (11.1.5, 11.1.7). With an empty stack they end the
+  phase/step (9.3.1.2, 11.1.7).
+- Before anyone gains priority, `Game._settle_triggers` resolves all rule
+  processes, then places the pending auto-abilities, and repeats until neither
+  has anything left (11.1.3-11.1.4, 11.8.7, 12.3). The turn player places all
+  of their pending auto-abilities in the order they choose, then the
+  non-turn player all of theirs, whatever event each came from. The stack is
+  LIFO, so the non-turn player's resolve first and each player's own order is
+  reversed (CR example: T orders A then B, N places C; they resolve C, B, A,
+  and N's response S, cast on top, resolves before C).
+  `Game.trigger_order_selector(game, controller, triggers)` returns the
+  placement order (positions into `triggers`, first placed resolves last) and
+  is applied with `AbilityResolver.order_own_triggers`. It is asked only for
+  two or more; `None` keeps the order they triggered in. The pygame UI asks the
+  human, and `llm.attach_choices` asks the model.
+- Each auto-ability declares its targets as it is placed (11.8.9). One whose
+  required "choose" has no legal target is removed at once, with all of its
+  effects, and nobody can respond to it (11.8.4); the log says
+  `... auto-ability has no legal target and is removed`. "Choose up to N" is a
+  legal choice of zero and is still placed (Game Research reading of v3.3).
+  At resolution, conditions and targets are checked again: a declared target
+  that is no longer valid is dropped, and if every one is gone the ability is
+  cancelled (11.8.19, 11.11.2). A "you may" choice is made on resolution
+  (11.8.14).
+- Outside `Game.apply` (direct engine calls, as in many tests) there is no
+  priority: the compatible fallback resolves pending auto-abilities at once,
+  turn player's stacked first, without declaring targets.
 - Main Phases: either player may cast Summons or use abilities while holding
   priority. Only the turn player, with an empty stack, casts Characters, which
   cannot be responded to (9.3.1.5, 11.4.1); their entry triggers can be.
@@ -174,9 +200,19 @@ names the seat holding priority (`GameState.response_player`).
   attacker (alone or in a party) may use 1-112R Delita's Northswain's Strike
   on the surviving blocker. Abilities whose attacker or blocker has left the
   field are not offered.
-- First Strike damage has no window before normal damage (15.2.3.3). The End
-  Phase allows no Summons or abilities (9.5.1.1), and Active/Draw have no
-  priority (9.1.1.2, 9.2.1.2), so these are not modelled as windows.
+- First Strike (15.2.3.2-15.2.3.3): Forwards with First Strike deal their
+  damage first. Rule processes then run, so a Forward broken by it goes to the
+  Break Zone and deals no damage (its continuous effects end too), then the
+  remaining Forwards on the field deal theirs. The turn player's priority in
+  between allows no Summon or ability, so it is not offered as a window.
+  Auto-abilities triggered by any battle damage, breaks included, are placed
+  only after all of it (10.1.4.3).
+- Damage to a player (6.5.2.1, 6.5.3, 11.10.2): every point goes to the Damage
+  Zone first, then each revealed EX Burst resolves in the order dealt. EX
+  Bursts never use the stack and nobody can respond to them; auto-abilities
+  triggered by the damage or by an EX Burst are placed after the last one.
+- The End Phase allows no Summons or abilities (9.5.1.1), and Active/Draw have
+  no priority (9.1.1.2, 9.2.1.2), so these are not modelled as windows.
 - A holder whose only legal action is Pass passes automatically. Abilities
   marked `turn_only` are never offered to the non-turn player.
 
@@ -192,10 +228,9 @@ as priority actions, so they use their own dialog with the same **EX Burst**
 and **Pass** sections. Headless agents still receive `legal_actions()` in
 engine order.
 
-Not yet modelled: targets for Lua-scripted Summons/abilities are chosen on
-resolution rather than locked when played (CR 11.3.3, 11.6.5); a player orders
-their own simultaneous triggers only through `order_own_triggers`, not
-interactively; Limit Break, Warp/Priming, and many card-specific effects.
+Not yet modelled: the trigger-time check of a conditional auto-ability
+("When X, if Y", 11.8.13; scripts check the condition when it resolves);
+Limit Break, Warp/Priming, and many card-specific effects.
 Several starter-deck effects and damage-revealed EX Bursts are implemented as
 Lua scripts. EX Bursts resolve after the complete damage batch, in reveal order,
 without a response window. **Using EX Burst is optional** (CR ver.3.3 §§6.5.2.1,
@@ -464,11 +499,11 @@ of one of the legal actions.
   from Break Zone, cancel a Summon, with a "choose none" option when the card
   may be declined), **discards** from hand, **"you may" optional effects**,
   **EX Burst** triggering, **named Elements**, **which Backup to break on
-  overflow** and **how to divide damage**. A single legal option is applied
-  with no call (`stats["choices_forced"]`); the same retry / strict failure /
-  budget rules apply (`choices`, `choices_llm`). Seats without an LLM keep
-  their previous hooks. Not wired: trigger ordering (the engine has no choice
-  step for it yet, issue #16) and
+  overflow**, **how to divide damage** and **the order to put its own
+  auto-abilities on the stack** (CR 11.8.7, one pick at a time). A single
+  legal option is applied with no call (`stats["choices_forced"]`); the same
+  retry / strict failure / budget rules apply (`choices`, `choices_llm`).
+  Seats without an LLM keep their previous hooks. Not wired:
   `learning.harness.play_game` (does not attach).
 * **Seating.** `Game.play_out(agent)` drives both seats with one agent, so
   seat an LLM against another agent with
