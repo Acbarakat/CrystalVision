@@ -295,6 +295,7 @@ def test_every_selector_hook_is_shared_with_the_copy_not_copied():
         "job_selector",
         "effect_payment_selector",
         "hand_selector",
+        "trigger_order_selector",
     ):
         setattr(game, name, hooks.unused)
     game.apply(pay(game, PlayCard(0)))

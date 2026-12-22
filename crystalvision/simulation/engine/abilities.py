@@ -401,6 +401,8 @@ class DeclaredPick(NamedTuple):
 
     permanents: tuple[Permanent, ...] | None
     notify: bool = False  # a single "choose" that fires "when chosen" triggers
+    # A required "choose" (not "up to") found no legal target (CR 11.8.4).
+    unfulfilled: bool = False
 
 
 class TargetDeclaration:
@@ -443,8 +445,27 @@ class TargetDeclaration:
                     seen.append(permanent)
         return tuple(seen)
 
-    def record(self, permanents: tuple[Permanent, ...], notify: bool = False) -> None:
-        self.picks.append(DeclaredPick(tuple(permanents), notify))
+    def record(
+        self,
+        permanents: tuple[Permanent, ...],
+        notify: bool = False,
+        unfulfilled: bool = False,
+    ) -> None:
+        self.picks.append(DeclaredPick(tuple(permanents), notify, unfulfilled))
+
+    @property
+    def no_legal_target(self) -> bool:
+        """A required "choose" had no legal target, and nothing was chosen.
+
+        Such an auto-ability still triggers but is removed from the stack at
+        once, with all of its effects, and nobody can respond (CR 11.8.4).
+        "Choose up to N" is a legal choice of zero, so it never counts. A
+        choice that ran out of targets after an earlier pick (``count`` 2
+        with one legal Forward) does not count either.
+        """
+        return any(pick.unfulfilled for pick in self.picks) and not any(
+            pick.permanents is None or pick.permanents for pick in self.picks
+        )
 
     def translate(self, originals: dict[int, Permanent]) -> None:
         """Swap recorded copies for the real permanents (``id(copy)`` -> real).
@@ -458,7 +479,7 @@ class TargetDeclaration:
             if pick.permanents is None or any(p is None for p in real):
                 translated.append(DeclaredPick(None))
             else:
-                translated.append(DeclaredPick(real, pick.notify))
+                translated.append(DeclaredPick(real, pick.notify, pick.unfulfilled))
         self.picks = translated
         self.recording = False
 
@@ -1254,13 +1275,21 @@ class LuaEffectContext:
         return tuple(chosen)
 
     def _record_pick(
-        self, refs: tuple[PermanentRef, ...], notify: bool = False
+        self,
+        refs: tuple[PermanentRef, ...],
+        notify: bool = False,
+        unfulfilled: bool = False,
     ) -> None:
-        """While declaring: remember what was chosen, in call order."""
+        """While declaring: remember what was chosen, in call order.
+
+        ``unfulfilled``: a required choice found no legal target (11.8.4).
+        """
         declaration = self.declaration
         if declaration is not None and declaration.recording:
             declaration.record(
-                tuple(self.game.resolve_permanent(ref) for ref in refs), notify
+                tuple(self.game.resolve_permanent(ref) for ref in refs),
+                notify,
+                unfulfilled,
             )
 
     def _choose(self, refs: tuple[PermanentRef, ...]) -> LuaTarget | None:
@@ -1276,7 +1305,14 @@ class LuaEffectContext:
                 reference = self.game.ability_resolver.target_selector(
                     self.game, self.controller, self.source_card, legal
                 )
-            self._record_pick((reference,) if reference is not None else (), True)
+            # No legal target for a required "choose 1" (an "up to" choice,
+            # target_declinable, may pick none): 11.8.4.
+            self._record_pick(
+                (reference,) if reference is not None else (),
+                True,
+                unfulfilled=not legal
+                and not self.game.ability_resolver.target_declinable,
+            )
         if reference is None:
             return None
         permanent = self.game.resolve_permanent(reference)
@@ -1443,13 +1479,16 @@ class LuaEffectContext:
         """
         refs = self.target_candidates(spec)
         count = _spec_get(spec, "count")
-        max_count = max(0, int(count if count is not None else 1))
-        min_count = 0 if _spec_get(spec, "up_to") else max_count
-        max_count = min(max_count, len(refs))
+        up_to = bool(_spec_get(spec, "up_to"))
+        wanted = max(0, int(count if count is not None else 1))
+        min_count = 0 if up_to else wanted
+        max_count = min(wanted, len(refs))
         min_count = min(min_count, max_count)
         if max_count == 0:
             self.game.state.record(f"{source_label} - {effect}: no legal target")
-            self._record_pick(())
+            # "Choose up to N" can legally choose none; only a required
+            # choice makes an auto-ability removable (11.8.4).
+            self._record_pick((), unfulfilled=wanted > 0 and not up_to)
             return None
 
         budget = _spec_get(spec, "max_total_cost")
@@ -3514,12 +3553,14 @@ class AbilityResolver:
 
     The target selector is a seam for interactive choice. Its default picks the
     first legal target so simulations can run headlessly; a UI can provide a
-    selector that suspends for player input. Simultaneous triggers are stacked
-    turn-player first, then non-turn-player; within a controlling player,
-    triggers are currently collected in stable field order, but the player
-    should be able to order their own triggers (CR 11.8.7; pending engine
-    support for a choice step). Because the stack resolves LIFO, the order
-    a player places their triggers reverses for resolution.
+    selector that suspends for player input. Pending triggers are stacked
+    turn player's first, then non-turn player's, whatever event each came
+    from (CR 11.8.7). Within a controlling player they are collected in
+    stable field order; inside :meth:`Game.apply` the game's priority loop
+    asks ``Game.trigger_order_selector`` for that player's order and applies
+    it with :meth:`order_own_triggers` before placing them. Because the stack
+    resolves LIFO, the order a player places their triggers reverses for
+    resolution.
     """
 
     def __init__(self, target_selector: TargetSelector | None = None):
@@ -3819,9 +3860,16 @@ class AbilityResolver:
 
         Inside :meth:`Game.apply` they are left queued instead, so the game's
         priority loop places them on the stack where players may respond.
+        Elsewhere (direct engine calls) they resolve here, without priority:
+        stacked turn player's first, then non-turn player's (11.8.7), so the
+        non-turn player's resolve first.
         """
         if self.defer():
             return
+        turn = game.state.turn_player
+        self.stack = [item for item in self.stack if item.controller == turn] + [
+            item for item in self.stack if item.controller != turn
+        ]
         while self.stack:
             self.resolve_pending(game, self.stack.pop())
 

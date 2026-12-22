@@ -3,8 +3,9 @@
 While a card effect resolves, the engine asks the controlling player to
 choose through selector hooks on the ``Game``: targets, searched or played
 cards, discards, "you may" effects, Elements, EX Burst, which Backup to put
-into the Break Zone on overflow, how to divide damage, modes ("select 1 of
-the following"), a named Job, and how to pay a "you may pay" cost. By default these
+into the Break Zone on overflow, how to divide damage, the order to put your
+own auto-abilities on the stack (CR 11.8.7), modes ("select 1 of the
+following"), a named Job, and how to pay a "you may pay" cost. By default these
 are answered mechanically (first legal option). :func:`attach_choices`
 replaces the hooks for the seats an LLM controls: each question becomes a
 numbered list of the engine's legal options, the model answers
@@ -18,7 +19,13 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from ..engine.abilities import PermanentRef, plain_markup, sequential_target_selection
+from ..engine.abilities import (
+    EVENT_NAMES,
+    PendingAbility,
+    PermanentRef,
+    plain_markup,
+    sequential_target_selection,
+)
 from ..engine.cards import Card
 from ..engine.rules import Game
 from ..engine.state import Permanent
@@ -50,6 +57,12 @@ def permanent_option(game: Game, seat: int, ref: PermanentRef) -> str:
     permanent = game.resolve_permanent(ref)
     owner = "your" if ref.player == seat else "opponent's"
     return f"{owner} {ref.zone[:-1]}: {_permanent_summary(game, permanent)}"
+
+
+def trigger_option(item: PendingAbility) -> str:
+    """A pending auto-ability offered for placement: its card and trigger."""
+    event = EVENT_NAMES.get(type(item.event), "an event").replace("_", " ")
+    return f"auto-ability of {source_text(item.source)} (triggered by: {event})"
 
 
 def divisions(total_units: int, parts: int, limit: int = MAX_DIVISIONS):
@@ -101,6 +114,7 @@ class _Choices:
             ex_burst=game.ex_burst_selector,
             overflow=game.backup_overflow_selector,
             division=game.damage_division_selector,
+            trigger_order=game.trigger_order_selector,
             mode=game.mode_selector,
             job=game.job_selector,
             payment=game.effect_payment_selector,
@@ -129,6 +143,7 @@ class _Choices:
         game.ex_burst_selector = self.ex_burst
         game.backup_overflow_selector = self.overflow
         game.damage_division_selector = self.division
+        game.trigger_order_selector = self.trigger_order
         game.mode_selector = self.mode
         game.job_selector = self.job
         game.effect_payment_selector = self.payment
@@ -344,6 +359,28 @@ class _Choices:
         if index is None:
             return default()
         return [part * unit for part in splits[index]]
+
+    # -- stack ------------------------------------------------------------------
+    def trigger_order(self, game, controller, triggers):
+        """Placement order of the seat's own auto-abilities (CR 11.8.7)."""
+        prev = self.prev["trigger_order"]
+        if self.agent(controller) is None:
+            return prev(game, controller, triggers) if prev is not None else None
+        remaining = list(range(len(triggers)))
+        order: list[int] = []
+        while len(remaining) > 1:
+            options = [trigger_option(triggers[i]) for i in remaining]
+            index = self.ask(
+                controller,
+                "Put your triggered auto-abilities on the stack: choose the one "
+                "to place next (the stack resolves last in, first out, so the "
+                "one placed first resolves last)",
+                options,
+            )
+            if index is None:  # opt-in fallback: the rest in trigger order
+                break
+            order.append(remaining.pop(index))
+        return order + remaining
 
 
 def attach_choices(game: Game, agents: Sequence) -> None:
