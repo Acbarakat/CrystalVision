@@ -4932,7 +4932,8 @@ class AbilityResolver:
                     continue
                 for definition in TRIGGERED_ABILITIES.values():
                     if (
-                        definition.card_code == permanent.card.code
+                        definition.card_code
+                        in (permanent.card.code, permanent.card.rules_code)
                         and definition.trigger is type(event)
                         and (
                             not definition.trigger_source_only
@@ -5225,7 +5226,10 @@ def activated_actions(
 
         if None in scopes:
             for definition in ACTIVATED_ABILITIES.values():
-                if definition.card_code != source.card.code:
+                if definition.card_code not in (
+                    source.card.code,
+                    source.card.rules_code,
+                ):
                     continue
                 if definition.dull_source and (
                     source.dull or not _may_use_dull_ability(game, source, zone)
@@ -5505,7 +5509,12 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
         raise ValueError("The ability source cannot pay its dull cost")
     if dull_source and not _may_use_dull_ability(game, source, action.source.zone):
         raise ValueError("The ability source cannot use a dull-cost ability this turn")
-    if granted is None and source.card.code != action.ability_id.split(":")[0]:
+    # The id prefix is the script's code: the canonical card's for a reprint
+    # (issue #68), or the printing's own for a printing override.
+    if granted is None and action.ability_id.split(":")[0] not in (
+        source.card.code,
+        source.card.rules_code,
+    ):
         raise ValueError("The ability source no longer matches")
     if target_forwards:
         if action.target is None or action.target not in legal_targets(

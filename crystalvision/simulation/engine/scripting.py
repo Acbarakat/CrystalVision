@@ -38,6 +38,8 @@ from typing import Any, NamedTuple
 # GH#293 fix: GH#294's a3bda96 alone is not enough.
 from lupa import lua54 as lupa
 
+from .reprints import ReprintIndex, load_reprint_index
+
 log = logging.getLogger(__name__)
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "cards"
@@ -261,6 +263,9 @@ class CardScript:
     chooses_targets: bool = False  # source calls a ``ctx:choose_*`` target helper
     # Printed "<X> is also [Card Name (Y)] in all situations" (3-034H).
     also_named: tuple[str, ...] = ()
+    # A script filed under a reprint code that replaces the canonical
+    # card's script for that printing only (issue #68; see LuaCardRegistry).
+    printing_override: bool = False
 
     def __post_init__(self) -> None:
         if self.handlers is None:
@@ -357,10 +362,26 @@ def count_spec(table: Any) -> CountSpec | None:
 
 
 class LuaCardRegistry:
-    """Load and query the Lua card scripts."""
+    """Load and query the Lua card scripts.
 
-    def __init__(self, script_dir: Path | str | None = None) -> None:
+    Reprints (issue #68): a script is named after its card's canonical code
+    (the original printing). Every query (``get``, ``keywords``, ``handler``,
+    ``activated``, ``activations`` and the code-keyed tables) resolves a
+    reprint code to the canonical card's script, using a
+    :class:`~.reprints.ReprintIndex` that ``reload()`` rebuilds. A script
+    under a reprint code is rejected unless it sets
+    ``printing_override = true``: the rare printing whose text really
+    differs (document it in the script).
+    """
+
+    def __init__(
+        self,
+        script_dir: Path | str | None = None,
+        reprints: ReprintIndex | None = None,
+    ) -> None:
         self.script_dir = Path(script_dir) if script_dir else SCRIPT_DIR
+        # Fixed alias index (tests); None reads the card data on each reload.
+        self._fixed_reprints = reprints
         self._runtime = lupa.LuaRuntime(unpack_returned_tuples=True)
         # lupa <= 2.8 wrapper-slot workaround (lupa GH#293, GH#294). Lua drops
         # a dead Python-object wrapper from lupa's weak reference table before
@@ -401,13 +422,24 @@ class LuaCardRegistry:
         self._full_gc()
 
     def __len__(self) -> int:
+        """Number of script files loaded (reprint aliases not counted)."""
         return len(self._scripts)
 
     def __contains__(self, code: str) -> bool:
-        return code in self._scripts
+        """Whether ``code`` (any printing) has a script."""
+        return code in self._lookup
+
+    def canonical_code(self, code: str) -> str:
+        """The canonical card code of a printing code (itself if canonical)."""
+        return self.reprints.canonical_code(code)
 
     def reload(self) -> None:
-        """Re-read every script from disk (hot reload)."""
+        """Re-read every script and the reprint aliases from disk (hot reload)."""
+        reprints = (
+            self._fixed_reprints
+            if self._fixed_reprints is not None
+            else load_reprint_index()
+        )
         scripts: dict[str, CardScript] = {}
         if self.script_dir.is_dir():
             for path in sorted(self.script_dir.glob("*.lua")):
@@ -416,7 +448,27 @@ class LuaCardRegistry:
                     raise ScriptError(
                         f"Duplicate card script for {script.code}: {path.name}"
                     )
+                original = reprints.canonical_code(script.code)
+                if original != script.code and not script.printing_override:
+                    raise ScriptError(
+                        f"{path.name}: {script.code} is a reprint of {original}; "
+                        f"its script is {original}.lua (set printing_override "
+                        "= true only for a printing whose text differs)"
+                    )
+                if script.printing_override and original == script.code:
+                    raise ScriptError(
+                        f"{path.name}: printing_override is set but "
+                        f"{script.code} is not a reprint code"
+                    )
                 scripts[script.code] = script
+        # Every printing code -> its script: own script (canonical, or a
+        # printing override) first, else the canonical card's.
+        lookup = dict(scripts)
+        for printing, original in reprints.canonical.items():
+            if printing not in lookup and original in scripts:
+                lookup[printing] = scripts[original]
+        self.reprints = reprints
+        self._lookup = lookup
         # First ability per id, in the order activated_by_id reports.
         abilities_by_id: dict[str, LuaActivatedAbility] = {}
         for script in scripts.values():
@@ -446,7 +498,7 @@ class LuaCardRegistry:
         self._handler_choice = handler_choice
         # Cards with a state-triggered auto-ability (checked before priority).
         self.state_trigger_codes = frozenset(
-            code for code, script in scripts.items() if script.spec("state_trigger")
+            code for code, script in lookup.items() if script.spec("state_trigger")
         )
         # Read by the rules engine's break check: when no grant is negative,
         # printed power plus temporary bonus is a floor on current power.
@@ -461,7 +513,7 @@ class LuaCardRegistry:
         # "The Forwards forming a party with <this> gain First Strike."
         # (2-060C): code -> keywords its party members gain.
         self.party_keyword_grants: dict[str, frozenset[str]] = {}
-        for code, script in scripts.items():
+        for code, script in lookup.items():
             for key, table in (
                 ("forwards_lose_keywords", self.forward_keyword_losses),
                 ("party_grants", self.party_keyword_grants),
@@ -614,6 +666,7 @@ class LuaCardRegistry:
                 )
 
         also_named = tuple(str(name) for name in (result["also_named"] or {}).values())
+        printing_override = bool(result["printing_override"])
 
         return CardScript(
             code=code,
@@ -629,10 +682,12 @@ class LuaCardRegistry:
             damage_replacements=tuple(damage_replacements),
             chooses_targets=bool(_CHOOSES_TARGETS.search(source)),
             also_named=also_named,
+            printing_override=printing_override,
         )
 
     def get(self, code: str) -> CardScript | None:
-        return self._scripts.get(code)
+        """The script for ``code``: a reprint code gets its canonical card's."""
+        return self._lookup.get(code)
 
     def keywords(self, code: str) -> frozenset[str]:
         script = self.get(code)
