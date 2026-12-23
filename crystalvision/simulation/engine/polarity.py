@@ -215,7 +215,8 @@ def load_table() -> dict[str, dict]:
 def polarity_entry(source) -> dict | None:
     """The table entry of a card or permanent (None when it has none)."""
     card = getattr(source, "card", source)
-    code = getattr(card, "code", None)
+    # Keyed by script (canonical) code; a reprint shares its original's entry.
+    code = getattr(card, "rules_code", None) or getattr(card, "code", None)
     return load_table().get(code) if code else None
 
 

@@ -2999,7 +2999,8 @@ class Game:
         # Shipped Mime (1-173C) names an Element at Attack Phase start.
         source_members = [*self.active_player().forwards, *party]
         mime = next(
-            (member for member in source_members if member.card.code == "1-173C"),
+            # rules_code: a reprint of 1-173C is the same card (issue #68).
+            (member for member in source_members if member.card.rules_code == "1-173C"),
             None,
         )
         if mime is None:
