@@ -43,7 +43,7 @@ import numpy as np
 from ..envs.pettingzoo import opponent_hand_known
 from . import extended as ext
 from .features import FEATURE_NAMES
-from .harness import wilson
+from .harness import sub_decisions_record, wilson
 from .linear_q import LinearQAgent
 from .phase1_features import (
     ATTACK_ACTIONS,
@@ -449,6 +449,7 @@ def job(condition, arm, seed, phase0_w, args_dict):
         "arm": arm,
         "seed": seed,
         "reveal": reveal,
+        "sub_decisions": sub_decisions_record(),
         "init": args.init_provenance,
         "seconds": time.perf_counter() - start,
         "train_blocks": ext.blocks(train_results, args.block),
@@ -630,6 +631,7 @@ def main(argv=None) -> int:
     }
     meta = {
         "args": args_dict,
+        "sub_decisions": sub_decisions_record(),
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }

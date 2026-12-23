@@ -1,5 +1,13 @@
 # Phase 2 Option G: verified results (frozen snapshot self-play)
 
+> **Sub-decision mode.** Every result in this document was measured with
+> `SeededSelectors(mode="deterministic")` (first legal target, which is the
+> chooser's own permanent whenever both sides are legal; EX Burst and "you
+> may" always yes; effect discards take Hand index 0) and the env's seeded
+> random payment agent. Heuristic sub-decisions (#119) are opt-in and were not
+> used; see
+> [simulation.md](simulation.md#sub-decision-selectors-deterministic-random-heuristic-issue-119).
+
 **Answer first: no verified Option G benefit.** Under the
 pre-registered protocol in `docs/phase2-g-protocol.md` (written before
 any run, committed as `494e3fc`), training against the frozen

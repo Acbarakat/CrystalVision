@@ -1,5 +1,13 @@
 # Phase 0: engine harness and linear-Q baseline
 
+> **Sub-decision mode.** Every result in this document was measured with
+> `SeededSelectors(mode="deterministic")` (first legal target, which is the
+> chooser's own permanent whenever both sides are legal; EX Burst and "you
+> may" always yes; effect discards take Hand index 0) and the env's seeded
+> random payment agent. Heuristic sub-decisions (#119) are opt-in and were not
+> used; see
+> [simulation.md](simulation.md#sub-decision-selectors-deterministic-random-heuristic-issue-119).
+
 Phase 0 checks that a simple learner can beat `RandomAgent` on the engine
 before any bigger learning layer is built.
 
@@ -61,8 +69,10 @@ PYTHONPATH=. SDL_VIDEODRIVER=dummy python -m crystalvision.simulation.learning.e
     engine `HiddenZone.known_to`, `all` = everything). It never reads the deck order.
   * `selectors=SeededSelectors(seed, mode)`: explicit selectors for target choice,
     EX Burst, optional effects and effect discards. `"deterministic"` (the
-    recommended default) returns exactly what the engine defaults would.
-    `"random"` draws every choice from a seeded RNG.
+    default; every result here used it) returns exactly what the engine defaults
+    would. `"random"` draws every choice from a seeded RNG. `"heuristic"` (#119,
+    opt-in, per seat) aims harmful effects at the opponent; see
+    [simulation.md](simulation.md#sub-decision-selectors-deterministic-random-heuristic-issue-119).
   * `action_mode="base"`: exposes `Game.legal_actions()` without payment variants.
     The env pays for a chosen PlayCard or ActivateAbility with a seeded
     `RandomAgent.choose_payment`.
@@ -325,6 +335,8 @@ The 200 training games came to 5.5 MB in two files. To read the first entries:
   benchmark.
 * Payment, targets, EX Burst, optional effects and effect discards are all
   delegated, either to the seeded RandomAgent payment choice or to deterministic
-  selectors. The learner only picks base actions.
+  selectors. The learner only picks base actions. The deterministic target
+  default picks the chooser's own permanent whenever both sides are legal (#119);
+  the opt-in `"heuristic"` mode fixes that without changing these results.
 * The features are action-type heavy (21 dims), and the card identity is not
   encoded.

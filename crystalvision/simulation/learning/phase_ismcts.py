@@ -63,7 +63,7 @@ from . import ismcts
 from . import phase1 as p1
 from . import phase2g as g
 from . import phase_td as td
-from .harness import wilson
+from .harness import sub_decisions_record, wilson
 from .policies import RandomPolicy
 
 TRACK = "separate_ismcts"
@@ -1077,6 +1077,7 @@ def main(argv=None) -> int:
         "matchup": MATCHUP,
         "information_model": INFORMATION_MODEL,
         "holdout_space": FINAL_SPACE,
+        "sub_decisions": sub_decisions_record(),
         "holdout_opponent_seeds": list(range(args.opponent_seeds)),
         "snapshot_games_per_order": args.snapshot_games_per_order,
         "random_games_per_order": args.random_games_per_order,

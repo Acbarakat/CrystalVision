@@ -35,7 +35,7 @@ import numpy as np
 from . import extended as ext
 from . import phase1 as p1
 from . import phase2g as g
-from .harness import wilson
+from .harness import sub_decisions_record, wilson
 
 CONDITIONS = g.CONDITIONS
 ARMS = g.ARMS
@@ -666,6 +666,7 @@ def main(argv=None) -> int:
         "train_space": TRAIN_SPACE,
         "check_space": CHECK_SPACE,
         "holdout_space": FINAL_SPACE,
+        "sub_decisions": sub_decisions_record(),
         "games": args.games,
         "block": args.block,
         "check_games_per_order": args.check_games,

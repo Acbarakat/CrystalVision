@@ -1,0 +1,1424 @@
+{
+ "1-003C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-004C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-008C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-009C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-010C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-012R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-013H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-015L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-018L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-019C": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-021H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-022R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-023R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-028R": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-031C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-032C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-035C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-038R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-039C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-041L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-043H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-047R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-049C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-052R": {
+  "kinds": [
+   "backup",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-058L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-059R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-061R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-063H": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-064R": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-065C": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-067R": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-074R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-078C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-082R": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-084H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-085R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful",
+  "reviewed": "Divides damage among the chosen Forwards."
+ },
+ "1-088C": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "harmful"
+ },
+ "1-090R": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "mixed",
+  "reviewed": "Own Backups are bounced as a cost-like reset."
+ },
+ "1-094R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-102H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful",
+  "reviewed": "Chooses an opposing Forward to copy; no own choice."
+ },
+ "1-104H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "mixed",
+  "reviewed": "Own Forward gets +5000 power, then is broken."
+ },
+ "1-106C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-108H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-110C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial",
+  "reviewed": "Own Forward is dulled to gain break protection."
+ },
+ "1-112R": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "harmful"
+ },
+ "1-114R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-115C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-117R": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "harmful"
+ },
+ "1-118R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-120C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-121C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-123R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-124R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-125R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-127H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-129C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-130C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-131R": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "harmful"
+ },
+ "1-132C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-133C": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "none",
+  "reviewed": "Chooses a Break Zone card, not a field permanent."
+ },
+ "1-136C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-137R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-140C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-141L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-142R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-143C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-145C": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-146H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-149H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-157C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "mixed",
+  "reviewed": "Own Forward is returned to hand as a cost-like reset."
+ },
+ "1-161C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-170C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-176H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-178R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-182L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-186L": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "harmful"
+ },
+ "1-187S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful",
+  "reviewed": "Climhazzard deals damage; the +power is on the attacked Forward."
+ },
+ "1-189S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-190S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-191S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-192S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-193S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-194S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-199S": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-200S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "1-207S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-210S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-211S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-212S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "1-216S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "mixed",
+  "reviewed": "Attack buffs an own Forward; the Special Ability hurts."
+ },
+ "2-001H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-002C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-005C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-006R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-007L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-008C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-009R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-011L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-012R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-014H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-015H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-016R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-019R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-020C": {
+  "kinds": [
+   "character",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-021C": {
+  "kinds": [
+   "character",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-027C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-028C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-030H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-040C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-042R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-045C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-046R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-047L": {
+  "kinds": [
+   "backup",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-049H": {
+  "kinds": [
+   "backup",
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-051L": {
+  "kinds": [
+   "backup",
+   "character",
+   "forward"
+  ],
+  "polarity": "beneficial",
+  "reviewed": "Own Forward is activated; own Backup is bounced."
+ },
+ "2-052C": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-055H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-056C": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "harmful"
+ },
+ "2-058C": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-062C": {
+  "kinds": [
+   "character",
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-065L": {
+  "kinds": [
+   "backup",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-068R": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-069C": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-077L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-078R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-082C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-083C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-086C": {
+  "kinds": [
+   "character",
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-089C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-092C": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-093H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "mixed",
+  "reviewed": "Chooses one own and one opposing Forward."
+ },
+ "2-095R": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "none",
+  "reviewed": "Chooses a Break Zone card, not a field permanent."
+ },
+ "2-097H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-098L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-099L": {
+  "kinds": [
+   "backup",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-102C": {
+  "kinds": [
+   "character",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-108C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-109H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-111C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-115C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-116R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-117R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-122R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-125C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-130C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-133R": {
+  "kinds": [
+   "character",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-135H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-139C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-144C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "2-145L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-146H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "2-148H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-001C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-002R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-003R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-004H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-005C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-006R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-008C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-009C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-012L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "none",
+  "reviewed": "Mode/option choice only; buffs are not chosen targets."
+ },
+ "3-013R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-014C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-015R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-016H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful",
+  "reviewed": "Divides damage among opposing Forwards."
+ },
+ "3-017L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-018C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-021C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-022H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-023C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-024R": {
+  "kinds": [
+   "backup",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-027R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-028C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-030L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-031R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-032R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-033L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-035R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-036H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-043C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "mixed",
+  "reviewed": "Own-side removal paid for by putting the source away."
+ },
+ "3-047C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-051R": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-058C": {
+  "kinds": [
+   "backup"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-061R": {
+  "kinds": [
+   "backup",
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-062C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-063H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-066R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-067R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "mixed",
+  "reviewed": "Own Forward is returned to hand as a cost-like reset."
+ },
+ "3-071H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-073C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-074R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-076R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-078H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-080R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-082R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-083C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-085C": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-090C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-092L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-099R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-100L": {
+  "kinds": [
+   "character"
+  ],
+  "polarity": "none",
+  "reviewed": "Affects all Characters; no target choice."
+ },
+ "3-102R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-103H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-105C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-106C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-107C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-109C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-110R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-113R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-115C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-116C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-117C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-118H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-119L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-121C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-124R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-128C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-129L": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "none",
+  "reviewed": "Affects all own Forwards; no target choice."
+ },
+ "3-130R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "none",
+  "reviewed": "Affects all opposing Forwards; no target choice."
+ },
+ "3-131H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-132R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-133C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-135H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-138H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-140R": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "beneficial"
+ },
+ "3-141C": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-142H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-146H": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "none",
+  "reviewed": "Mode choice only."
+ },
+ "3-149S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-151S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "harmful"
+ },
+ "3-154S": {
+  "kinds": [
+   "forward"
+  ],
+  "polarity": "none",
+  "reviewed": "Mode choice only."
+ }
+}

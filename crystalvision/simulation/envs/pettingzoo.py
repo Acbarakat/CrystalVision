@@ -60,9 +60,11 @@ from pettingzoo.utils.agent_selector import AgentSelector
 import random
 from dataclasses import dataclass
 
+from ..engine import heuristics
 from ..engine.agents import RandomAgent
+from ..engine.heuristics import HeuristicPaymentAgent
 from ..engine.cards import Card
-from ..engine.abilities import ActivateAbility
+from ..engine.abilities import ActivateAbility, sequential_target_selection
 from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
 from ..engine.rules import Game, GameRules
 from ..engine.state import Phase
@@ -79,7 +81,17 @@ PLAYERS = ("player_0", "player_1")
 
 ACTION_MODES = ("payment", "base")
 OBSERVATION_TYPES = ("summary", "info_set")
-SELECTOR_MODES = ("deterministic", "random")
+SELECTOR_MODES = ("deterministic", "random", "heuristic")
+PAYMENT_MODES = ("random", "heuristic")
+# Per-seat sub-decision policies (``SeededSelectors.from_spec``): what a seat
+# does for in-resolution choices and for paying costs.
+SUB_DECISION_SPECS = {
+    "deterministic": ("deterministic", "random"),
+    "random": ("random", "random"),
+    "heuristic": ("heuristic", "heuristic"),
+    "heuristic-targets": ("heuristic", "random"),
+    "heuristic-payments": ("deterministic", "heuristic"),
+}
 
 
 @dataclass(frozen=True)
@@ -122,6 +134,26 @@ class PartyDeclare:
     forward_indices: tuple[int, ...]
 
 
+def _per_seat(value, default: str, allowed: tuple[str, ...], what: str) -> tuple:
+    """``value`` (None, one mode, a ``{seat: mode}`` mapping or a pair) per seat."""
+    if value is None:
+        modes = [default, default]
+    elif isinstance(value, str):
+        modes = [value, value]
+    elif isinstance(value, Mapping):
+        modes = [default, default]
+        for seat, mode in value.items():
+            modes[_seat(int(seat), what)] = mode
+    else:
+        modes = list(value)
+        if len(modes) != 2:
+            raise ValueError(f"{what} needs one mode per seat, got {value!r}")
+    for mode in modes:
+        if mode not in allowed:
+            raise ValueError(f"{what} must be one of {allowed}, got {mode!r}")
+    return tuple(modes)
+
+
 class SeededSelectors:
     """Explicit seeded choices for decisions made while effects resolve.
 
@@ -129,39 +161,113 @@ class SeededSelectors:
     target, always use EX Burst, always accept optional effects, discard
     the first hand card), so games are reproducible from the game seed
     alone. ``mode="random"`` draws every choice from ``random.Random(seed)``.
-    Both seats share one instance; each call is a pure function of the
-    game state and this selector's RNG.
+    ``mode="heuristic"`` (issue #119) aims harmful effects at the opponent and
+    beneficial ones at the chooser's own permanents, discards the cheapest
+    card and declines a harmful EX Burst / "you may" that could only hit its
+    own cards (``engine.heuristics``); ties use the same seeded RNG.
+
+    The policy belongs to the player, not the env: ``seat_modes`` maps a seat
+    to its mode (``{1: "heuristic"}``, or a pair) and ``mode`` is the default
+    for every seat not listed. ``payment_modes`` does the same for paying
+    costs ("random" is the env's default seeded :class:`RandomAgent`;
+    "heuristic" is :class:`HeuristicPaymentAgent`). Both seats share one
+    instance; each call is a pure function of the game state and this
+    selector's RNG. The "deterministic" and "random" behaviour, and the
+    default payment agent, are unchanged by the heuristic modes.
     """
 
-    def __init__(self, seed: int | None = None, mode: str = "deterministic"):
+    def __init__(
+        self,
+        seed: int | None = None,
+        mode: str = "deterministic",
+        seat_modes=None,
+        payment_modes=None,
+    ):
         if mode not in SELECTOR_MODES:
             raise ValueError(f"mode must be one of {SELECTOR_MODES}, got {mode!r}")
         self.mode = mode
+        self.seat_modes = _per_seat(seat_modes, mode, SELECTOR_MODES, "seat_modes")
+        self.payment_modes = _per_seat(
+            payment_modes, "random", PAYMENT_MODES, "payment_modes"
+        )
         self.seed = seed
         self.rng = random.Random(seed)
+
+    @classmethod
+    def from_spec(cls, seed: int | None, spec=None) -> SeededSelectors:
+        """Selectors for a sub-decision ``spec`` (None: the defaults).
+
+        ``spec`` is a key of :data:`SUB_DECISION_SPECS` for both seats, a
+        ``{seat: key}`` mapping (unlisted seats stay "deterministic"), or a
+        ``(key, key)`` pair.
+        """
+        keys = _per_seat(spec, "deterministic", tuple(SUB_DECISION_SPECS), "spec")
+        return cls(
+            seed,
+            seat_modes=[SUB_DECISION_SPECS[key][0] for key in keys],
+            payment_modes=[SUB_DECISION_SPECS[key][1] for key in keys],
+        )
+
+    @property
+    def needs_reseed(self) -> bool:
+        """True when a seat draws from the RNG (reseeded from each game seed)."""
+        return any(mode in ("random", "heuristic") for mode in self.seat_modes)
+
+    @property
+    def uses_heuristic(self) -> bool:
+        return "heuristic" in self.seat_modes
+
+    def describe(self) -> dict:
+        """The sub-decision policy per seat, for result / run metadata."""
+        return {
+            "targets": list(self.seat_modes),
+            "payments": list(self.payment_modes),
+        }
 
     def reseed(self, seed: int | None) -> None:
         self.seed = seed
         self.rng = random.Random(seed)
 
-    def target(self, _game, _controller, _source, targets):
+    def target(self, game, controller, source, targets):
         if not targets:
             return None
-        if self.mode == "deterministic":
+        mode = self.seat_modes[controller]
+        if mode == "deterministic":
             return targets[0]
+        if mode == "heuristic":
+            return heuristics.pick_target(game, controller, source, targets, self.rng)
         return self.rng.choice(targets)
 
-    def ex_burst(self, _game, _player, _card) -> bool:
-        return True if self.mode == "deterministic" else self.rng.random() < 0.5
+    def multi_target(self, game, controller, source, refs, min_count, max_count):
+        """Multi-target chooser, installed only when a seat is heuristic."""
+        if self.seat_modes[controller] == "heuristic":
+            return heuristics.pick_targets(
+                game, controller, source, refs, min_count, max_count, self.rng
+            )
+        return sequential_target_selection(
+            game, controller, source, refs, min_count, max_count
+        )
 
-    def optional(self, _game, _player, _source) -> bool:
-        return True if self.mode == "deterministic" else self.rng.random() < 0.5
+    def ex_burst(self, game, player, card) -> bool:
+        mode = self.seat_modes[player]
+        if mode == "heuristic":
+            return heuristics.use_ex_burst(game, player, card)
+        return True if mode == "deterministic" else self.rng.random() < 0.5
 
-    def discard(self, _game, _player, hand) -> int | None:
+    def optional(self, game, player, source) -> bool:
+        mode = self.seat_modes[player]
+        if mode == "heuristic":
+            return heuristics.accept_optional(game, player, source)
+        return True if mode == "deterministic" else self.rng.random() < 0.5
+
+    def discard(self, game, player, hand) -> int | None:
         if not hand:
             return None
-        if self.mode == "deterministic":
+        mode = self.seat_modes[player]
+        if mode == "deterministic":
             return 0
+        if mode == "heuristic":
+            return heuristics.pick_discard(game, player, hand, self.rng)
         return self.rng.randrange(len(hand))
 
     def game_kwargs(self) -> dict:
@@ -172,6 +278,35 @@ class SeededSelectors:
             "optional_selector": self.optional,
             "discard_selector": self.discard,
         }
+
+    def install(self, game) -> None:
+        """Wire these selectors into an existing ``Game`` (after its UI/agents)."""
+        game.ability_resolver.target_selector = self.target
+        game.ex_burst_selector = self.ex_burst
+        game.optional_selector = self.optional
+        game.discard_selector = self.discard
+        self.install_multi_target(game)
+
+    def install_multi_target(self, game) -> None:
+        """Multi-target choices follow the heuristic rule (heuristic seats only).
+
+        Left unset otherwise, so "deterministic" / "random" games keep the
+        engine's own sequential default exactly.
+        """
+        if self.uses_heuristic:
+            game.ability_resolver.multi_target_selector = self.multi_target
+
+    def make_payment_agent(self, seed: int | None):
+        """The env payment agent for these ``payment_modes`` (seeded)."""
+        if all(mode == "random" for mode in self.payment_modes):
+            return RandomAgent(seed)
+        agents = [
+            HeuristicPaymentAgent(seed) if mode == "heuristic" else RandomAgent(seed)
+            for mode in self.payment_modes
+        ]
+        if all(mode == "heuristic" for mode in self.payment_modes):
+            return agents[0]
+        return heuristics.SeatPayments(agents)
 
 
 _PHASES = tuple(Phase)
@@ -379,7 +514,7 @@ class FFTCGAECEnv(AECEnv):
         sequential_discards: bool = True,
         sequential_parties: bool = True,
         first_player: int = 0,
-        payment_agent: RandomAgent | None = None,
+        payment_agent=None,
         mulligan_agent=None,
     ) -> None:
         super().__init__()
@@ -515,11 +650,15 @@ class FFTCGAECEnv(AECEnv):
 
         selector_kwargs = {}
         if self.selectors is not None:
-            if self.selectors.mode == "random":
+            if self.selectors.needs_reseed:
                 self.selectors.reseed(self.seed)
             selector_kwargs = self.selectors.game_kwargs()
         if self._own_payment_agent:
-            self.payment_agent = RandomAgent(self.seed)
+            self.payment_agent = (
+                self.selectors.make_payment_agent(self.seed)
+                if self.selectors is not None
+                else RandomAgent(self.seed)
+            )
         self._picked_discards = []
         self._party_pick = None
         self._party_options = []
@@ -533,6 +672,8 @@ class FFTCGAECEnv(AECEnv):
             auto_start=self.mulligan_agent is None,
             **selector_kwargs,
         )
+        if self.selectors is not None:
+            self.selectors.install_multi_target(self.game)
         if self.mulligan_agent is not None:
             self.game.offer_mulligans(self.mulligan_agent)
             self.game.start()
