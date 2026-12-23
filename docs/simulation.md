@@ -391,6 +391,17 @@ The pre-registered A/B of the heuristics on fresh seeds is
 [phase-subdecisions-protocol.md](phase-subdecisions-protocol.md) with its results in
 [phase-subdecisions-results.md](phase-subdecisions-results.md).
 
+### Benchmark ladder (issue #120)
+
+`crystalvision/simulation/learning/ladder.py` is a rated, paired evaluation pool
+of frozen players (`RandomPolicy`, the BD init, the committed snapshot under
+deterministic and heuristic sub-decisions, ISMCTS at 10 / 25 / 50 iterations).
+One command plays only the pairings not cached yet and rebuilds a table with
+Bradley-Terry / Elo ratings and bootstrap CIs, the full win-rate matrix, seat
+and per-condition splits, mirror calibration and the verified-order check. How
+to run it, add a player, its cost, and the rule that claims come from the
+held-out seed block: [benchmark-ladder.md](benchmark-ladder.md).
+
 ### Visibility: reveal modes forget / persist / all (issue #19)
 
 Every board surface draws for one `viewer` (a seat index) in one reveal
