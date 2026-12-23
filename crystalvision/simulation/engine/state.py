@@ -177,6 +177,26 @@ class Permanent:
     granted_abilities: list[GrantedAbility] = field(
         default_factory=list, compare=False, repr=False
     )
+    # Opus II temporary effects (each lists an applied-effect row and is
+    # cleared in the end-of-turn cleanup of its expiry turn):
+    # keyword -> turn it is lost ("loses Haste until the end of the turn").
+    lost_keywords: dict[str, int] = field(default_factory=dict)
+    # Element -> expiry turn: "cannot be chosen by Summons or abilities of the
+    # named Element" (2-023H Rubicante).
+    unselectable_elements: dict[str, int] = field(default_factory=dict)
+    # (turn, amount): "reduce the next damage dealt to it this turn by N".
+    next_damage_reduction: list[tuple[int, int]] = field(default_factory=list)
+    # Element / Job -> expiry turn: "gains the named Element/Job" (added).
+    temporary_elements: dict[str, int] = field(default_factory=dict)
+    temporary_jobs: dict[str, int] = field(default_factory=dict)
+    # "becomes the named Job until the end of the turn" (replaces its Jobs).
+    named_job: str | None = None
+    named_job_turn: int | None = None
+    # Turn on which its power is doubled (2-103H Kain) and, once that turn's
+    # Main Phase 1 begins, the field cards whose continuous power grants
+    # predate the doubling (later grants and bonuses are added after it).
+    power_double_turn: int | None = None
+    power_double_sources: list | None = field(default=None, compare=False, repr=False)
     # Provenance of temporary applied effects (issue #69), appended where
     # they are applied and pruned with the fields they describe. The fields
     # above stay authoritative; records only say who applied what.

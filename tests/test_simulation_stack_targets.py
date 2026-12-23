@@ -14,6 +14,7 @@ respond with a power boost that resolves first and saves the Forward.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 
 from crystalvision.simulation.engine.abilities import ActivateAbility
@@ -262,6 +263,42 @@ def test_selectors_are_shown_the_real_game_while_declaring():
     game.ability_resolver.target_selector = selector
     game.apply(pay(game, PlayCard(0)))
     assert seen == [game]  # the real game and its real permanents
+    assert game.state.stack[0].targets == (victim,)
+
+
+def test_every_selector_hook_is_shared_with_the_copy_not_copied():
+    """LLM/UI hooks are bound methods of objects holding locks or clients."""
+    game, me, them, victim, decoy = setup()
+
+    class Hooks:
+        def __init__(self):
+            self.lock = threading.RLock()  # cannot be deep-copied
+
+        def target(self, seen_game, _controller, _source, refs):
+            return next(r for r in refs if seen_game.resolve_permanent(r) is victim)
+
+        def unused(self, *_args):
+            raise AssertionError("not asked while declaring Ifrit")
+
+    hooks = Hooks()
+    game.ability_resolver.target_selector = hooks.target
+    game.ability_resolver.multi_target_selector = hooks.unused
+    for name in (
+        "ex_burst_selector",
+        "discard_selector",
+        "optional_selector",
+        "element_selector",
+        "backup_overflow_selector",
+        "search_choice_selector",
+        "damage_division_selector",
+        "mode_selector",
+        "job_selector",
+        "effect_payment_selector",
+        "hand_selector",
+        "trigger_order_selector",
+    ):
+        setattr(game, name, hooks.unused)
+    game.apply(pay(game, PlayCard(0)))
     assert game.state.stack[0].targets == (victim,)
 
 

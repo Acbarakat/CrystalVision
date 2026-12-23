@@ -47,6 +47,9 @@ class PaymentSpec:
     excluded_backup: int | None = None
     special_discard_code: str | None = None
     special_discard_name: str | None = None
+    # "You may use <this>'s special ability by discarding an Earth Summon
+    # instead" (2-094H): (card type, element) also accepted for the discard.
+    special_discard_alt: tuple[str | None, str | None] | None = None
     sacrifice_backup: bool = False
     # Generic "discard 1 card from your hand" cost.
     discard_cost: bool = False
