@@ -417,6 +417,57 @@ hands: the viewer's own hand is always shown. The CLI text output
 (`Game.render()`) prints counts only. Not safe: anything in "all", and
 `GameState.log` read raw.
 
+### Table layout and player metrics (pygame board)
+
+The board is purely presentational: none of this changes the game, the log
+or any observation. Seat 0 is drawn at the bottom, seat 1 at the top; each
+seat's half, from the outer edge in, is the **nameplate row**, **Hand**,
+**Backups / Forwards / Monsters** rows, then the **Damage Zone** (left) and the
+**Deck** and **Break Zone** piles (right) beside the centre bar.
+
+- **Nameplates.** An avatar badge (seat number; gold for the viewer's seat,
+  red for the other), `Player N - name`, and, for the seat whose turn it is,
+  a `TURN` badge, a brighter plate and a brighter half of the mat (the fx
+  director's glow is layered on top in the window).
+- **Metric chips** to the right of each nameplate (as many as fit):
+  `Hand n`, `DMG taken/limit (k left)`, `EX burst/deck pct` (own seat only),
+  `CP active/total Backups`, `Deck n`, `Break n`. The Damage row also draws
+  one pip per damage point (filled = taken, red for the lethal one) and
+  `k to lose`; the limit and the Backup slot count come from the game's
+  `GameRules` (`damage_to_lose`, `max_backups`).
+- **Zone labels and counters.** `Hand (n)` beside the hand, a count under each
+  field row label (`Backups 2/5`), `Damage (n)`, `Deck (n)` (amber at 10 or
+  fewer cards, red at 5 or fewer) and `Break (n)`. Piles show a stack depth
+  hint (up to three offset edges, one per ~10 cards) and an outline when
+  empty.
+- **Hand overflow.** Hand cards overlap by a fixed sliver when roomy and
+  squeeze (down to 8 px of each card) so a large hand always stays on screen
+  and every card stays hoverable; the later (topmost) card wins where cards
+  overlap, and the hovered card lifts clear.
+- **Header.** One status line on the centre bar built by
+  `engine.metrics.turn_header`: `Turn N - <owner>'s turn - <phase>[ / <attack
+  step>] [- priority: X] [- stack N] [- result]`, using the same labels as the
+  phase tracker chips (`engine.metrics.PHASE_ORDER` / `STEP_LABELS`). In the
+  interactive UI it shrinks to stay clear of the tracker.
+
+**What the metrics may show.** `crystalvision/simulation/engine/metrics.py`
+derives every number from what the viewer is allowed to know:
+
+- Zone sizes, damage taken / left and Backup CP (an un-dulled Backup makes 1
+  CP; CP from discarding is not counted, and the engine keeps no per-turn
+  "CP generated" total, so none is shown) are public.
+- **EX Burst odds** are `EX Bursts left in your Main Deck / cards left in your
+  Main Deck`, shown only to the deck's owner (and for both seats in the
+  explicit `--reveal=all` debug mode). A player knows their own deck list and
+  every card that has left it, so the count is theirs to know; it is also the
+  chance the next Damage card is an EX Burst. Only a count is derived: no
+  card identity or order is read into the frame (a test reorders both decks
+  and swaps the opponent's EX Bursts and checks the frame is pixel-identical),
+  and the opponent's deck composition is never drawn.
+
+Optional playmat skins are not implemented (the mat is a plain colour; no new
+assets).
+
 ### Visual effects in the pygame window
 
 `crystalvision.simulation.engine.fx.FxDirector` adds motion and status cues

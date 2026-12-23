@@ -15,6 +15,15 @@ from pettingzoo.classic.rlcard_envs.rlcard_utils import (
     get_image,
 )
 
+from .engine.metrics import (
+    DEFAULT_DAMAGE_TO_LOSE,
+    DEFAULT_MAX_BACKUPS,
+    SeatMetrics,
+    ex_burst_text,
+    seat_metrics,
+    turn_header,
+)
+
 
 class CardView(Protocol):
     """Read-only view of a card needed for rendering."""
@@ -285,6 +294,18 @@ def visible_log_entries(
     return safe
 
 
+BG_COLOR = (7, 99, 36)
+# The side whose turn it is gets a slightly brighter mat (visual only).
+ACTIVE_SIDE_COLOR = (13, 118, 48)
+GOLD = (255, 214, 102)
+RED = (255, 120, 100)
+
+HAND_X = 56  # first Hand card (after the zone label)
+HAND_CARD_HEIGHT = 84
+MIN_HAND_STEP = 8
+HAND_OVERLAP = 12  # pixels of each Hand card the next one covers
+
+
 class FFTCGRender:
     """Pygame renderer for FFTCG game states.
 
@@ -341,6 +362,14 @@ class FFTCGRender:
         # Cards drawn after the rest of the board (lifted / moving ones).
         self._deferred: list = []
         self._lift_rect: pygame.Rect | None = None
+        # Rule limits shown on the table (damage to lose, Backup slots); the
+        # engine wrapper points ``rules`` at the game's ``GameRules`` so the
+        # numbers follow it. Defaults are the CR v3.3 values.
+        self.rules: Any = None
+        # Pixels at the right of the centre bar kept free for another widget
+        # (the interactive UI's phase tracker); the header text shrinks to fit.
+        self.header_reserve = 0
+        self.last_metrics: list[SeatMetrics] = []
         self.hover_preview = True
         self.preview_height: int | None = None
         self.last_preview_rect: pygame.Rect | None = None
@@ -1626,35 +1655,22 @@ class FFTCGRender:
         self._state = state
         self._power_of = power_of
         self._applied_effects = applied_effects
-        bg_color = (7, 99, 36)
-        white = (255, 255, 255)
-        self.screen.fill(bg_color)
+        self.screen.fill(BG_COLOR)
+        self._paint_side_tint(state)
         pygame.draw.line(
             self.screen,
-            white,
+            (255, 255, 255),
             (0, self.screen_height // 2),
             (self.screen_width, self.screen_height // 2),
         )
 
+        self.last_metrics = []
         for i, player in enumerate(state.players):
             self.render_engine_player(i, player, state, power_of)
 
-        header = f"Turn {state.turn} - {state.phase.value}"
-        if state.step is not None:
-            header += f" - {state.step.value}"
-        priority = getattr(state, "response_player", None)
-        if priority is not None and state.winner is None:
-            header += f" - priority: {state.players[priority].name}"
-        stack = getattr(state, "stack", None)
-        if stack:
-            header += f" - stack {len(stack)}"
-        if state.winner is not None:
-            header += f" - {state.players[state.winner].name} wins"
-        elif state.draw:
-            header += " - Draw"
         header_box = pygame.Rect(0, self.screen_height // 2 - 20, self.screen_width, 40)
         pygame.draw.rect(self.screen, (10, 35, 28), header_box)
-        self.blit_text(header, 16, header_box.y + 8, size=22, color=(245, 220, 150))
+        self._draw_header(turn_header(state), header_box)
         deferred, self._deferred = self._deferred, []
         for draw in deferred:
             draw()
@@ -1753,29 +1769,216 @@ class FFTCGRender:
         """Where Summons/abilities on the stack are drawn (the centre bar)."""
         return (self.screen_width // 2, self.screen_height // 2)
 
-    def render_engine_player(self, i: int, player, state, power_of=None) -> None:
-        marker = "  <- turn" if state.turn_player == i else ""
-        self.blit_text(
-            f"Player {i + 1} - {player.name}{marker}",
-            20,
-            self._row_y(i, 6, 30),
-            size=28,
+    # ------------------------------------------------------------------
+    # Table presentation (issue #114): nameplates, metrics, zone labels
+    # ------------------------------------------------------------------
+    @property
+    def damage_to_lose(self) -> int:
+        return getattr(self.rules, "damage_to_lose", DEFAULT_DAMAGE_TO_LOSE)
+
+    @property
+    def max_backups(self) -> int:
+        return getattr(self.rules, "max_backups", DEFAULT_MAX_BACKUPS)
+
+    def _seat_accent(self, seat: int) -> tuple[int, int, int]:
+        """Gold for the viewer's own seat (seat 0 when none), red for others."""
+        mine = 0 if self.viewer is None else self.viewer
+        return GOLD if seat == mine else RED
+
+    def _paint_side_tint(self, state) -> None:
+        """Brighten the half of the table whose turn it is (seat 0 is bottom)."""
+        if state.winner is not None or state.draw:
+            return
+        half = self.screen_height // 2
+        top = half if state.turn_player == 0 else 0
+        pygame.draw.rect(
+            self.screen, ACTIVE_SIDE_COLOR, (0, top, self.screen_width, half)
         )
 
-        # Hand
-        y = self._row_y(i, 42, 84)
-        x = 20
+    def _draw_header(self, text: str, box: pygame.Rect) -> None:
+        """Centre-bar status line, shrunk to fit beside any reserved widget."""
+        room = max(40, box.width - 32 - self.header_reserve)
+        size = 22
+        font = self.get_font(os.path.join("font", "Minecraft.ttf"), size)
+        while size > 12 and font.size(text)[0] > room:
+            size -= 2
+            font = self.get_font(os.path.join("font", "Minecraft.ttf"), size)
+        while len(text) > 4 and font.size(text)[0] > room:
+            text = text[: max(1, len(text) - 4)].rstrip() + "..."
+        self.blit_text(
+            text, 16, box.y + (box.height - font.size(text)[1]) // 2, size, GOLD
+        )
+
+    def _metric_chips(self, metrics: SeatMetrics) -> list[tuple[str, tuple]]:
+        """``(text, color)`` chips for a nameplate, most important first."""
+        chips = [(f"Hand {metrics.hand}", (225, 232, 240))]
+        left = metrics.damage_left
+        danger = left <= 2
+        chips.append(
+            (
+                f"DMG {metrics.damage}/{metrics.damage_to_lose} ({left} left)",
+                (255, 140, 120) if danger else (255, 205, 150),
+            )
+        )
+        ex = ex_burst_text(metrics)
+        if ex is not None:
+            chips.append((ex, (255, 224, 130)))
+        chips.append(
+            (
+                f"CP {metrics.cp_ready}/{metrics.backups_total}",
+                (160, 225, 255),
+            )
+        )
+        chips.append((f"Deck {metrics.deck}", (200, 210, 200)))
+        chips.append((f"Break {metrics.break_zone}", (200, 210, 200)))
+        return chips
+
+    def _draw_nameplate(self, i: int, player, state, metrics: SeatMetrics) -> None:
+        """Avatar, name, TURN badge and metric chips for one seat."""
+        y = self._row_y(i, 6, 30)
+        accent = self._seat_accent(i)
+        active = state.turn_player == i and state.winner is None and not state.draw
+        screen = self.screen
+        font_name = os.path.join("font", "Minecraft.ttf")
+        name_font = self.get_font(font_name, 22)
+        label = f"Player {i + 1} - {player.name}"
+        label_w = name_font.size(label)[0]
+
+        plate = pygame.Rect(10, y, 12 + 30 + label_w + 12, 30)
+        if active:
+            badge_font = self.get_font(font_name, 14)
+            badge_w = badge_font.size("TURN")[0] + 14
+            plate.width += badge_w + 6
+        fill = (16, 48, 38) if active else (10, 62, 30)
+        pygame.draw.rect(screen, fill, plate, border_radius=10)
+        pygame.draw.rect(
+            screen,
+            accent if active else (70, 120, 80),
+            plate,
+            2 if active else 1,
+            border_radius=10,
+        )
+
+        center = (plate.x + 20, plate.centery)
+        pygame.draw.circle(screen, accent if active else (90, 140, 100), center, 12)
+        pygame.draw.circle(screen, (20, 30, 26), center, 12, 2)
+        seat_font = self.get_font(font_name, 16)
+        seat_text = seat_font.render(str(i + 1), True, (20, 30, 26))
+        screen.blit(seat_text, seat_text.get_rect(center=center))
+        self.blit_text(
+            label,
+            plate.x + 38,
+            y + 3,
+            22,
+            (255, 255, 255) if active else (205, 225, 210),
+        )
+        if active:
+            badge = pygame.Rect(0, 0, badge_w, 20)
+            badge.midright = (plate.right - 8, plate.centery)
+            pygame.draw.rect(screen, accent, badge, border_radius=6)
+            text = badge_font.render("TURN", True, (20, 30, 26))
+            screen.blit(text, text.get_rect(center=badge.center))
+
+        # Metric chips: as many as fit to the right of the plate.
+        chip_font = self.get_font(font_name, 16)
+        x = plate.right + 10
+        limit = self.screen_width - 12
+        for text, color in self._metric_chips(metrics):
+            surface = chip_font.render(text, True, color)
+            chip = pygame.Rect(x, y + 3, surface.get_width() + 16, 24)
+            if chip.right > limit:
+                break
+            pygame.draw.rect(screen, (12, 40, 30), chip, border_radius=8)
+            pygame.draw.rect(screen, (50, 96, 70), chip, 1, border_radius=8)
+            screen.blit(surface, (chip.x + 8, chip.centery - surface.get_height() // 2))
+            x = chip.right + 6
+
+    def _hand_step(self, count: int, card_width: int) -> int:
+        """Horizontal step between Hand cards: roomy, shrinking to fit the row."""
+        # Cards always overlap a little (hover lifts the one under the
+        # pointer); a large Hand overlaps more, down to a minimum sliver.
+        roomy = card_width - HAND_OVERLAP
+        if count <= 1:
+            return roomy
+        room = self.screen_width - 16 - HAND_X - card_width
+        return max(MIN_HAND_STEP, min(roomy, room // (count - 1)))
+
+    def _draw_pile_layers(
+        self, x: int, y: int, height: int, count: int, back: bool
+    ) -> None:
+        """Depth hint behind a pile: one offset edge per ~10 cards (max 3)."""
+        layers = min(3, (count + 9) // 10) - 1
+        width = self.get_card_back(height).get_width()
+        for k in range(layers, 0, -1):
+            if back:
+                self.blit_card_back(x - 2 * k, y - 2 * k, height)
+            else:
+                rect = pygame.Rect(x - 2 * k, y - 2 * k, width, height)
+                pygame.draw.rect(self.screen, (58, 62, 78), rect)
+                pygame.draw.rect(self.screen, (110, 116, 140), rect, 1)
+
+    def _draw_empty_pile(self, x: int, y: int, height: int) -> None:
+        """Outline marking an empty Deck / Break Zone slot."""
+        width = self.get_card_back(height).get_width()
+        pygame.draw.rect(
+            self.screen, (60, 140, 80), (x, y, width, height), 1, border_radius=3
+        )
+
+    def _draw_damage_pips(self, x: int, y: int, metrics: SeatMetrics) -> None:
+        """One pip per damage point up to the losing total: filled = taken."""
+        pips = max(metrics.damage_to_lose, metrics.damage)
+        for k in range(pips):
+            rect = pygame.Rect(x + k * 16, y, 12, 12)
+            if k < metrics.damage:
+                lethal = k >= metrics.damage_to_lose - 1
+                pygame.draw.rect(
+                    self.screen,
+                    (255, 70, 60) if lethal else (235, 120, 80),
+                    rect,
+                    border_radius=3,
+                )
+            else:
+                pygame.draw.rect(self.screen, (60, 140, 80), rect, 1, border_radius=3)
+        self.blit_text(
+            f"{metrics.damage_left} to lose",
+            x + pips * 16 + 6,
+            y - 2,
+            size=14,
+            color=(255, 205, 150) if metrics.damage_left > 2 else (255, 140, 120),
+        )
+
+    def render_engine_player(self, i: int, player, state, power_of=None) -> None:
+        metrics = seat_metrics(
+            state,
+            i,
+            viewer=self.viewer,
+            reveal_mode=self.reveal_mode,
+            damage_to_lose=self.damage_to_lose,
+        )
+        self.last_metrics.append(metrics)
+        self._draw_nameplate(i, player, state, metrics)
+
+        # Hand (overflow: the step shrinks so every card stays on screen and
+        # hoverable; later cards overlap earlier ones, never the reverse).
+        y = self._row_y(i, 42, HAND_CARD_HEIGHT)
+        self.blit_text("Hand", 6, y + 10, size=16, color=(200, 200, 200))
+        self.blit_text(
+            f"({len(player.hand)})", 6, y + 30, size=16, color=(200, 200, 200)
+        )
+        card_width = self.get_card_back(HAND_CARD_HEIGHT).get_width()
+        step = self._hand_step(len(player.hand), card_width)
+        x = HAND_X - step
         for index, card in enumerate(player.hand):
-            x += 36
+            x += step
             card_x = x
             if not self.card_identity_visible(i, "hand", card):
                 # CR 7.11.2: another player's Hand shows card backs only
                 # (persist: except cards this viewer legally saw).
-                self.blit_card_back(card_x, y, 84)
+                self.blit_card_back(card_x, y, HAND_CARD_HEIGHT)
                 continue
             hover = self.hover_identity_visible(i, "hand", card)
-            width = self.get_scaled_card_image(card.code, 84).get_width()
-            base = pygame.Rect(card_x, y, width, 84)
+            width = self.get_scaled_card_image(card.code, HAND_CARD_HEIGHT).get_width()
+            base = pygame.Rect(card_x, y, width, HAND_CARD_HEIGHT)
             lifted = hover and self._lift_rect is not None and base == self._lift_rect
             if lifted:
                 self._deferred.append(
@@ -1785,18 +1988,28 @@ class FFTCGRender:
                 )
             else:
                 self._draw_hand_card(i, index, card, base, hover, False)
-        self.anchors[("hand", i)] = ((20 + x + 40) // 2, y + 42)
+        self.anchors[("hand", i)] = ((HAND_X + x + 40) // 2, y + 42)
 
         # Field
         rows = (
-            ("Backups", player.backups, 54),
-            ("Forwards", player.forwards, 90),
-            ("Monsters", player.monsters, 60),
+            (
+                "Backups",
+                player.backups,
+                54,
+                f"{len(player.backups)}/{self.max_backups}",
+            ),
+            ("Forwards", player.forwards, 90, str(len(player.forwards))),
+            ("Monsters", player.monsters, 60, str(len(player.monsters))),
         )
         distance = 140
-        for label, permanents, height in rows:
+        for label, permanents, height, count in rows:
             y = self._row_y(i, distance, height)
-            self.blit_text(label, 10, y + height // 3, size=18, color=(200, 200, 200))
+            self.blit_text(
+                label, 10, y + height // 3 - 8, size=18, color=(200, 200, 200)
+            )
+            self.blit_text(
+                count, 10, y + height // 3 + 14, size=16, color=(160, 190, 165)
+            )
             x = 120
             zone = label.lower()
             for permanent in permanents:
@@ -1849,20 +2062,32 @@ class FFTCGRender:
             self.blit_card(card.code, x, y, 54, card if hover else None)
         self.blit_text(f"Damage ({player.damage})", x + 60, y + 18, size=20)
         self.anchors[("damage", i)] = (x + 30, y + 27)
+        self._draw_damage_pips(44, y + 60, metrics)
 
         deck_x = self.screen_width - 300
+        deck_color = (255, 255, 255)
+        if len(player.deck) <= 5:
+            deck_color = (255, 120, 100)
+        elif len(player.deck) <= 10:
+            deck_color = (255, 214, 102)
         if player.deck:
+            self._draw_pile_layers(deck_x, y, 54, len(player.deck), back=True)
             if self.card_identity_visible(i, "deck"):
                 # Reveal-all only: drawn as before, never recorded for hover.
                 self.blit_card(player.deck[0].code, deck_x, y, 54)
             else:
                 # CR 7.9.2: the Main Deck is hidden from everyone.
                 self.blit_card_back(deck_x, y, 54)
-        self.blit_text(f"Deck ({len(player.deck)})", deck_x, y + 58, size=18)
+        else:
+            self._draw_empty_pile(deck_x, y, 54)
+        self.blit_text(
+            f"Deck ({len(player.deck)})", deck_x, y + 58, size=18, color=deck_color
+        )
 
         break_x = self.screen_width - 160
         self.anchors[("break", i)] = (break_x + 20, y + 27)
         if player.break_zone:
+            self._draw_pile_layers(break_x, y, 54, len(player.break_zone), back=False)
             top = player.break_zone[-1]
             if self.card_identity_visible(i, "break_zone", top):
                 self.blit_card(
@@ -1874,6 +2099,8 @@ class FFTCGRender:
                 )
             else:
                 self.blit_card_back(break_x, y, 54)
+        else:
+            self._draw_empty_pile(break_x, y, 54)
         self.blit_text(f"Break ({len(player.break_zone)})", break_x, y + 58, size=18)
 
 

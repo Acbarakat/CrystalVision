@@ -78,6 +78,7 @@ class PygameRenderer:
                 render_mode == "human"
                 and os.environ.get("CRYSTALVISION_ANIMATIONS", "1") != "0"
             )
+        self.inner.rules = getattr(game, "rules", None)
         self.fx = None
         if animations:
             from .fx import FxDirector
