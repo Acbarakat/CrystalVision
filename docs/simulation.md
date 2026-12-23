@@ -31,7 +31,9 @@ independent of it.
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
 | `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
-| `crystalvision/simulate.py` | CLI for a basic 1v1 game using the new engine | Working: `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` to play or `--pygame` for the board view; `--seed N` replays a game exactly, while an omitted seed is a fresh random seed each run, printed as `Seed: N`) |
+| `crystalvision/simulate.py` | CLI for a basic 1v1 game using the new engine | Working: `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` to play or `--pygame` for the board view; `--seed N` replays a game exactly, while an omitted seed is a fresh random seed each run, printed as `Seed: N`; `--save FILE` / `--resume FILE` record and continue a game, see "Save, load and replay") |
+| `crystalvision/replay.py` | Headless replay/export CLI for saved games | Working: `python -m crystalvision.replay FILE [--to N | --step | --log [OUT]]` |
+| `crystalvision/simulation/engine/replay.py` | `GameRecorder`, `GameRecord` (versioned JSON file), `Replay`, state digest, log export | Working and tested (issue #30) |
 | `crystalvision/simulation/decks.py` | Deck CSV loader | Working and tested |
 | `crystalvision/simulation/decks/*.csv` | Two 50-card example decks (`2016_FFVII`, `2016_FFX`) | Data only |
 | `crystalvision/simulation/envs/fftcg.py` | `FFTCGRLCardEnv`, an rlcard `Env` wrapper with a zero observation tensor | Skeleton: observation encoding is commented out |
@@ -250,6 +252,65 @@ card-cost-reduction rules. General replacement effects beyond the party-damage
 and optional removal hooks, and a complete player-choice interface remain
 outside the engine's current scope; scripts with clauses requiring those systems
 are explicitly incomplete.
+
+### Save, load and replay (issue #30)
+
+A game is deterministic given its seed, both decks, its rules and what was
+*decided* in it, so that is all a save file holds
+(`crystalvision/simulation/engine/replay.py`):
+
+```bash
+python -m crystalvision.simulate 2016_FFVII 2016_FFX --seed 7 --save game.json
+python -m crystalvision.simulate --resume game.json        # continue where it stopped
+python -m crystalvision.replay game.json                   # headless re-simulation, verified
+python -m crystalvision.replay game.json --to 12           # stop at revision 12
+python -m crystalvision.replay game.json --step            # n / p / g N / q, forward and back
+python -m crystalvision.replay game.json --log log.txt     # shareable text log
+```
+
+- **Recording.** `GameRecorder.attach(game)` hooks the engine itself
+  (`Game.apply`, `mulligan`, `start`, `deal_showdown_damage`), so the terminal
+  loop, the pygame UI, the LLM harness and any future server feed the same
+  record. A *step* holds the accepted action object (type, fields, payment,
+  player; never a UI click index), every in-resolution choice made while it
+  resolved (EX Burst, targets, searches, discards, "you may", modes, trigger
+  order, ... as an index into the options offered, or the plain value), and a
+  digest of the full state afterwards. Rejected actions are not recorded.
+  A *revision* is the number of steps applied: 0 is the dealt opening hand;
+  each mulligan, the start of the game and every action is one step. Keeping
+  a hand is not a step.
+- **Attach last.** The recorder wraps the selectors present when it attaches,
+  so attach it after the UI and agents have installed theirs
+  (`simulate.py` does). A selector replaced afterwards raises
+  `RecordError` on the next step rather than silently escaping the record.
+- **File format.** JSON, `format: "crystalvision.game-record"`, `version: 1`,
+  one step per line, with a SHA-256 checksum over the game header and steps.
+  `GameRecord.load` rejects truncated, corrupt, edited, mismatched or newer
+  files with a `RecordError` that says why; it never returns a partial
+  record. Saving is atomic (temp file + rename), so an interrupted save keeps
+  the previous file. `meta` (deck names, creation time) is free-form and not
+  checksummed.
+- **Replay.** `Replay(record)` rebuilds the game from the seed and decks and
+  feeds the recorded actions and choices back in; no UI, agent or model runs.
+  It verifies the state digest (zones, permanents, stack, RNG state, log) at
+  every revision and raises `ReplayError` naming the first revision that
+  differs (other card data or engine version, or a tampered file). `back()`
+  and `goto(n)` re-simulate from the seed; there are no snapshots.
+- **Resume.** `Replay.resume()` hands over the game at the head with the
+  replay's selectors removed; install the live UI/agents, then
+  `GameRecorder.attach(game, record=...)` continues the same record. The
+  continuation is recorded back into the file. Agents restart with fresh RNGs,
+  so a resumed random game is *a* continuation, not the one the original
+  agents would have played; replaying the saved file is always exact.
+- **Export.** `export_log` / `--log` re-simulates and prints the game log by
+  revision. Its default `forget` mode uses the board's redaction (issue #19)
+  and prints only the action *type*, so it is safe to share; `--reveal all`
+  adds every recorded action and is a debug view.
+- **Limits.** The card database and card scripts must match the ones the
+  record was made with. State edited by hand outside a step (tests that build
+  boards directly) is not recorded and fails the digest check. A game created
+  with `auto_start=True` records its construction-time start in the initial
+  digest only; attach before the first action.
 
 ### Visibility: reveal modes forget / persist / all (issue #19)
 

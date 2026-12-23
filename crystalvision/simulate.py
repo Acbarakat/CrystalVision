@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import secrets
 from argparse import ArgumentParser, BooleanOptionalAction
-from dataclasses import replace
+from datetime import datetime, timezone
 
 from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
+from crystalvision.simulation.engine.replay import (
+    GameRecord,
+    GameRecorder,
+    RecordError,
+    Replay,
+)
 from crystalvision.simulation.engine.rules import Game, GameRules
 from crystalvision.simulation.llm.agent import (
     HISTORY_MAX_CHARS,
@@ -23,9 +29,12 @@ def build_parser() -> ArgumentParser:
     parser = ArgumentParser("Play a basic 1v1 FFTCG game")
     parser.add_argument(
         "decks",
-        nargs=2,
+        nargs="*",
         metavar="DECK",
-        help="Two deck names from crystalvision/simulation/decks (without .csv)",
+        help=(
+            "Two deck names from crystalvision/simulation/decks (without .csv); "
+            "not given with --resume"
+        ),
     )
     parser.add_argument(
         "--seed",
@@ -34,6 +43,26 @@ def build_parser() -> ArgumentParser:
         help=(
             "Random seed for a reproducible game (e.g. 42). Omitted: a fresh "
             "random seed each run, printed so the game can be replayed"
+        ),
+    )
+    parser.add_argument(
+        "--save",
+        metavar="FILE",
+        default=None,
+        help=(
+            "Record the game (seed, decks, every accepted action and choice) to "
+            "FILE when it ends or is interrupted; replay it with "
+            "`python -m crystalvision.replay FILE`"
+        ),
+    )
+    parser.add_argument(
+        "--resume",
+        metavar="FILE",
+        default=None,
+        help=(
+            "Continue the game saved in FILE from where it stopped (seed, decks "
+            "and rules come from the file; the continuation is recorded back "
+            "into FILE unless --save names another)"
         ),
     )
     parser.add_argument(
@@ -226,14 +255,36 @@ def resolve_seed(seed: int | None) -> int:
     return secrets.randbits(32) if seed is None else seed
 
 
+def _record_meta(args) -> dict:
+    """Free-form facts stored beside a saved game (not part of its checksum)."""
+    return {
+        "decks": list(args.decks),
+        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "human": bool(args.human),
+        "llm_seat": args.llm,
+    }
+
+
+def _save_record(recorder: GameRecorder | None, path: str | None) -> None:
+    """Write the recording (valid at any point, so also after an interrupt)."""
+    if recorder is None or path is None:
+        return
+    try:
+        record = recorder.save(path)
+    except OSError as err:
+        print(f"Could not save the game to {path}: {err}")
+        return
+    print(f"Saved {record.revisions} revisions to {path} (--resume {path} to continue)")
+    if recorder.failed is not None:
+        print(
+            "Warning: the game stopped on an error "
+            f"({recorder.failed!r}); the save ends before it."
+        )
+
+
 def _deal_showdown_damage(game: Game) -> None:
-    """Deal each player to one below defeat."""
-    # Showdown is a local variant: the damage that reaches the loss threshold
-    # does not open EX Burst. Normal games retain the official default.
-    game.rules = replace(game.rules, ex_burst_on_lethal_damage=False)
-    for player in game.state.players:
-        for _ in range(max(0, game.rules.damage_to_lose - 1)):
-            player.take_damage()
+    """Deal each player to one below defeat (a recorded step of the game)."""
+    game.deal_showdown_damage()
 
 
 def _start_showdown(game: Game) -> None:
@@ -273,13 +324,29 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     viewer = _viewer_seat(parser, args)
-    if args.seed is None:
-        args.seed = resolve_seed(None)
-        print(f"Seed: {args.seed} (pass --seed {args.seed} to replay)")
+    saved = None
+    replay = None
+    if args.resume:
+        if args.decks or args.seed is not None or args.showdown:
+            parser.error("--resume takes its decks, seed and rules from the file")
+        try:
+            saved = GameRecord.load(args.resume)
+            replay = Replay(saved)
+        except RecordError as err:
+            parser.error(str(err))
+        args.seed = saved.game["seed"]
+        args.decks = saved.meta.get("decks") or saved.game["names"]
+        args.showdown = False  # already part of the recorded steps
+    else:
+        if len(args.decks) != 2:
+            parser.error("two DECK names are required (or --resume FILE)")
+        if args.seed is None:
+            args.seed = resolve_seed(None)
+            print(f"Seed: {args.seed} (pass --seed {args.seed} to replay)")
 
     database = load_card_database()
     decks = []
-    for name in args.decks:
+    for name in args.decks if saved is None else ():
         try:
             deck = load_deck(name)
         except FileNotFoundError:
@@ -357,22 +424,34 @@ def main(argv: list[str] | None = None) -> int:
     if args.human and not args.pygame:
         agents[0] = HumanAgent()
 
-    game = Game(
-        decks,
-        names=args.decks,
-        seed=args.seed,
-        rules=GameRules(max_turns=args.max_turns),
-        # Defer starting: turn 0 offers every seat its mulligan (and showdown
-        # damage is dealt after the opening hand) before the first turn begins.
-        auto_start=False,
-    )
+    if replay is not None:
+        # Re-simulated headlessly to where it was saved; no UI or agent runs.
+        try:
+            game = replay.resume()
+        except RecordError as err:
+            parser.error(str(err))
+        print(
+            f"Resumed {args.resume} at revision {saved.revisions}; "
+            "players continue with fresh agents."
+        )
+    else:
+        game = Game(
+            decks,
+            names=args.decks,
+            seed=args.seed,
+            rules=GameRules(max_turns=args.max_turns),
+            # Defer starting: turn 0 offers every seat its mulligan (and
+            # showdown damage is dealt after the opening hand) before the
+            # first turn begins.
+            auto_start=False,
+        )
+    save_path = args.save or args.resume
+    recorder = None
     if llm_agent is not None:
         # In-resolution choices (targets, searches, ...) go to the model too.
         llm_agent.attach(game, args.llm - 1)
 
     if args.pygame and args.human:
-        if args.showdown:
-            _deal_showdown_damage(game)
         from crystalvision.simulation.engine.ui import PygameUI
 
         ui = PygameUI(
@@ -384,15 +463,27 @@ def main(argv: list[str] | None = None) -> int:
             ai_agent=llm_agent,
         )
         try:
-            # Turn 0 first: the dialogue asks each seat (the LLM through
-            # ``choose_mulligan``, so its mulligan is the first, root decision
-            # of the Langfuse session and of its chat history); game.start()
-            # is inside.
-            ui.start_with_mulligan()
+            if save_path:
+                # After the UI has installed its selectors, so every choice
+                # (including the human's pickers) is recorded.
+                recorder = GameRecorder.attach(
+                    game,
+                    meta=_record_meta(args) if saved is None else None,
+                    record=saved,
+                )
+            if args.showdown:
+                _deal_showdown_damage(game)
+            if saved is None:
+                # Turn 0 first: the dialogue asks each seat (the LLM through
+                # ``choose_mulligan``, so its mulligan is the first, root
+                # decision of the Langfuse session and of its chat history);
+                # game.start() is inside.
+                ui.start_with_mulligan()
             ui.play()
         except LLMChoiceError as err:
             return _report_llm_failure(game, llm_agent, err)
         finally:
+            _save_record(recorder, save_path)
             if llm_agent is not None:
                 llm_agent.tracer.flush()  # short runs must not lose traces
         print(game.render())
@@ -400,7 +491,12 @@ def main(argv: list[str] | None = None) -> int:
 
     renderer = None
     try:
-        _start_game(game, agents, args.showdown)
+        if save_path:
+            recorder = GameRecorder.attach(
+                game, meta=_record_meta(args) if saved is None else None, record=saved
+            )
+        if saved is None:
+            _start_game(game, agents, args.showdown)
         if args.pygame:
             from crystalvision.simulation.engine.render import PygameRenderer
 
@@ -435,6 +531,7 @@ def main(argv: list[str] | None = None) -> int:
     except LLMChoiceError as err:
         return _report_llm_failure(game, llm_agent, err)
     finally:
+        _save_record(recorder, save_path)
         if renderer is not None:
             renderer.close()
         if llm_agent is not None:
