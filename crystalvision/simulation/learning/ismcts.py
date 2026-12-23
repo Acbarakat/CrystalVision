@@ -60,7 +60,7 @@ import time
 from ..engine.actions import PlayCard
 from ..engine.agents import RandomAgent
 from ..engine.clone import clone, fingerprint
-from ..envs.pettingzoo import DiscardOne
+from ..envs.pettingzoo import DiscardOne, SeededSelectors
 from .policies import RandomPolicy
 
 try:
@@ -181,6 +181,7 @@ class ISMCTSPolicy:
         max_sim_steps: int = MAX_SIM_STEPS,
         verify: bool = False,
         early_stop: bool = False,
+        sim_sub_decisions=None,
     ) -> None:
         if iterations < 1:
             raise ValueError("iterations must be >= 1")
@@ -198,6 +199,14 @@ class ISMCTSPolicy:
         # chosen move, and so every game, is the same as without it; only
         # the iteration and simulated-step counts are smaller.
         self.early_stop = bool(early_stop)
+        # Opt-in (issue #119): sub-decision policy of the simulations' own
+        # selectors and payment agent for *both* seats (a key of
+        # ``SUB_DECISION_SPECS``, e.g. "heuristic"). None (default): the
+        # live env's selectors, and a seeded RandomAgent for payments, as
+        # before.
+        if sim_sub_decisions is not None:
+            SeededSelectors.from_spec(None, sim_sub_decisions)  # validates
+        self.sim_sub_decisions = sim_sub_decisions
         self.last_root: dict | None = None
         self.stats = {
             "decisions": 0,
@@ -263,9 +272,11 @@ class ISMCTSPolicy:
             keys,
             key=lambda key: (
                 root.children[key].visits if key in root.children else 0,
-                (root.children[key].reward / root.children[key].visits)
-                if key in root.children and root.children[key].visits
-                else 0.0,
+                (
+                    (root.children[key].reward / root.children[key].visits)
+                    if key in root.children and root.children[key].visits
+                    else 0.0
+                ),
                 -keys[key],
             ),
         )
@@ -295,8 +306,21 @@ class ISMCTSPolicy:
         kept = determinize(sim.game, observer, rng, self.reveal_mode)
         self.stats["known_opponent_cards_kept"] += kept
         sim.game.rng = random.Random(rng.getrandbits(64))
-        sim.payment_agent = RandomAgent(rng.getrandbits(64))
-        if sim.selectors is not None and sim.selectors.mode == "random":
+        payment_seed = rng.getrandbits(64)
+        if self.sim_sub_decisions is not None:
+            selectors = SeededSelectors.from_spec(
+                rng.getrandbits(64), self.sim_sub_decisions
+            )
+            selectors.install(sim.game)
+            sim.selectors = selectors
+            sim.payment_agent = selectors.make_payment_agent(payment_seed)
+            return sim
+        sim.payment_agent = (
+            RandomAgent(payment_seed)
+            if sim.selectors is None
+            else sim.selectors.make_payment_agent(payment_seed)
+        )
+        if sim.selectors is not None and sim.selectors.needs_reseed:
             sim.selectors.reseed(rng.getrandbits(64))
         return sim
 
