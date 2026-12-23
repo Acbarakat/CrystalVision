@@ -36,12 +36,14 @@ from .actions import (
     PlayCard,
 )
 from .agents import RandomAgent
+from .logview import LogPanel
 from .metrics import PHASE_ORDER, STEP_LABELS
 from .render import PygameRenderer
 from .rules import Game
 from .state import Phase, Step
 
 ROW_HEIGHT = 28
+LOG_SCROLL_STEP = 40  # log pixels per mouse-wheel notch
 PHASE_CHIP_WIDTH = 96
 PHASE_CHIP_GAP = 6
 GROUP_HEADER_HEIGHT = 22
@@ -420,6 +422,8 @@ class PygameUI:
         if self.fx is not None:
             self.fx.human_seat = human_player
         self._fx_timer_ms = 0
+        # Docked, scrollable action log (visual only; reads filtered entries).
+        self.log_panel = LogPanel()
         self._ex_burst_t0: int | None = None
         # Hover inspection (issue #20): read-only, never touches selection.
         self.hover_card = None
@@ -609,9 +613,7 @@ class PygameUI:
         if fx is not None:
             # Lift the hovered card unless a panel covered it last frame.
             pos = self.hover_pos
-            if pos is not None and not any(
-                rect.collidepoint(pos) for rect in self.overlay_rects
-            ):
+            if pos is not None and not self._covered(pos):
                 lift_pos = pos
             fx.observe(self.game)
             self._update_fx_focus(actions)
@@ -775,7 +777,7 @@ class PygameUI:
         """Card under ``pos`` from the latest render's hit rects, if any."""
         if pos is None or not self.renderer.inner.hover_preview:
             return None
-        if any(rect.collidepoint(pos) for rect in self.overlay_rects):
+        if self._covered(pos):
             return None
         return self.renderer.inner.card_at(pos)
 
@@ -1134,16 +1136,40 @@ class PygameUI:
         return visible_log_entries(self.game.state.log, reveal_mode=self.reveal_mode)
 
     def _draw_log(self) -> None:
-        """Show the most recent game events near the center line."""
-        entries = self.visible_log()[-6:]
-        if not entries:
-            return
-        y = self.renderer.inner.screen.get_height() // 2 + 24
-        for entry in entries:
-            self.renderer.inner.blit_text(
-                entry[:150], 16, y, size=16, color=(220, 220, 220)
-            )
-            y += 18
+        """Draw the docked log panel (icons, thumbnails, highlight, recap)."""
+        inner = self.renderer.inner
+        state = self.game.state
+        animating = self.fx is not None and self.fx.active()
+        self.log_panel.draw(
+            self.renderer.pygame,
+            inner,
+            self.visible_log(),
+            [player.name for player in state.players],
+            len(state.stack),
+            inner._seat_accent,
+            animating=animating,
+            avoid_width=PANEL_WIDTH,
+        )
+
+    def _covered(self, pos) -> bool:
+        """Whether a panel (or the log) drawn over the board covers ``pos``."""
+        return self.log_panel.contains(pos) or any(
+            rect.collidepoint(pos) for rect in self.overlay_rects
+        )
+
+    def _over_log(self, pos) -> bool:
+        """Whether ``pos`` is on the log panel and no other panel covers it."""
+        return self.log_panel.contains(pos) and not any(
+            rect.collidepoint(pos) for rect in self.overlay_rects
+        )
+
+    def _click_log(self, pos) -> None:
+        """Header click toggles the panel; the recap's box dismisses it."""
+        panel = self.log_panel
+        if panel.recap_rect is not None and panel.recap_rect.collidepoint(pos):
+            panel.tracker.dismiss_recap()
+        elif panel.header_rect is not None and panel.header_rect.collidepoint(pos):
+            panel.toggle(self.renderer.inner.screen.get_height())
 
     def _draw_game_over(self) -> None:
         pygame = self.renderer.pygame
@@ -1182,11 +1208,26 @@ class PygameUI:
                 self._follow_selection = True
             elif event.key in (pygame.K_RETURN, pygame.K_SPACE):
                 return False, actions[self.selected]
+            elif event.key == pygame.K_l:
+                self.log_panel.toggle(self.renderer.inner.screen.get_height())
+            elif event.key == pygame.K_r:
+                self.log_panel.tracker.show_recap()
+        if event.type == pygame.MOUSEWHEEL and self._over_log(self.hover_pos):
+            # The wheel scrolls the log while the pointer is over it.
+            self.log_panel.scroll_by(event.y * LOG_SCROLL_STEP)
+            return False, None
         if event.type == pygame.MOUSEWHEEL:
             self._follow_selection = False
             self.scroll = max(
                 0, min(self.max_scroll, self.scroll - event.y * ROW_HEIGHT * 3)
             )
+        if (
+            event.type == pygame.MOUSEBUTTONDOWN
+            and event.button == 1
+            and self._over_log(event.pos)
+        ):
+            self._click_log(event.pos)
+            return False, None
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             for index, rect in enumerate(self.row_rects):
                 if rect is not None and rect.collidepoint(event.pos):

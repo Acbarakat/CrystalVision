@@ -28,6 +28,7 @@ independent of it.
 | `crystalvision/simulation/engine/agents.py` | Random and human agents | Working |
 | `crystalvision/simulation/llm/` | LLM player (issue #17): state/action serializers, LangChain Ollama/Claude chat models, `LLMAgent`, `FallbackAgent`, optional Langfuse tracing/prompts | Working; offline-tested with a fake model |
 | `crystalvision/simulation/engine/ui.py` | Interactive pygame play loop (keyboard/mouse action panel) | Working |
+| `crystalvision/simulation/engine/logview.py` | Docked, scrollable action-log panel for the pygame window (icons, thumbnails, latest-event highlight, stack recap) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
 | `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
@@ -513,6 +514,43 @@ Defaults and switches:
 
 Tests: `tests/test_simulation_fx.py` (injected clock, no display needed for
 the diff logic; off-screen renders and the dummy video driver for drawing).
+
+### Action log panel (pygame window)
+
+`crystalvision.simulation.engine.logview` replaces the old six-line text log
+with a docked panel in the bottom-right corner of the window, to the right of
+the bottom player's nameplate and below the centre bar and the Deck / Break
+piles, so board cards stay uncovered. It is visual only: it reads the same
+filtered entries as before (`PygameUI.visible_log` -> `visible_log_entries`),
+so nothing hidden can reach the panel or its thumbnails, and it never writes
+to the log or the game. The panel narrows to stay clear of the centred action
+panel.
+
+- **Readable rows.** Each line is classified (turn, attack, block, damage,
+  break, stack, resolve, draw, play, discard, ability, move, EX Burst, win)
+  and drawn with a shape-coded icon (never colour alone), a seat bar
+  (gold = viewer, red = other) when the line starts with a player name, and
+  word wrapping. `Turn for X` lines become turn dividers. Up to two card
+  thumbnails per row are shown, only for codes whose board thumbnail exists in
+  `crystalvision/data/thumb`; otherwise the code stays in the text.
+- **Current event.** The newest entry has a gold outline; the other entries
+  of the latest batch (what changed since the previous frame, i.e. what the
+  board is animating) carry a soft tint that holds while effects run and then
+  fades.
+- **What just happened.** When the stack empties after at least two items
+  resolved (or one item with three or more consequences), a recap box is
+  pinned at the top of the panel for about 12 seconds: each resolved item,
+  its effects, and a totals line (breaks, damage to players, cards drawn). It
+  is rebuilt from the log text, so it works however many frames passed. Click
+  it to dismiss it, press `R` to bring the last one back.
+- **Scrolling and size.** The mouse wheel scrolls the log while the pointer is
+  over it (it still scrolls the action list elsewhere); new entries do not
+  move a log you scrolled back, and the header shows `v N new`. `L` or a click
+  on the header collapses it to a header plus the newest line. Windows
+  shorter than 800 px start collapsed.
+
+Tests: `tests/test_simulation_logview.py` (parsing, recap and tracker logic
+need no display; drawing and input use the dummy video driver).
 
 ### LLM player (issue #17)
 
