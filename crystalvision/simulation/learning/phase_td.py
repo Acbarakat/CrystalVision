@@ -39,6 +39,7 @@ from . import extended as ext
 from . import phase1 as p1
 from . import phase2g as g
 from . import phase2g2 as g2
+from ..envs.pettingzoo import SUB_DECISION_SPECS
 from .harness import sub_decisions_record, wilson
 
 CONDITIONS = g.CONDITIONS
@@ -86,6 +87,9 @@ def job(
     if train_opponent not in TRAIN_OPPONENTS:
         raise ValueError(f"train_opponent must be one of {TRAIN_OPPONENTS}")
     td_value = algorithm_td_lambda(algorithm)
+    # Opt-in sub-decision policy for both seats (issue #119; used by the #122
+    # baseline). None keeps every verified result's defaults.
+    sub = args_dict.get("sub_decisions")
     if args_dict.get("reveal") != "forget":
         raise ValueError("TD(lambda) track is registered for reveal=forget only")
     if args_dict.get("checkpoint_ema") is not None:
@@ -139,6 +143,7 @@ def job(
                 reveal,
                 selection_kind,
                 committed_snapshot_weights,
+                sub_decisions=sub,
             ),
         }
     ]
@@ -202,6 +207,7 @@ def job(
             block_snapshot_weights,
             logger=logger,
             tag=f"{arm}-{train_opponent}-{algorithm}-b{block_index}",
+            sub_decisions=sub,
         )
         train_results.extend(chunk)
         rng_states.append(learner.rng.getstate())
@@ -214,6 +220,7 @@ def job(
             reveal,
             selection_kind,
             committed_snapshot_weights,
+            sub_decisions=sub,
         )
         checkpoints.append({"after_games": b + len(chunk), **ev})
         snapshots.append(ext._eval_weights(learner))
@@ -234,6 +241,7 @@ def job(
             reveal,
             kind,
             committed_snapshot_weights,
+            sub_decisions=sub,
         )
 
     # Per-card / reveal counts for the last policy's final evals only:
@@ -269,6 +277,8 @@ def job(
         "commit": args.commit,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
     }
+    if sub is not None:  # default runs keep their verified output exactly
+        provenance["sub_decisions"] = sub_decisions_record(sub)
     weights_path = stem.with_name(stem.name + ".weights.json")
     p1.save_weights(
         learner,
@@ -376,6 +386,9 @@ def job(
         "reveal_log_final": reveal_log_final,
         "trajectories": [str(p) for p in logger.paths] if logger else [],
     }
+    if sub is not None:
+        result["sub_decisions"] = sub_decisions_record(sub)
+        result["sub_decisions_spec"] = sub
     if len(snapshots) < 2 or not args.checkpoint_select:
         return result
     remedy_start = time.perf_counter()
@@ -392,6 +405,7 @@ def job(
             reveal,
             selection_kind,
             committed_snapshot_weights,
+            sub_decisions=sub,
         ),
         holdout_eval=lambda w: g.greedy_eval_g(
             p1.frozen(arm, w, seed),
@@ -402,6 +416,7 @@ def job(
             reveal,
             "snapshot",
             committed_snapshot_weights,
+            sub_decisions=sub,
         ),
         select=True,
         ema_rate=None,
@@ -421,6 +436,7 @@ def job(
         reveal,
         "random",
         committed_snapshot_weights,
+        sub_decisions=sub,
     )
     sel["holdout_opponent"] = "snapshot"
     sel["selection_opponent"] = selection_kind
@@ -481,6 +497,7 @@ def replay_selection(result, snapshot_weights=None):
         result["reveal"],
         sel.get("selection_opponent", result.get("selection_opponent")),
         snapshot_weights,
+        sub_decisions=result.get("sub_decisions_spec"),
     )
     expected_wins = round(sel["selection_win_rate"] * sel["selection_games"])
     match = (replay["wins"], replay["games"]) == (
@@ -598,6 +615,14 @@ def build_parser() -> ArgumentParser:
         "paired RandomPolicy baseline, and the fixed committed snapshot)",
     )
     p.add_argument("--reveal", default="forget", choices=("forget",))
+    p.add_argument(
+        "--sub-decisions",
+        default=None,
+        choices=tuple(SUB_DECISION_SPECS),
+        help="opt-in sub-decision policy for both seats in every game "
+        "(issue #119; the #122 baseline uses heuristic). Default: the "
+        "deterministic selectors and random payments of every verified run",
+    )
     p.add_argument("--alpha", type=float, default=PROTOCOL["alpha"])
     p.add_argument("--gamma", type=float, default=PROTOCOL["gamma"])
     p.add_argument("--epsilon", type=float, default=PROTOCOL["epsilon"])
@@ -631,7 +656,7 @@ def main(argv=None) -> int:
         "train_space": TRAIN_SPACE,
         "check_space": CHECK_SPACE,
         "holdout_space": FINAL_SPACE,
-        "sub_decisions": sub_decisions_record(),
+        "sub_decisions": sub_decisions_record(args.sub_decisions),
         "games": args.games,
         "block": args.block,
         "check_games_per_order": args.check_games,

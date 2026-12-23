@@ -132,6 +132,8 @@ class Player:
             raise ValueError(f"{self.id}: an ISMCTS player needs iterations")
         if self.kind == "linear_q" and not (self.weights and self.arm):
             raise ValueError(f"{self.id}: a linear-Q player needs weights and arm")
+        if self.kind == "network" and not self.weights:
+            raise ValueError(f"{self.id}: a network player needs a checkpoint (.pt)")
 
     @property
     def searching(self) -> bool:
@@ -244,6 +246,24 @@ def _ismcts_policy(player: Player, seed: int):
         verify=True,  # the live game is checked unchanged after every search
         early_stop=True,  # same moves, fewer simulated steps
     )
+
+
+@lru_cache(maxsize=None)
+def _network_evaluator(name: str):
+    """One CPU evaluator per checkpoint and process (deterministic settings)."""
+    from . import network as net
+
+    net.cpu_inference_mode(1)
+    model, _sidecar = net.load_checkpoint(WEIGHTS / name)
+    return net.NetworkEvaluator(model)
+
+
+@register_kind("network")
+def _network_policy(player: Player, seed: int):
+    """#122 distillation network, raw policy (argmax, no search; needs torch)."""
+    from . import network as net
+
+    return net.NetworkPolicy(None, seed, evaluator=_network_evaluator(player.weights))
 
 
 def make_policy(player: Player, seed: int):

@@ -612,7 +612,9 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
             blocker = mine.forwards[action.forward_index]
             act_src[i] = field_entity[(seat, "forwards", action.forward_index)]
             if state.attacker is not None:
-                f[1] = (game.power_of(blocker) - game.power_of(state.attacker)) / 10000.0
+                f[1] = (
+                    game.power_of(blocker) - game.power_of(state.attacker)
+                ) / 10000.0
         elif isinstance(action, ActivateAbility):
             ref = action.source
             act_src[i] = field_entity.get((ref.player, ref.zone, ref.index), -1)
@@ -632,9 +634,7 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
         if act_src[i] >= 0:
             dyn_rows[act_src[i]][_DYN["has_legal_action"]] = 1.0
 
-    dyn = (
-        np.stack(dyn_rows) if dyn_rows else np.zeros((0, DYN_SIZE), dtype=np.float32)
-    )
+    dyn = np.stack(dyn_rows) if dyn_rows else np.zeros((0, DYN_SIZE), dtype=np.float32)
     return {
         "codes": codes,
         "cards": cards,

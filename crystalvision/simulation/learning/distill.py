@@ -176,7 +176,9 @@ def play_task(task: dict, snapshot_w=None, games_dir=None) -> dict:
 
     ext._setup()
     crashes_before = len(ext.CRASHES)
-    decks, pair, label = ext.game_decks(task["condition"], task["game_seed"], task["deck_index"])
+    decks, pair, label = ext.game_decks(
+        task["condition"], task["game_seed"], task["deck_index"]
+    )
     start = time.perf_counter()
     env = make_env(task, decks, pair)
     recorder = GameRecorder.attach(env.game, meta={"task": task["id"]})
@@ -250,7 +252,9 @@ def play_task(task: dict, snapshot_w=None, games_dir=None) -> dict:
     recorder.detach()
     record["record_steps"] = len(game_record.steps)
     record["record_digest"] = (
-        game_record.steps[-1]["digest"] if game_record.steps else game_record.initial_digest
+        game_record.steps[-1]["digest"]
+        if game_record.steps
+        else game_record.initial_digest
     )
     if games_dir is not None:
         path = Path(games_dir) / f"{task['id']}.record.json.gz"
@@ -313,7 +317,9 @@ def replay_encode(record: dict) -> list[dict]:
     """Re-play one generation game from its action log and encode every
     recorded decision. Raises if a recorded decision's legal keys differ."""
     ext._setup()
-    decks, pair, _label = ext.game_decks(record["condition"], record["game_seed"], record["deck_index"])
+    decks, pair, _label = ext.game_decks(
+        record["condition"], record["game_seed"], record["deck_index"]
+    )
     env = make_env(record, decks, pair)
     wanted = {d["step"]: d for d in record["decisions"]}
     out = []
@@ -488,6 +494,7 @@ def dense(data: dict, indices: np.ndarray) -> dict:
         "target": np.zeros((n, a_max), dtype=np.float32),
         "visit_best": np.zeros(n, dtype=np.int64),
         "outcome": data["outcome"][indices].astype(np.float32),
+        "root_value": np.zeros(n, dtype=np.float32),
     }
     for row, i in enumerate(indices):
         es, ee = e_off[i], e_off[i + 1]
@@ -512,10 +519,46 @@ def dense(data: dict, indices: np.ndarray) -> dict:
         total = float(sum(visits[j] for j in firsts.values())) or 1.0
         for gid, j in firsts.items():
             out["target"][row, gid] = visits[j] / total
+        # The search's root value for the deciding seat: summed rollout
+        # rewards over root visits (copies of a card share one node).
+        rewards = data["act_reward"][as_:ae]
+        out["root_value"][row] = sum(rewards[j] for j in firsts.values()) / total
         # The teacher's move: most visits, then higher mean reward, then the
         # lower index (ISMCTSPolicy's rule) - here the chosen index's group.
         out["visit_best"][row] = group[int(data["chosen"][i])]
     return out
+
+
+VALUE_TARGETS = ("outcome", "root", "mix")
+
+
+def value_targets(batch: dict, mode: str) -> np.ndarray:
+    """The value target of :func:`train_network` (see there)."""
+    if mode == "outcome":
+        return batch["outcome"]
+    if mode == "root":
+        return batch["root_value"]
+    if mode == "mix":
+        return (0.5 * (batch["outcome"] + batch["root_value"])).astype(np.float32)
+    raise ValueError(f"unknown value target {mode!r}: {VALUE_TARGETS}")
+
+
+def policy_target(visit_share: np.ndarray, chosen_group: np.ndarray, mode: str):
+    """The per-group policy target of :func:`train_network` (see there)."""
+    if mode == "visits":
+        return visit_share
+    if mode == "chosen":
+        out = np.zeros_like(visit_share)
+        out[np.arange(len(chosen_group)), chosen_group] = 1.0
+        return out
+    if mode.startswith("sharpen"):
+        tau = float(mode[len("sharpen") :])
+        if not tau > 0:
+            raise ValueError(f"sharpening temperature must be > 0: {mode!r}")
+        out = np.power(visit_share, 1.0 / tau, dtype=np.float64)
+        total = out.sum(axis=1, keepdims=True)
+        return (out / np.where(total > 0, total, 1.0)).astype(np.float32)
+    raise ValueError(f"unknown policy target {mode!r}")
 
 
 def train_network(
@@ -529,19 +572,50 @@ def train_network(
     value_weight: float = 1.0,
     val_fraction: float = 0.1,
     patience: int = 6,
+    select: str = "val_loss",
+    target: str = "visits",
+    value_target: str = "outcome",
+    value_refit: bool = False,
+    value_epochs: int = 60,
     device: str | None = None,
     log=print,
 ):
     """Behaviour cloning: returns ``(model on CPU, metrics)``.
 
-    Validation games are chosen by :func:`is_validation` (whole games), and
-    the kept weights are those of the epoch with the lowest validation loss.
+    Validation games are chosen by :func:`is_validation` (whole games). The
+    kept weights are those of the epoch with the lowest validation ``select``
+    metric (``val_loss``: policy CE + value_weight * value BCE, or
+    ``val_policy_ce``), and early stopping watches the same metric.
+
+    ``target`` is the policy target per action group: ``visits`` (root visit
+    shares), ``sharpen<tau>`` (visit shares to the power 1/tau, renormalised;
+    e.g. ``sharpen0.25``) or ``chosen`` (one-hot on the teacher's move).
+
+    ``value_target`` is the value head's target: ``outcome`` (the deciding
+    seat's game result, draws 0.5), ``root`` (the teacher's root value: mean
+    rollout reward over the root's visits) or ``mix`` (their average). The
+    validation metrics report the value BCE against this target
+    (``value_bce``) and against the outcome (``outcome_bce``, ``value_acc``).
+
+    ``value_refit``: after selection, freeze everything but the value head,
+    re-initialise it and train it alone on the frozen state features (up to
+    ``value_epochs``, early stopping on the validation value BCE with the same
+    patience). The head with the lowest validation BCE is kept, the jointly
+    trained one included, so the policy is unchanged and the value head is the
+    best-validating one for that trunk. Outcomes are shared by every decision
+    of a game, so a jointly trained value head overfits long before the policy
+    stops improving.
     """
     import torch
 
     from . import network as net
 
     net.require_torch()
+    if select not in ("val_loss", "val_policy_ce"):
+        raise ValueError(f"unknown selection metric {select!r}")
+    policy_target(np.ones((1, 1), dtype=np.float32), np.zeros(1, np.int64), target)
+    if value_target not in VALUE_TARGETS:
+        raise ValueError(f"unknown value target {value_target!r}: {VALUE_TARGETS}")
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(seed)
     games = data["games"]
@@ -554,11 +628,16 @@ def train_network(
     table = torch.as_tensor(data["card_table"], device=device)
 
     def tensors(indices):
-        return {k: torch.as_tensor(v, device=device) for k, v in dense(data, indices).items()}
+        batch = dense(data, indices)
+        batch["target"] = policy_target(batch["target"], batch["visit_best"], target)
+        batch["value_target"] = value_targets(batch, value_target)
+        return {k: torch.as_tensor(v, device=device) for k, v in batch.items()}
 
     train_t = tensors(train_idx)
     val_t = tensors(val_idx) if len(val_idx) else None
-    a_max = max(train_t["act_mask"].shape[1], val_t["act_mask"].shape[1] if val_t else 1)
+    a_max = max(
+        train_t["act_mask"].shape[1], val_t["act_mask"].shape[1] if val_t else 1
+    )
 
     def losses(batch):
         logits, value = model(batch, table)
@@ -568,11 +647,14 @@ def train_network(
         policy = -(target * logp.clamp(min=net.NEG_INF)).sum(-1)
         entropy = -(target * torch.log(target.clamp(min=1e-12))).sum(-1)
         value_loss = torch.nn.functional.binary_cross_entropy_with_logits(
+            value, batch["value_target"], reduction="none"
+        )
+        outcome_loss = torch.nn.functional.binary_cross_entropy_with_logits(
             value, batch["outcome"], reduction="none"
         )
         top1 = (logp.argmax(-1) == batch["visit_best"]).float()
         value_acc = ((value > 0).float() == (batch["outcome"] > 0.5).float()).float()
-        return policy, policy - entropy, value_loss, top1, value_acc
+        return policy, policy - entropy, value_loss, top1, value_acc, outcome_loss
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     steps_per_epoch = max(1, (len(train_idx) + batch_size - 1) // batch_size)
@@ -590,7 +672,7 @@ def train_network(
 
     def evaluate(t):
         model.eval()
-        sums = np.zeros(5)
+        sums = np.zeros(6)
         n = t["outcome"].shape[0]
         with torch.no_grad():
             for s in range(0, n, 1024):
@@ -598,7 +680,19 @@ def train_network(
                 parts = losses(subset(t, idx))
                 sums += [float(p.sum()) for p in parts]
         model.train()
-        return dict(zip(("policy_ce", "policy_kl", "value_bce", "top1", "value_acc"), sums / max(1, n)))
+        return dict(
+            zip(
+                (
+                    "policy_ce",
+                    "policy_kl",
+                    "value_bce",
+                    "top1",
+                    "value_acc",
+                    "outcome_bce",
+                ),
+                sums / max(1, n),
+            )
+        )
 
     for epoch in range(epochs):
         model.train()
@@ -606,7 +700,7 @@ def train_network(
         total = 0.0
         for s in range(0, len(train_idx), batch_size):
             batch = subset(train_t, order[s : s + batch_size])
-            policy, _kl, value_loss, _top1, _acc = losses(batch)
+            policy, _kl, value_loss, *_rest = losses(batch)
             loss = policy.mean() + value_weight * value_loss.mean()
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
@@ -621,23 +715,49 @@ def train_network(
             row["val_loss"] = val["policy_ce"] + value_weight * val["value_bce"]
         history.append(row)
         if log:
-            log(json.dumps({k: round(v, 5) if isinstance(v, float) else v for k, v in row.items()}))
-        score = row.get("val_loss", row["train_loss"])
+            log(
+                json.dumps(
+                    {
+                        k: round(v, 5) if isinstance(v, float) else v
+                        for k, v in row.items()
+                    }
+                )
+            )
+        score = row.get(select, row["train_loss"])
         if best is None or score < best[0] - 1e-5:
-            best = (score, epoch + 1, {k: v.detach().cpu().clone() for k, v in model.state_dict().items()})
+            best = (
+                score,
+                epoch + 1,
+                {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+            )
             stale = 0
         else:
             stale += 1
             if stale >= patience:
                 break
     model.load_state_dict(best[2])
+    refit = None
+    if value_refit and val_t is not None:
+        refit = _refit_value_head(
+            model,
+            table,
+            train_t,
+            val_t,
+            seed,
+            value_epochs,
+            batch_size,
+            lr,
+            weight_decay,
+            patience,
+            log,
+        )
     model = model.to("cpu").eval()
     metrics = {
         "seed": seed,
         "device": device,
         "epochs_run": len(history),
         "best_epoch": best[1],
-        "best_val_loss": best[0],
+        "best_score": best[0],
         "history": history,
         "train_decisions": int(len(train_idx)),
         "val_decisions": int(len(val_idx)),
@@ -652,10 +772,98 @@ def train_network(
             "value_weight": value_weight,
             "val_fraction": val_fraction,
             "patience": patience,
+            "select": select,
+            "target": target,
+            "value_target": value_target,
+            "value_refit": value_refit,
+            "value_epochs": value_epochs,
             "optimizer": "AdamW + OneCycleLR, grad clip 1.0",
             "max_actions": int(a_max),
         },
+        "value_refit": refit,
     }
     best_row = history[best[1] - 1]
     metrics["best"] = best_row
     return model, metrics
+
+
+def _refit_value_head(
+    model,
+    table,
+    train_t,
+    val_t,
+    seed,
+    epochs,
+    batch_size,
+    lr,
+    weight_decay,
+    patience,
+    log,
+):
+    """See ``value_refit`` in :func:`train_network`. Returns its record."""
+    import torch
+
+    model.eval()
+
+    def states(t):
+        n = t["outcome"].shape[0]
+        out = []
+        with torch.no_grad():
+            for s in range(0, n, 1024):
+                idx = torch.arange(s, min(n, s + 1024), device=t["outcome"].device)
+                tokens, _head = model.encode({k: v[idx] for k, v in t.items()}, table)
+                out.append(tokens[:, 0])
+        return torch.cat(out)
+
+    x_train, x_val = states(train_t), states(val_t)
+    y_train, y_val = train_t["value_target"], val_t["value_target"]
+    head = model.value_head
+    bce = torch.nn.functional.binary_cross_entropy_with_logits
+
+    def val_bce():
+        with torch.no_grad():
+            return float(bce(head(x_val).squeeze(-1), y_val))
+
+    def snapshot():
+        return {k: v.detach().clone() for k, v in head.state_dict().items()}
+
+    joint = val_bce()
+    best = (joint, 0, snapshot())
+    torch.manual_seed(seed + 1)
+    for layer in head.modules():
+        if isinstance(layer, torch.nn.Linear):
+            layer.reset_parameters()
+    optimizer = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
+    generator = torch.Generator(device="cpu").manual_seed(seed + 1)
+    history, stale = [], 0
+    for epoch in range(epochs):
+        order = torch.randperm(len(y_train), generator=generator).to(y_train.device)
+        for s in range(0, len(y_train), batch_size):
+            idx = order[s : s + batch_size]
+            loss = bce(head(x_train[idx]).squeeze(-1), y_train[idx])
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+        score = val_bce()
+        history.append({"epoch": epoch + 1, "val_value_bce": score})
+        if log:
+            log(json.dumps({"value_refit_epoch": epoch + 1, "val_value_bce": score}))
+        if score < best[0] - 1e-5:
+            best, stale = (score, epoch + 1, snapshot()), 0
+        else:
+            stale += 1
+            if stale >= patience:
+                break
+    head.load_state_dict(best[2])
+    with torch.no_grad():
+        logits = head(x_val).squeeze(-1)
+        outcome_bce = float(bce(logits, val_t["outcome"]))
+        outcome_acc = float(((logits > 0) == (val_t["outcome"] > 0.5)).float().mean())
+    return {
+        "joint_val_value_bce": joint,
+        "best_val_value_bce": best[0],
+        "best_val_outcome_bce": outcome_bce,
+        "best_val_value_acc": outcome_acc,
+        "best_epoch": best[1],  # 0: the jointly trained head was kept
+        "history": history,
+    }

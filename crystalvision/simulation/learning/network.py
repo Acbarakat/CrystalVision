@@ -212,14 +212,18 @@ if TORCH_AVAILABLE:
             self.act_type_emb = nn.Embedding(config.action_types, d)
             self.act_proj = nn.Linear(config.action_size, d)
             self.act_head = nn.Sequential(
-                nn.Linear(4 * d, d), nn.GELU(), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1)
+                nn.Linear(4 * d, d),
+                nn.GELU(),
+                nn.Linear(d, d),
+                nn.GELU(),
+                nn.Linear(d, 1),
             )
             self.value_head = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
             nn.init.normal_(self.pool_emb, std=0.02)
 
-        def forward(self, batch: dict, card_table):
-            """``(action_logits [B, A], value_logit [B])``; padded actions get
-            a large negative logit. ``card_table`` is ``[codes, CARD_SIZE]``."""
+        def encode(self, batch: dict, card_table):
+            """Final token states ``[B, 1 + pools + E, d]`` (global token first,
+            then the pool tokens, then the entities) and the entity offset."""
             ent = (
                 self.card_proj(card_table[batch["rows"]])
                 + self.zone_emb(batch["zones"])
@@ -239,10 +243,17 @@ if TORCH_AVAILABLE:
             )
             for block in self.blocks:
                 tokens = block(tokens, pad)
-            tokens = self.ln(tokens)
+            return self.ln(tokens), head
+
+        def forward(self, batch: dict, card_table):
+            """``(action_logits [B, A], value_logit [B])``; padded actions get
+            a large negative logit. ``card_table`` is ``[codes, CARD_SIZE]``."""
+            tokens, head = self.encode(batch, card_table)
+            b, _t, d = tokens.shape
+            e = tokens.shape[1] - head
             state = tokens[:, 0]
             ents = torch.cat(
-                [tokens[:, head:], torch.zeros(b, 1, d, device=ent.device)], dim=1
+                [tokens[:, head:], torch.zeros(b, 1, d, device=tokens.device)], dim=1
             )
             none = e  # index of the zero row
 
@@ -252,7 +263,9 @@ if TORCH_AVAILABLE:
 
             src = gather(batch["act_src"])
             tgt = gather(batch["act_tgt"])
-            act = self.act_type_emb(batch["act_type"]) + self.act_proj(batch["act_feats"])
+            act = self.act_type_emb(batch["act_type"]) + self.act_proj(
+                batch["act_feats"]
+            )
             a = act.shape[1]
             x = torch.cat([state[:, None, :].expand(-1, a, -1), act, src, tgt], dim=-1)
             logits = self.act_head(x).squeeze(-1)
@@ -300,7 +313,9 @@ def save_checkpoint(model, path, table: enc.CardTable, meta: dict | None = None)
     path = Path(path)
     pt = path.with_suffix(".pt")
     pt.parent.mkdir(parents=True, exist_ok=True)
-    state = {k: v.detach().to("cpu").contiguous() for k, v in model.state_dict().items()}
+    state = {
+        k: v.detach().to("cpu").contiguous() for k, v in model.state_dict().items()
+    }
     torch.save(state, pt)
     sidecar = {
         "format": CHECKPOINT_FORMAT,
@@ -315,7 +330,9 @@ def save_checkpoint(model, path, table: enc.CardTable, meta: dict | None = None)
         "torch": torch.__version__,
         **(meta or {}),
     }
-    path.with_suffix(".json").write_text(json.dumps(sidecar, indent=1, sort_keys=True) + "\n")
+    path.with_suffix(".json").write_text(
+        json.dumps(sidecar, indent=1, sort_keys=True) + "\n"
+    )
     return sidecar
 
 
@@ -328,7 +345,9 @@ def load_checkpoint(path, check_cards: bool = True):
     if sidecar.get("format") != CHECKPOINT_FORMAT:
         raise ValueError(f"{path} is not a distillation-network checkpoint")
     if sidecar.get("version") != CHECKPOINT_VERSION:
-        raise ValueError(f"{path}: unsupported checkpoint version {sidecar.get('version')}")
+        raise ValueError(
+            f"{path}: unsupported checkpoint version {sidecar.get('version')}"
+        )
     pt = path.with_suffix(".pt")
     if _sha256(pt) != sidecar["weights_sha256"]:
         raise ValueError(f"{pt} does not match the sha256 in its sidecar")
