@@ -36,11 +36,14 @@ from .actions import (
     PlayCard,
 )
 from .agents import RandomAgent
+from .metrics import PHASE_ORDER, STEP_LABELS
 from .render import PygameRenderer
 from .rules import Game
 from .state import Phase, Step
 
 ROW_HEIGHT = 28
+PHASE_CHIP_WIDTH = 96
+PHASE_CHIP_GAP = 6
 GROUP_HEADER_HEIGHT = 22
 PANEL_WIDTH = 900
 PANEL_MARGIN = 40
@@ -286,27 +289,6 @@ def action_label(game: Game, action: Action) -> str:
     return repr(action)
 
 
-# Turn structure shown by the phase tracker (CR 8.2): label per phase.
-PHASE_ORDER = (
-    (Phase.ACTIVE, "Active"),
-    (Phase.DRAW, "Draw"),
-    (Phase.MAIN_1, "Main 1"),
-    (Phase.ATTACK, "Attack"),
-    (Phase.MAIN_2, "Main 2"),
-    (Phase.END, "End"),
-)
-
-
-# Attack sub-steps, shown on the Attack chip while an attack is in progress.
-STEP_LABELS = {
-    Step.ATTACK_DECLARATION: "Declare",
-    Step.ATTACK_RESPONSE: "Respond",
-    Step.BLOCKER_DECLARATION: "Block",
-    Step.BLOCK_RESPONSE: "Respond",
-    Step.DAMAGE_RESOLUTION: "Damage",
-}
-
-
 def phase_statuses(game: Game) -> list[tuple[Phase, str, str]]:
     """``(phase, label, status)`` per phase; status is done/current/upcoming."""
     phases = [phase for phase, _ in PHASE_ORDER]
@@ -426,6 +408,11 @@ class PygameUI:
             reveal_mode=self.reveal_mode,
             viewer=human_player,
             animations=animations,
+        )
+        # The phase tracker sits at the right of the centre bar; keep the
+        # board's header text out from under it.
+        self.renderer.inner.header_reserve = len(PHASE_ORDER) * (
+            PHASE_CHIP_WIDTH + PHASE_CHIP_GAP
         )
         # Visual-effects director (None when animations are off); it only
         # reads the game and never changes a decision or the rules.
@@ -707,7 +694,7 @@ class PygameUI:
         mine = game.state.turn_player == self.human_player
         accent = (255, 214, 102) if mine else (255, 120, 100)
         font = inner.get_font(os.path.join("font", "Minecraft.ttf"), 14)
-        chip_w, chip_h, gap = 96, 34, 6
+        chip_w, chip_h, gap = PHASE_CHIP_WIDTH, 34, PHASE_CHIP_GAP
         statuses = phase_statuses(game)
         x = width - 16 - len(statuses) * (chip_w + gap) + gap
         y = height // 2 - chip_h // 2
