@@ -388,6 +388,7 @@ class PygameUI:
         reveal_all: bool | None = None,
         reveal_mode: str | None = None,
         ai_agent=None,
+        animations: bool | None = None,
     ) -> None:
         from ..render import resolve_reveal_mode
 
@@ -424,7 +425,15 @@ class PygameUI:
             preview_height=preview_height,
             reveal_mode=self.reveal_mode,
             viewer=human_player,
+            animations=animations,
         )
+        # Visual-effects director (None when animations are off); it only
+        # reads the game and never changes a decision or the rules.
+        self.fx = self.renderer.fx
+        if self.fx is not None:
+            self.fx.human_seat = human_player
+        self._fx_timer_ms = 0
+        self._ex_burst_t0: int | None = None
         # Hover inspection (issue #20): read-only, never touches selection.
         self.hover_card = None
         # Rect of the selected-action detail image from the latest panel
@@ -526,8 +535,12 @@ class PygameUI:
 
         def select_ex_burst(game, player_index, card):
             if player_index == self.human_player and self.choice_agent is None:
-                return self._choose_ex_burst(card, player_index)
-            return original_ex_burst_selector(game, player_index, card)
+                triggered = self._choose_ex_burst(card, player_index)
+            else:
+                triggered = original_ex_burst_selector(game, player_index, card)
+            if triggered and self.fx is not None:
+                self.fx.ex_burst(card, player_index)
+            return triggered
 
         game.ex_burst_selector = select_ex_burst
 
@@ -604,14 +617,28 @@ class PygameUI:
     # Drawing
     # ------------------------------------------------------------------
     def _draw(self, actions: Sequence[Action] | None = None) -> None:
+        fx = self.fx
+        lift_pos = None
+        if fx is not None:
+            # Lift the hovered card unless a panel covered it last frame.
+            pos = self.hover_pos
+            if pos is not None and not any(
+                rect.collidepoint(pos) for rect in self.overlay_rects
+            ):
+                lift_pos = pos
+            fx.observe(self.game)
+            self._update_fx_focus(actions)
         self.overlay_rects = []
         self.renderer.inner.render_game(
             self.game.state,
             self.game.power_of,
             applied_effects=self.game.applied_effects,
+            lift_pos=lift_pos,
         )
         self._draw_log()
         self._draw_phase_tracker()
+        if fx is not None:
+            fx.paint_overlay(self.renderer.inner)
         if actions is not None and self._may_show_actions():
             self._draw_action_panel(actions)
 
@@ -620,7 +647,48 @@ class PygameUI:
 
         self._draw_hover_preview()
         self._draw_thinking()
+        self._sync_fx_timer()
         self.renderer.pygame.display.flip()
+
+    # ------------------------------------------------------------------
+    # Visual effects (animation frames and focus highlights)
+    # ------------------------------------------------------------------
+    def _sync_fx_timer(self) -> None:
+        """Wake the blocking ``event.wait`` while effects need frames.
+
+        A repeating pygame timer posts a tick event only while something
+        animates (fast) or pulses (slow); it is switched off when idle, so a
+        still board costs nothing.
+        """
+        interval = self.fx.frame_interval() if self.fx is not None else 0
+        if interval != self._fx_timer_ms:
+            pygame = self.renderer.pygame
+            pygame.time.set_timer(pygame.USEREVENT + 1, interval)
+            self._fx_timer_ms = interval
+
+    def _update_fx_focus(self, actions: Sequence[Action] | None) -> None:
+        """Tell the director which cards the legal actions can use."""
+        fx = self.fx
+        if actions is None or not actions or not self._may_show_actions():
+            fx.set_focus()
+            return
+        seat = self.game.decision_player
+        usable_perms, usable_hand = [], []
+        for action in actions:
+            if isinstance(action, PlayCard):
+                usable_hand.append((seat, action.hand_index))
+            else:
+                permanent = self._permanent_for_action(action)
+                if permanent is not None:
+                    usable_perms.append(permanent)
+        selected_perm = selected_hand = None
+        if 0 <= self.selected < len(actions):
+            chosen = actions[self.selected]
+            if isinstance(chosen, PlayCard):
+                selected_hand = (seat, chosen.hand_index)
+            else:
+                selected_perm = self._permanent_for_action(chosen)
+        fx.set_focus(selected_perm, usable_perms, selected_hand, usable_hand)
 
     def _draw_phase_tracker(self) -> None:
         """Turn-phase strip on the centre bar: icon chips, current one lit.
@@ -2323,7 +2391,9 @@ class PygameUI:
             previous = self.hover_pos
             if not self.renderer.handle_events():
                 return False
-            if self.hover_pos != previous and self._update_hover(self.hover_pos):
+            if (self.hover_pos != previous and self._update_hover(self.hover_pos)) or (
+                self.fx is not None and self.fx.active()
+            ):
                 self._draw()
         return True
 
@@ -2427,6 +2497,16 @@ class PygameUI:
         )
         screen.blit(panel, (x, y))
 
+        if self.fx is not None and self._ex_burst_t0 is not None:
+            # Slam the stamp in once, then hold it beside the title.
+            elapsed = pygame.time.get_ticks() - self._ex_burst_t0
+            self.fx.draw_burst_stamp(
+                self.renderer.inner,
+                (x + panel_w - 120, y + 78),
+                min(0.5, elapsed / 1500),
+                scale=0.42,
+            )
+
         player_name = self.game.state.players[player_index].name
         self.renderer.inner.render_fftcg_markup(
             "《EX-BURST》EX Burst",
@@ -2493,6 +2573,9 @@ class PygameUI:
         pygame = self.renderer.pygame
         selected = 0
         option_count = 2
+        self._ex_burst_t0 = pygame.time.get_ticks()
+        if self.fx is not None:
+            self.fx.keep_active(700)
 
         while True:
             self._draw()

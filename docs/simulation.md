@@ -417,6 +417,52 @@ hands: the viewer's own hand is always shown. The CLI text output
 (`Game.render()`) prints counts only. Not safe: anything in "all", and
 `GameState.log` read raw.
 
+### Visual effects in the pygame window
+
+`crystalvision.simulation.engine.fx.FxDirector` adds motion and status cues
+to the board. It is visual only: it reads the `Game` (state, `power_of`,
+`applied_effects`, keyword checks) and never changes it, so decisions, the
+log, RL observations and rules are identical with or without it.
+
+Each frame `observe` snapshots the read-only state and diffs it against the
+previous frame; every difference becomes a short timed effect:
+
+| Cue | Trigger |
+|---|---|
+| Attack lunge, held while the attack is live; blocker steps in; clash flash + shake | `state.attacker` / `party` / `blocker`, or `attacks_this_turn` rising (a quick strike when an attack ran between two frames) |
+| Damage / power number pop, hit flash + shake, damage bar that ticks up | `Permanent.damage` / `power_of` change |
+| Buff / debuff glow, Freeze tint, floating Haste / Brave / First Strike badges | `applied_effects`, `frozen`, `has_keyword` |
+| Enter slide + sparkle | a permanent appears on the field |
+| Shatter + slide to the Break Zone (or fade when it left otherwise) | a permanent leaves the field; matched against new Break Zone cards |
+| Summon / discard glides into the Break Zone | new Break Zone cards that were not on the field |
+| Cast trail to the stack, target highlight + animated arrows, resolve burst, stack chips | `state.stack` objects and their declared targets |
+| `BURST` stamp (and an animated stamp in the EX Burst dialogue) | an EX Burst that was triggered |
+| Phase / turn banner, active-player side glow | `state.phase`, `state.turn` |
+| CP crystals (fly to the cast card or stack when one appears in the same frame) | a Backup becoming dull |
+| Hover lift + shadow, selected-action ring, usable-card glow | pointer position and the legal actions shown in the panel |
+
+Defaults and switches:
+
+- `PygameRenderer(..., animations=None)` / `PygameUI(..., animations=None)`:
+  on for the `human` window, off for `rgb_array`, so frames returned to
+  agents stay deterministic and unchanged. `animations=True` opts an
+  `rgb_array` renderer in (the tests do); `animations=False` or
+  `CRYSTALVISION_ANIMATIONS=0` turns the window effects off.
+- The window normally blocks on `pygame.event.wait()`. While effects run,
+  a pygame timer posts a tick event (about 30 fps, or 10 fps for steady
+  pulses such as auras and the selected-card ring) so the loop redraws; it is
+  switched off when the board is still.
+- Cards that lunge or are lifted are drawn last, but hit rects stay at the
+  resting position, so hover never shifts under the pointer. Glow, icon and
+  text surfaces are cached; nothing is added to the card-image cache.
+- Effects use only what the viewer may see: Break Zone and field cards are
+  public, other seats' hands only produce position cues (no identity), and
+  the selected / usable highlights appear only while the human seat decides.
+- A failure inside the director disables the effects instead of raising.
+
+Tests: `tests/test_simulation_fx.py` (injected clock, no display needed for
+the diff logic; off-screen renders and the dummy video driver for drawing).
+
 ### LLM player (issue #17)
 
 `crystalvision.simulation.llm.LLMAgent` is a player behind the same

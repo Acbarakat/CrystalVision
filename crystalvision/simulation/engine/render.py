@@ -17,6 +17,7 @@ opt-in that shows both hands and leaks private information.
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -39,6 +40,7 @@ class PygameRenderer:
         reveal_all: bool | None = None,
         viewer: int | None = 0,
         reveal_mode: str | None = None,
+        animations: bool | None = None,
     ) -> None:
         if render_mode not in RENDER_MODES:
             raise ValueError(f"render_mode must be one of {RENDER_MODES}")
@@ -67,6 +69,21 @@ class PygameRenderer:
             viewer=viewer,
             reveal_mode=reveal_mode,
         )
+        # Visual effects (``engine.fx``): attack motion, auras, particles,
+        # banners. On by default for the window only, so ``rgb_array`` frames
+        # stay deterministic and unchanged; ``animations=True`` opts in and
+        # ``CRYSTALVISION_ANIMATIONS=0`` turns the default off.
+        if animations is None:
+            animations = (
+                render_mode == "human"
+                and os.environ.get("CRYSTALVISION_ANIMATIONS", "1") != "0"
+            )
+        self.fx = None
+        if animations:
+            from .fx import FxDirector
+
+            self.fx = FxDirector(game)
+        self.inner.fx = self.fx
         self.inner.hover_preview = hover_preview
         self.inner.preview_height = preview_height
         # Physical pointer position, tracked from MOUSEMOTION in human mode.
@@ -88,12 +105,16 @@ class PygameRenderer:
 
         if hover_pos is None and self.render_mode == "human":
             hover_pos = self.hover_pos
+        if self.fx is not None:
+            self.fx.observe(self.game)
         self.inner.render_game(
             self.game.state,
             self.game.power_of,
             hover_pos,
             applied_effects=self.game.applied_effects,
         )
+        if self.fx is not None:
+            self.fx.paint_overlay(self.inner)
         self.hover_card = (
             self.inner.card_at(hover_pos) if self.inner.hover_preview else None
         )

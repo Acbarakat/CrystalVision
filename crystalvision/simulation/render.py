@@ -1,3 +1,4 @@
+import functools
 import os
 import re
 from functools import cached_property, cache
@@ -329,6 +330,17 @@ class FFTCGRender:
         # Applied-effect rows shown before collapsing into "+N more".
         self.max_effect_rows = 8
         self.last_effect_lines: list[str] = []
+        # Optional visual-effects director (``engine.fx.FxDirector``); None
+        # draws the plain board exactly as before. Visual only.
+        self.fx = None
+        # Base (un-moved) rects of the field permanents / zone anchor points
+        # from the latest ``render_game``, keyed by ``id(permanent)`` and
+        # ``(name, seat)``; the director reads them to place effects.
+        self.permanent_rects: dict[int, pygame.Rect] = {}
+        self.anchors: dict[tuple[str, int], tuple[int, int]] = {}
+        # Cards drawn after the rest of the board (lifted / moving ones).
+        self._deferred: list = []
+        self._lift_rect: pygame.Rect | None = None
         self.hover_preview = True
         self.preview_height: int | None = None
         self.last_preview_rect: pygame.Rect | None = None
@@ -863,7 +875,14 @@ class FFTCGRender:
         self.screen.blit(font.render(str(text), True, color), (x, y))
 
     def blit_card(
-        self, card_code: str, x: int, y: int, height: int, card=None, permanent=None
+        self,
+        card_code: str,
+        x: int,
+        y: int,
+        height: int,
+        card=None,
+        permanent=None,
+        hit_rect: pygame.Rect | None = None,
     ) -> int:
         """Draw a card image scaled to ``height``; return its width.
 
@@ -871,15 +890,27 @@ class FFTCGRender:
         record its hit rectangle for hover inspection, and ``permanent`` for
         a field card so hover can list its applied effects.
         """
-        return self.blit_card_rect(card_code, x, y, height, card, permanent).width
+        return self.blit_card_rect(
+            card_code, x, y, height, card, permanent, hit_rect
+        ).width
 
     def blit_card_rect(
-        self, card_code: str, x: int, y: int, height: int, card=None, permanent=None
+        self,
+        card_code: str,
+        x: int,
+        y: int,
+        height: int,
+        card=None,
+        permanent=None,
+        hit_rect: pygame.Rect | None = None,
     ) -> pygame.Rect:
         """Draw a card image scaled to ``height``; return its screen rect.
 
         The rect is taken from the actual rendered image size. When ``card``
         is given, ``(rect, card)`` is appended to ``card_hit_rects``.
+        ``hit_rect`` overrides the recorded rect: a lifted or moving card is
+        still hit-tested at its resting position, so the hover target never
+        shifts under the pointer.
         """
         img = self.get_scaled_card_image(card_code, height)
         self.screen.blit(img, (x, y))
@@ -887,7 +918,7 @@ class FFTCGRender:
         if card is not None:
             if permanent is not None:
                 self.card_hit_permanents[len(self.card_hit_rects)] = permanent
-            self.card_hit_rects.append((rect, card))
+            self.card_hit_rects.append((rect if hit_rect is None else hit_rect, card))
         return rect
 
     # ------------------------------------------------------------------
@@ -1544,6 +1575,7 @@ class FFTCGRender:
         reveal_all: bool | None = None,
         viewer: int | None = None,
         reveal_mode: str | None = None,
+        lift_pos=None,
     ) -> None:
         """Render a ``GameState`` from the basic engine.
 
@@ -1564,6 +1596,11 @@ class FFTCGRender:
         renderer's visibility (see :meth:`set_visibility`); an omitted one
         keeps its current value. Forget/persist raise ``ValueError`` for an
         invalid seat.
+
+        With a visual-effects director attached (``self.fx``), the card under
+        ``lift_pos`` (default ``hover_pos``) in the previous frame's hit
+        rects is drawn lifted and enlarged, and moving cards are drawn on
+        top. Hit rects always stay at the resting position.
         """
         if reveal_all is not None or reveal_mode is not None:
             self.set_visibility(
@@ -1575,7 +1612,17 @@ class FFTCGRender:
             self.set_visibility(viewer=viewer, reveal_mode=self.reveal_mode)
         if self.reveal_mode != "all":
             validate_viewer(self.viewer, len(state.players))
+        self._lift_rect = None
+        lift_pos = hover_pos if lift_pos is None else lift_pos
+        if self.fx is not None and lift_pos is not None:
+            for rect, _card in reversed(self.card_hit_rects):
+                if rect.collidepoint(lift_pos):
+                    self._lift_rect = rect
+                    break
         self.clear_hover()
+        self.permanent_rects = {}
+        self.anchors = {}
+        self._deferred = []
         self._state = state
         self._power_of = power_of
         self._applied_effects = applied_effects
@@ -1608,8 +1655,103 @@ class FFTCGRender:
         header_box = pygame.Rect(0, self.screen_height // 2 - 20, self.screen_width, 40)
         pygame.draw.rect(self.screen, (10, 35, 28), header_box)
         self.blit_text(header, 16, header_box.y + 8, size=22, color=(245, 220, 150))
+        deferred, self._deferred = self._deferred, []
+        for draw in deferred:
+            draw()
+        if self.fx is not None:
+            self.fx.paint(self)
         if hover_pos is not None:
             self.render_hover_preview_at(hover_pos)
+
+    LIFT_SCALE = 1.14
+    LIFT_PIXELS = 8
+
+    def _lifted_geometry(self, card_code: str, base: pygame.Rect, offset):
+        """``(x, y, height)`` of a hover-lifted card: larger, raised, centred."""
+        height = int(base.height * self.LIFT_SCALE)
+        width = self.get_scaled_card_image(card_code, height).get_width()
+        x = base.centerx - width // 2 + offset[0]
+        y = base.bottom - height - self.LIFT_PIXELS + offset[1]
+        return x, y, height
+
+    def _draw_hand_card(
+        self,
+        seat: int,
+        index: int,
+        card,
+        base: pygame.Rect,
+        hover: bool,
+        lifted: bool,
+    ) -> None:
+        x, y, height = base.x, base.y, base.height
+        if lifted:
+            x, y, height = self._lifted_geometry(card.code, base, (0, 0))
+            if self.fx is not None:
+                self.fx.paint_lift_shadow(self, base)
+        rect = self.blit_card_rect(
+            card.code, x, y, height, card if hover else None, hit_rect=base
+        )
+        self.render_card_cost_icons(card, x + 2, y + 2, height)
+        if self.fx is not None:
+            self.fx.paint_hand_card(self, seat, index, rect)
+
+    def _draw_permanent(
+        self,
+        i: int,
+        zone: str,
+        permanent,
+        base: pygame.Rect,
+        power_of,
+        visible: bool,
+        offset=(0, 0),
+        lifted: bool = False,
+    ) -> None:
+        """Draw one field card and its status overlays at ``base`` + ``offset``."""
+        x, y, height = base.x + offset[0], base.y + offset[1], base.height
+        if lifted:
+            x, y, height = self._lifted_geometry(permanent.card.code, base, offset)
+            if self.fx is not None:
+                self.fx.paint_lift_shadow(self, base.move(offset))
+        width = self.blit_card(
+            permanent.card.code,
+            x,
+            y,
+            height,
+            permanent.card if visible else None,
+            permanent if visible else None,
+            hit_rect=base,
+        )
+        self.render_card_cost_icons(permanent.card, x + 2, y + 2, height)
+        if permanent.card.is_forward:
+            # Number only: a "POWER" prefix overflowed the card width
+            # and pushed the value under the next card.
+            power = power_of(permanent) if power_of is not None else permanent.power
+            self.blit_text(f"{power:,}", x + 4, y + height - 20, 14)
+            if permanent.damage:
+                self.blit_text(
+                    f"DMG {permanent.damage:,}",
+                    x + 4,
+                    y + height - 38,
+                    13,
+                    (255, 120, 120),
+                )
+        if permanent.dull:
+            shade = pygame.Surface((width, height), pygame.SRCALPHA)
+            shade.fill((22, 24, 30, 145))
+            self.screen.blit(shade, (x, y))
+            self.blit_text("DULL", x + 4, y + 2, 14, (255, 220, 120))
+        else:
+            pygame.draw.rect(self.screen, (110, 225, 155), (x, y, width, height), 2)
+            self.blit_text("ACTIVE", x + 4, y + 2, 12, (180, 255, 200))
+        if permanent.is_backup:
+            self.blit_text("CP 1", x + 4, y + height - 18, 13, (255, 240, 135))
+        if self.fx is not None:
+            self.fx.paint_permanent(self, permanent, pygame.Rect(x, y, width, height))
+
+    @property
+    def stack_anchor(self) -> tuple[int, int]:
+        """Where Summons/abilities on the stack are drawn (the centre bar)."""
+        return (self.screen_width // 2, self.screen_height // 2)
 
     def render_engine_player(self, i: int, player, state, power_of=None) -> None:
         marker = "  <- turn" if state.turn_player == i else ""
@@ -1623,7 +1765,7 @@ class FFTCGRender:
         # Hand
         y = self._row_y(i, 42, 84)
         x = 20
-        for card in player.hand:
+        for index, card in enumerate(player.hand):
             x += 36
             card_x = x
             if not self.card_identity_visible(i, "hand", card):
@@ -1632,8 +1774,18 @@ class FFTCGRender:
                 self.blit_card_back(card_x, y, 84)
                 continue
             hover = self.hover_identity_visible(i, "hand", card)
-            self.blit_card(card.code, card_x, y, 84, card if hover else None)
-            self.render_card_cost_icons(card, card_x + 2, y + 2, 84)
+            width = self.get_scaled_card_image(card.code, 84).get_width()
+            base = pygame.Rect(card_x, y, width, 84)
+            lifted = hover and self._lift_rect is not None and base == self._lift_rect
+            if lifted:
+                self._deferred.append(
+                    functools.partial(
+                        self._draw_hand_card, i, index, card, base, hover, True
+                    )
+                )
+            else:
+                self._draw_hand_card(i, index, card, base, hover, False)
+        self.anchors[("hand", i)] = ((20 + x + 40) // 2, y + 42)
 
         # Field
         rows = (
@@ -1655,42 +1807,33 @@ class FFTCGRender:
                     x += self.blit_card_back(card_x, y, height) + 6
                     continue
                 visible = self.hover_identity_visible(i, zone, permanent.card)
-                width = self.blit_card(
-                    permanent.card.code,
-                    card_x,
-                    y,
-                    height,
-                    permanent.card if visible else None,
-                    permanent if visible else None,
+                width = self.get_scaled_card_image(
+                    permanent.card.code, height
+                ).get_width()
+                base = pygame.Rect(card_x, y, width, height)
+                self.permanent_rects[id(permanent)] = base
+                offset = (
+                    self.fx.offset_for(id(permanent)) if self.fx is not None else (0, 0)
                 )
-                self.render_card_cost_icons(permanent.card, card_x + 2, y + 2, height)
-                if permanent.card.is_forward:
-                    # Number only: a "POWER" prefix overflowed the card width
-                    # and pushed the value under the next card.
-                    power = (
-                        power_of(permanent) if power_of is not None else permanent.power
-                    )
-                    self.blit_text(f"{power:,}", x + 4, y + height - 20, 14)
-                    if permanent.damage:
-                        self.blit_text(
-                            f"DMG {permanent.damage:,}",
-                            x + 4,
-                            y + height - 38,
-                            13,
-                            (255, 120, 120),
-                        )
-                if permanent.dull:
-                    shade = pygame.Surface((width, height), pygame.SRCALPHA)
-                    shade.fill((22, 24, 30, 145))
-                    self.screen.blit(shade, (x, y))
-                    self.blit_text("DULL", x + 4, y + 2, 14, (255, 220, 120))
+                lifted = (
+                    visible and self._lift_rect is not None and base == self._lift_rect
+                )
+                draw = functools.partial(
+                    self._draw_permanent,
+                    i,
+                    zone,
+                    permanent,
+                    base,
+                    power_of,
+                    visible,
+                    offset,
+                    lifted,
+                )
+                if lifted or offset != (0, 0):
+                    # Drawn last so a lunging / lifted card is never covered.
+                    self._deferred.append(draw)
                 else:
-                    pygame.draw.rect(
-                        self.screen, (110, 225, 155), (x, y, width, height), 2
-                    )
-                    self.blit_text("ACTIVE", x + 4, y + 2, 12, (180, 255, 200))
-                if permanent.is_backup:
-                    self.blit_text("CP 1", x + 4, y + height - 18, 13, (255, 240, 135))
+                    draw()
                 x += width + 6
             distance += height + 14
 
@@ -1705,6 +1848,7 @@ class FFTCGRender:
             hover = self.hover_identity_visible(i, "damage_zone", card)
             self.blit_card(card.code, x, y, 54, card if hover else None)
         self.blit_text(f"Damage ({player.damage})", x + 60, y + 18, size=20)
+        self.anchors[("damage", i)] = (x + 30, y + 27)
 
         deck_x = self.screen_width - 300
         if player.deck:
@@ -1717,6 +1861,7 @@ class FFTCGRender:
         self.blit_text(f"Deck ({len(player.deck)})", deck_x, y + 58, size=18)
 
         break_x = self.screen_width - 160
+        self.anchors[("break", i)] = (break_x + 20, y + 27)
         if player.break_zone:
             top = player.break_zone[-1]
             if self.card_identity_visible(i, "break_zone", top):
