@@ -1,0 +1,571 @@
+{
+ "ladder_schema": 1,
+ "block": "dev",
+ "block_id": 0,
+ "players": {
+  "ismcts50": {
+   "id": "ismcts50",
+   "kind": "ismcts",
+   "sub_decisions": "deterministic",
+   "weights": null,
+   "arm": null,
+   "iterations": 50,
+   "exploration": 0.7,
+   "max_sim_steps": 5000,
+   "mirror": false,
+   "note": "SO-ISMCTS, 50 iterations",
+   "seconds": null,
+   "version": "097f0a89295d",
+   "weights_sha256": null,
+   "targets": "deterministic",
+   "payments": "random"
+  },
+  "snapshot_det": {
+   "id": "snapshot_det",
+   "kind": "linear_q",
+   "sub_decisions": "deterministic",
+   "weights": "phase1_cards_random_opus1_select.json",
+   "arm": "cards",
+   "iterations": null,
+   "exploration": 0.7,
+   "max_sim_steps": 5000,
+   "mirror": true,
+   "note": "committed snapshot, deterministic sub-decisions",
+   "seconds": null,
+   "version": "d9eaeab6eca9",
+   "weights_sha256": "055215857232dfa4eca03804d7c01251f47d00ab4a67c4a6f0dd3678841e3708",
+   "targets": "deterministic",
+   "payments": "random"
+  }
+ },
+ "ratings": [
+  {
+   "player": "ismcts50",
+   "rating": 29.745721841752673,
+   "ci95": [
+    6.935065093051373,
+    55.53590686830168
+   ],
+   "games": 200
+  },
+  {
+   "player": "snapshot_det",
+   "rating": -29.745721841752673,
+   "ci95": [
+    -55.53590686830168,
+    -6.935065093051373
+   ],
+   "games": 200
+  }
+ ],
+ "anchor": null,
+ "matrix": [
+  {
+   "a": "ismcts50",
+   "b": "snapshot_det",
+   "score": 117.0,
+   "games": 200,
+   "win_rate": 0.585,
+   "ci95": [
+    0.5157391484647246,
+    0.6510571460015516
+   ]
+  },
+  {
+   "a": "snapshot_det",
+   "b": "snapshot_det",
+   "score": 268.0,
+   "games": 500,
+   "win_rate": 0.536,
+   "ci95": [
+    0.49217923414911574,
+    0.5792718133290585
+   ]
+  }
+ ],
+ "per_condition": {
+  "starter_mix": {
+   "ratings": {
+    "ismcts50": 53.062888679489326,
+    "snapshot_det": -53.062888679489326
+   },
+   "matrix": [
+    {
+     "a": "ismcts50",
+     "b": "snapshot_det",
+     "score": 26.0,
+     "games": 40,
+     "win_rate": 0.65,
+     "ci95": [
+      0.4950588071541522,
+      0.7786547121083087
+     ]
+    },
+    {
+     "a": "snapshot_det",
+     "b": "snapshot_det",
+     "score": 52.0,
+     "games": 100,
+     "win_rate": 0.52,
+     "ci95": [
+      0.42316577691101653,
+      0.6153544831382237
+     ]
+    }
+   ]
+  },
+  "random_opus1": {
+   "ratings": {
+    "ismcts50": 62.63012566796692,
+    "snapshot_det": -62.63012566796692
+   },
+   "matrix": [
+    {
+     "a": "ismcts50",
+     "b": "snapshot_det",
+     "score": 27.0,
+     "games": 40,
+     "win_rate": 0.675,
+     "ci95": [
+      0.5201774606620777,
+      0.7991549784774601
+     ]
+    },
+    {
+     "a": "snapshot_det",
+     "b": "snapshot_det",
+     "score": 60.0,
+     "games": 100,
+     "win_rate": 0.6,
+     "ci95": [
+      0.5020025860174634,
+      0.6905987142287374
+     ]
+    }
+   ]
+  },
+  "same_FFVII": {
+   "ratings": {
+    "ismcts50": 8.585640108362163,
+    "snapshot_det": -8.585640108362163
+   },
+   "matrix": [
+    {
+     "a": "ismcts50",
+     "b": "snapshot_det",
+     "score": 21.0,
+     "games": 40,
+     "win_rate": 0.525,
+     "ci95": [
+      0.3749736199712279,
+      0.670645299905849
+     ]
+    },
+    {
+     "a": "snapshot_det",
+     "b": "snapshot_det",
+     "score": 57.0,
+     "games": 100,
+     "win_rate": 0.57,
+     "ci95": [
+      0.4721538947286719,
+      0.6626670154436687
+     ]
+    }
+   ]
+  },
+  "same_FFX": {
+   "ratings": {
+    "ismcts50": -17.213429304891378,
+    "snapshot_det": 17.213429304891378
+   },
+   "matrix": [
+    {
+     "a": "ismcts50",
+     "b": "snapshot_det",
+     "score": 18.0,
+     "games": 40,
+     "win_rate": 0.45,
+     "ci95": [
+      0.3070530771108914,
+      0.601709083134955
+     ]
+    },
+    {
+     "a": "snapshot_det",
+     "b": "snapshot_det",
+     "score": 47.0,
+     "games": 100,
+     "win_rate": 0.47,
+     "ci95": [
+      0.37510817888094034,
+      0.5671114310451995
+     ]
+    }
+   ]
+  },
+  "same_FFXIII": {
+   "ratings": {
+    "ismcts50": 43.798307754375124,
+    "snapshot_det": -43.798307754375124
+   },
+   "matrix": [
+    {
+     "a": "ismcts50",
+     "b": "snapshot_det",
+     "score": 25.0,
+     "games": 40,
+     "win_rate": 0.625,
+     "ci95": [
+      0.4703243901750228,
+      0.7577702092103612
+     ]
+    },
+    {
+     "a": "snapshot_det",
+     "b": "snapshot_det",
+     "score": 52.0,
+     "games": 100,
+     "win_rate": 0.52,
+     "ci95": [
+      0.42316577691101653,
+      0.6153544831382237
+     ]
+    }
+   ]
+  }
+ },
+ "seat_split": {
+  "ismcts50": {
+   "went_first": {
+    "score": 61.0,
+    "games": 100,
+    "win_rate": 0.61,
+    "ci95": [
+     0.5120301696819712,
+     0.6998312605888496
+    ]
+   },
+   "went_second": {
+    "score": 56.0,
+    "games": 100,
+    "win_rate": 0.56,
+    "ci95": [
+     0.46228104575723733,
+     0.6532797343904831
+    ]
+   },
+   "seat0": {
+    "score": 66.0,
+    "games": 100,
+    "win_rate": 0.66,
+    "ci95": [
+     0.56277728776086,
+     0.7453847926330613
+    ]
+   },
+   "seat1": {
+    "score": 51.0,
+    "games": 100,
+    "win_rate": 0.51,
+    "ci95": [
+     0.41348011860427875,
+     0.6057800114203413
+    ]
+   }
+  },
+  "snapshot_det": {
+   "went_first": {
+    "score": 44.0,
+    "games": 100,
+    "win_rate": 0.44,
+    "ci95": [
+     0.3467202656095169,
+     0.5377189542427627
+    ]
+   },
+   "went_second": {
+    "score": 39.0,
+    "games": 100,
+    "win_rate": 0.39,
+    "ci95": [
+     0.3001687394111505,
+     0.48796983031802876
+    ]
+   },
+   "seat0": {
+    "score": 49.0,
+    "games": 100,
+    "win_rate": 0.49,
+    "ci95": [
+     0.3942199885796587,
+     0.5865198813957212
+    ]
+   },
+   "seat1": {
+    "score": 34.0,
+    "games": 100,
+    "win_rate": 0.34,
+    "ci95": [
+     0.25461520736693877,
+     0.4372227122391401
+    ]
+   }
+  }
+ },
+ "pairings": [
+  {
+   "a": "ismcts50",
+   "b": "snapshot_det",
+   "condition": "random_opus1",
+   "games": 40,
+   "a_score": 27.0,
+   "a_wins": 27,
+   "draws": 0,
+   "b_wins": 13,
+   "seconds": 3595.0371316520323,
+   "indices": [
+    0,
+    39
+   ]
+  },
+  {
+   "a": "ismcts50",
+   "b": "snapshot_det",
+   "condition": "same_FFVII",
+   "games": 40,
+   "a_score": 21.0,
+   "a_wins": 21,
+   "draws": 0,
+   "b_wins": 19,
+   "seconds": 4118.865400836992,
+   "indices": [
+    0,
+    39
+   ]
+  },
+  {
+   "a": "ismcts50",
+   "b": "snapshot_det",
+   "condition": "same_FFX",
+   "games": 40,
+   "a_score": 18.0,
+   "a_wins": 18,
+   "draws": 0,
+   "b_wins": 22,
+   "seconds": 4435.10758500002,
+   "indices": [
+    0,
+    39
+   ]
+  },
+  {
+   "a": "ismcts50",
+   "b": "snapshot_det",
+   "condition": "same_FFXIII",
+   "games": 40,
+   "a_score": 25.0,
+   "a_wins": 25,
+   "draws": 0,
+   "b_wins": 15,
+   "seconds": 4013.0144196189794,
+   "indices": [
+    0,
+    39
+   ]
+  },
+  {
+   "a": "ismcts50",
+   "b": "snapshot_det",
+   "condition": "starter_mix",
+   "games": 40,
+   "a_score": 26.0,
+   "a_wins": 26,
+   "draws": 0,
+   "b_wins": 14,
+   "seconds": 4009.7256260670547,
+   "indices": [
+    0,
+    39
+   ]
+  },
+  {
+   "a": "snapshot_det",
+   "b": "snapshot_det",
+   "condition": "random_opus1",
+   "games": 100,
+   "a_score": 60.0,
+   "a_wins": 60,
+   "draws": 0,
+   "b_wins": 40,
+   "seconds": 8.766671870063874,
+   "indices": [
+    0,
+    99
+   ]
+  },
+  {
+   "a": "snapshot_det",
+   "b": "snapshot_det",
+   "condition": "same_FFVII",
+   "games": 100,
+   "a_score": 57.0,
+   "a_wins": 57,
+   "draws": 0,
+   "b_wins": 43,
+   "seconds": 9.36487850395497,
+   "indices": [
+    0,
+    99
+   ]
+  },
+  {
+   "a": "snapshot_det",
+   "b": "snapshot_det",
+   "condition": "same_FFX",
+   "games": 100,
+   "a_score": 47.0,
+   "a_wins": 47,
+   "draws": 0,
+   "b_wins": 53,
+   "seconds": 10.521353024014388,
+   "indices": [
+    0,
+    99
+   ]
+  },
+  {
+   "a": "snapshot_det",
+   "b": "snapshot_det",
+   "condition": "same_FFXIII",
+   "games": 100,
+   "a_score": 52.0,
+   "a_wins": 52,
+   "draws": 0,
+   "b_wins": 48,
+   "seconds": 8.984221134000109,
+   "indices": [
+    0,
+    99
+   ]
+  },
+  {
+   "a": "snapshot_det",
+   "b": "snapshot_det",
+   "condition": "starter_mix",
+   "games": 100,
+   "a_score": 52.0,
+   "a_wins": 52,
+   "draws": 0,
+   "b_wins": 48,
+   "seconds": 9.651889674962149,
+   "indices": [
+    0,
+    99
+   ]
+  }
+ ],
+ "calibration": {
+  "required": [
+   "random",
+   "snapshot_det"
+  ],
+  "mirrors": {
+   "snapshot_det": {
+    "score": 268.0,
+    "games": 500,
+    "win_rate": 0.536,
+    "ci95": [
+     0.49217923414911574,
+     0.5792718133290585
+    ],
+    "within_ci": true
+   }
+  },
+  "missing": [
+   "random"
+  ],
+  "status": "incomplete",
+  "pass": false
+ },
+ "order_check": {
+  "expected": [
+   "ismcts50",
+   "snapshot_det",
+   "bd_init",
+   "random"
+  ],
+  "steps": [
+   {
+    "higher": "ismcts50",
+    "lower": "snapshot_det",
+    "rating_gap": 59.491443683505345,
+    "gap_ci95": [
+     13.870130186102745,
+     111.07181373660336
+    ],
+    "p_ordered": 0.997,
+    "ordered": true,
+    "direct": {
+     "score": 117.0,
+     "games": 200,
+     "win_rate": 0.585,
+     "ci95": [
+      0.5157391484647246,
+      0.6510571460015516
+     ]
+    },
+    "direct_significant": true
+   }
+  ],
+  "complete": false,
+  "status": "incomplete",
+  "pass": false,
+  "all_direct_significant": false
+ },
+ "cycles": [],
+ "safety": {
+  "aborted": 0,
+  "crashes": 0,
+  "overflows": 0,
+  "truncated": 0,
+  "searches": 5139,
+  "verified_searches": 5139,
+  "contamination": 0
+ },
+ "seconds_per_game": {
+  "ismcts50 v snapshot_det": 100.8587508158754,
+  "snapshot_det v snapshot_det": 0.09457802841399097
+ },
+ "provenance": {
+  "commits": [
+   "ac6db85017a61eaa5ef15702bbdaea5b2c57dbd8"
+  ],
+  "pythonhashseeds": [
+   "0"
+  ],
+  "unset_pythonhashseed": false,
+  "bootstrap": {
+   "resamples": 1000,
+   "seed": 0
+  },
+  "rated_players": [
+   "ismcts50",
+   "snapshot_det"
+  ],
+  "table_commit": "c343ecdb4134b4e2370244ee30f8961deaa30fa0",
+  "table_dirty": false,
+  "python": "3.12.3",
+  "numpy": "2.5.5",
+  "games_per_condition": 100,
+  "search_games_per_condition": 40,
+  "conditions": [
+   "starter_mix",
+   "random_opus1",
+   "same_FFVII",
+   "same_FFX",
+   "same_FFXIII"
+  ],
+  "seed_space": 200000000
+ }
+}
