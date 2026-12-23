@@ -266,3 +266,32 @@ shared rules are implemented.
   actions; with `free_once` every cost is waived and the group can be used
   once (1-102H Kimahri). Both show as applied effects and are removed by the
   end-of-turn cleanup or when abilities are lost.
+
+## Opus III rules additions (issue #36)
+
+- **Modes and locked sets are declared.** "Select 1 of the following" on an
+  auto-ability or Summon is chosen when it goes on the stack (11.8.10) and
+  shown with the targets; "all the Forwards you control gain ..." from an
+  auto-ability affects only the cards there when it triggered (11.12.4.2).
+  The engine locks that set when the trigger is placed on the stack, which
+  is the same moment unless another trigger is placed first.
+- **Party blocks use a union** (15.1.1.9.6): a Forward cannot block a party
+  if it could not block any one member. Before this change only the first
+  member was checked. "Cannot be blocked" granted to the party, a printed
+  restriction of each member (unless its abilities are lost) and granted
+  restrictions (3-057R Seven) all count.
+- **Must attack** (3-091C): while a Forward that must attack can still
+  attack, the turn player cannot pass the Attack Declaration or end the
+  Attack Phase; other attacks may come first.
+- **State-triggered abilities** (11.8.18, 3-142H) are checked before
+  priority, go on the stack once until they resolve and recheck their
+  condition on resolution.
+- **Light/Dark Summons.** The one-Light/Dark limit is about Characters on
+  the field; a Light or Dark Summon can be cast while you control a
+  Light/Dark Character (3-145L, 3-147L reduce their cost for that case).
+- **Field costs** (paid with the rest of the cost, 11.6.3): put 1 Forward
+  into the Break Zone (the damage uses its last-known power, 3-013R), dull
+  1 active named Character (3-023C), remove this card from the game
+  (3-063H), discard a named card (3-118H). A Backup dulled for CP cannot
+  also pay these costs.
+

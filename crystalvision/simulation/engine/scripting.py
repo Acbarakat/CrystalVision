@@ -46,7 +46,9 @@ SCRIPT_DIR = Path(__file__).resolve().parents[1] / "cards"
 # which is a value, not a target) has targets to declare when its Summon or
 # ability goes on the stack (CR 11.3.3, 11.6.5, 11.8.9). "Select" effects
 # (``keep_one_forward_each_player``) are decided on resolution (11.11.5.1).
-_CHOOSES_TARGETS = re.compile(r"choose_(?!element\b)\w+")
+# ``choose_*`` target and mode helpers, and locked-set ``snapshot`` reads,
+# are declared as the Summon/ability goes on the stack.
+_CHOOSES_TARGETS = re.compile(r"choose_(?!element\b)\w+|snapshot\s*=\s*true")
 
 
 class ScriptError(RuntimeError):
@@ -56,6 +58,9 @@ class ScriptError(RuntimeError):
 HANDLER_KEYS = {
     "on_enter": "enter_field",
     "on_attack": "attack",
+    # A second, separate "When X attacks" auto-ability (3-030L Kuja); it
+    # triggers and goes on the stack on its own, after ``on_attack``.
+    "on_attack2": "attack2",
     "on_attack_phase_start": "attack_phase_start",
     "on_block": "block",
     # "When X is blocked": CardBlocked for each blocked attacking Forward.
@@ -78,6 +83,18 @@ HANDLER_KEYS = {
     # "When the Forward that took damage from <this> is put from the field
     # into the Break Zone on the same turn" (damage-source tracking).
     "on_damaged_forward_break_zone": "damaged_forward_break_zone",
+    # "When your opponent is dealt damage" (PlayerReceivedDamage of the
+    # other player; on_receive_damage is the controller's own).
+    "on_opponent_receive_damage": "opponent_receive_damage",
+    # "At the beginning of your Main Phase 1" (MainPhaseStart).
+    "on_main_phase_1_start": "main_phase_1_start",
+    # Global "When a Character enters the field": every CardEnteredField,
+    # whoever entered (on_enter is only this card entering). The script
+    # filters with ctx:entered().
+    "on_character_enter": "character_enter",
+    # "When 1 or more Forwards you control are chosen by your opponent's
+    # Summon/ability": once per declaring Summon/ability (3-045R Qun'mi).
+    "on_forwards_chosen_by_opponent": "forwards_chosen_by_opponent",
 }
 
 
@@ -95,6 +112,15 @@ class LuaActivatedAbility:
     sacrifice_backup: bool = False
     discard_cost: bool = False
     x_cost: bool = False
+    # "remove <this card> from the game" cost (paid like ``discard_source``).
+    remove_source: bool = False
+    # "put 1 Forward into the Break Zone" cost; the handler reads the
+    # Forward's last-known power with ``ctx:sacrificed_power()``.
+    sacrifice_forward: bool = False
+    # ``discard_cost = "<Card Name>"``: the discarded card must have that name.
+    discard_cost_name: str | None = None
+    # "dull 1 active <Card Name>" cost (Forward or Backup you control).
+    dull_character_name: str | None = None
     min_controller_damage: int = 0
     turn_only: bool = False
     window: str | None = None
@@ -123,6 +149,16 @@ class PowerGrant(NamedTuple):
     control_category: str | None = None
     control_type: str | None = None
     control_other: bool = False
+    # Recipient filters: Card Name (``|`` separates alternatives, "The
+    # [Card Name (Palom)] you control", 3-023C) and "other than <this card>"
+    # (3-003R Ace).
+    card_name: str | None = None
+    exclude_self: bool = False
+    # Declarative "if ..." condition (``abilities.condition_met``) and, for
+    # ``scale = "count"``, the count spec it multiplies by ("for each ...",
+    # ``abilities.count_matching``). Plain Python data, converted on load.
+    condition: Any = None
+    count: Any = None
 
 
 class DamageReplacement(NamedTuple):
@@ -141,20 +177,24 @@ class CardScript:
     activated: LuaActivatedAbility | None = None
     extra_activated: tuple[LuaActivatedAbility, ...] = ()
     data: Any = None
+    # (keyword, card name, max cost, job, category, condition) rows.
     static_grants: tuple[
-        tuple[str, str | None, int | None, str | None, str | None], ...
+        tuple[str, str | None, int | None, str | None, str | None, Any], ...
     ] = ()
     power_grants: tuple[PowerGrant, ...] = ()
     gained_elements: tuple[str, ...] = ()
     replace_break_zone_with_removal: bool = False
     damage_replacements: tuple[DamageReplacement, ...] = ()
     chooses_targets: bool = False  # source calls a ``ctx:choose_*`` target helper
+    # Printed "<X> is also [Card Name (Y)] in all situations" (3-034H).
+    also_named: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.handlers is None:
             object.__setattr__(self, "handlers", {})
         # Python-side cache of ``data`` reads; see ``value``.
         object.__setattr__(self, "_values", {})
+        object.__setattr__(self, "_specs", {})
 
     def value(self, key: str) -> Any:
         """``data[key]``, read from Lua once and then cached on this script.
@@ -172,9 +212,43 @@ class CardScript:
             values[key] = value
             return value
 
+    def spec(self, key: str) -> Any:
+        """``data[key]`` converted once with :func:`lua_to_python`.
+
+        For declarative tables (specs, conditions, rows) read by the engine
+        on every check; Lua functions inside them pass through unchanged.
+        """
+        specs = self._specs
+        try:
+            return specs[key]
+        except KeyError:
+            value = specs[key] = lua_to_python(self.value(key))
+            return value
+
 
 def _opt_str(value: Any) -> str | None:
     return str(value) if value else None
+
+
+def lua_to_python(value: Any) -> Any:
+    """Convert a Lua table (recursively) to Python lists / dicts.
+
+    A table whose keys are exactly 1..n becomes a list; any other table a
+    dict. Scalars pass through. Used for declarative script data (specs and
+    conditions) read on every power/keyword check, so it is read from Lua
+    once, at load time.
+    """
+    if not hasattr(value, "items") or isinstance(value, dict):
+        return value
+    items = list(value.items())
+    keys = [key for key, _ in items]
+    if (
+        keys
+        and all(isinstance(key, int) for key in keys)
+        and sorted(keys) == list(range(1, len(keys) + 1))
+    ):
+        return [lua_to_python(item) for _, item in sorted(items)]
+    return {str(key): lua_to_python(item) for key, item in items}
 
 
 class LuaCardRegistry:
@@ -258,10 +332,17 @@ class LuaCardRegistry:
                 )
                 + script.extra_activated
             ]
+            state_trigger = script.spec("state_trigger")
+            if state_trigger:
+                functions.append(state_trigger.get("on_resolve"))
             for function in functions:
                 if function is not None:
                     handler_choice[function] = script.chooses_targets
         self._handler_choice = handler_choice
+        # Cards with a state-triggered auto-ability (checked before priority).
+        self.state_trigger_codes = frozenset(
+            code for code, script in scripts.items() if script.spec("state_trigger")
+        )
         # Read by the rules engine's break check: when no grant is negative,
         # printed power plus temporary bonus is a floor on current power.
         self.power_grants_nonnegative = all(
@@ -296,9 +377,11 @@ class LuaCardRegistry:
             if activated_data is not None:
                 activated_list.append(
                     LuaActivatedAbility(
-                        id=f"{code}:lua-activated"
-                        if key == "activated"
-                        else f"{code}:lua-{key}",
+                        id=(
+                            f"{code}:lua-activated"
+                            if key == "activated"
+                            else f"{code}:lua-{key}"
+                        ),
                         card_code=code,
                         cp_cost=tuple(
                             str(cp) for cp in (activated_data["cp_cost"] or {}).values()
@@ -309,7 +392,19 @@ class LuaCardRegistry:
                         special_discard=bool(activated_data["special_discard"]),
                         sacrifice_backup=bool(activated_data["sacrifice_backup"]),
                         discard_cost=bool(activated_data["discard_cost"]),
+                        discard_cost_name=(
+                            str(activated_data["discard_cost"])
+                            if isinstance(activated_data["discard_cost"], str)
+                            else None
+                        ),
                         x_cost=bool(activated_data["x_cost"]),
+                        remove_source=bool(activated_data["remove_source"]),
+                        sacrifice_forward=bool(activated_data["sacrifice_forward"]),
+                        dull_character_name=(
+                            str(activated_data["dull_character"])
+                            if activated_data["dull_character"]
+                            else None
+                        ),
                         min_controller_damage=int(
                             activated_data["min_controller_damage"] or 0
                         ),
@@ -340,6 +435,7 @@ class LuaCardRegistry:
                         ),
                         str(grant["job"]) if grant["job"] else None,
                         str(grant["category"]) if grant["category"] else None,
+                        lua_to_python(grant["condition"]),
                     )
                 )
 
@@ -357,6 +453,10 @@ class LuaCardRegistry:
                         control_category=_opt_str(grant["control_category"]),
                         control_type=_opt_str(grant["control_type"]),
                         control_other=bool(grant["control_other"]),
+                        card_name=_opt_str(grant["card_name"]),
+                        exclude_self=bool(grant["exclude_self"]),
+                        condition=lua_to_python(grant["condition"]),
+                        count=lua_to_python(grant["count"]),
                     )
                 )
 
@@ -379,6 +479,8 @@ class LuaCardRegistry:
                     )
                 )
 
+        also_named = tuple(str(name) for name in (result["also_named"] or {}).values())
+
         return CardScript(
             code=code,
             keywords=keywords,
@@ -392,6 +494,7 @@ class LuaCardRegistry:
             replace_break_zone_with_removal=replace_break_zone_with_removal,
             damage_replacements=tuple(damage_replacements),
             chooses_targets=bool(_CHOOSES_TARGETS.search(source)),
+            also_named=also_named,
         )
 
     def get(self, code: str) -> CardScript | None:

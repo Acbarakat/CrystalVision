@@ -45,6 +45,16 @@ class PermanentRef:
 class CardEnteredField:
     player: int
     source: Permanent
+    # Zone it entered from when an effect put it onto the field ("enters the
+    # field from the Break Zone", 3-082R); None for a hand play.
+    from_zone: str | None = None
+
+
+@dataclass(frozen=True)
+class MainPhaseStart:
+    """The turn player's Main Phase 1 has begun (CR 9.3)."""
+
+    player: int
 
 
 @dataclass(frozen=True)
@@ -131,10 +141,14 @@ class CardChosen:
     source: Permanent
     chooser: int
     by: Permanent | Card | None = None
+    # The declaration of the choosing Summon/ability (its effect can be
+    # cancelled through it, 3-045R Qun'mi).
+    declaration: Any = None
 
 
 GameEvent: TypeAlias = (
     CardEnteredField
+    | MainPhaseStart
     | CardAttacked
     | AttackPhaseStart
     | CardBlocked
@@ -189,6 +203,7 @@ class PendingAbility:
 
 EVENT_NAMES = {
     CardEnteredField: "enter_field",
+    MainPhaseStart: "main_phase_1_start",
     CardAttacked: "attack",
     AttackPhaseStart: "attack_phase_start",
     CardBlocked: "block",
@@ -218,6 +233,19 @@ _EVENT_FOR_HANDLER_KEY = {"on_enter": "enter_field", "on_leave_field": "leave_fi
 # chosen by any Summon or ability until the grant expires; read by
 # ``Game.is_protected_from``.
 CANNOT_BE_CHOSEN = "Cannot Be Chosen"
+# "cannot be chosen by your opponent's Summons or abilities this turn"
+# (3-029R Edward, 3-051R Eight): only the opponent of its controller.
+CANNOT_BE_CHOSEN_BY_OPPONENT = "Cannot Be Chosen By Opponent"
+# "cannot be chosen by Summons during this turn" (3-103H Gilgamesh): any
+# player's Summons, not abilities.
+CANNOT_BE_CHOSEN_BY_SUMMONS = "Cannot Be Chosen By Summons"
+# "If possible, it must block this turn" (3-014C Cinque): any attacker.
+MUST_BLOCK_THIS_TURN = "Must Block"
+# "loses its Jobs until the end of the turn" (3-100L Exdeath).
+LOSES_JOBS = "Loses Jobs"
+# Prefix of a temporary "loses <keyword> until the end of the turn" entry
+# (3-080R, 3-083C "It loses First Strike"); see ``LuaTarget.lose_keyword``.
+LOSES_KEYWORD_PREFIX = "Loses "
 
 
 def _source_card(source) -> Card | None:
@@ -261,10 +289,31 @@ def _ability_name(source) -> str:
     return "activated ability"
 
 
+def card_names(card: Card) -> frozenset[str]:
+    """Every Card Name ``card`` has, lower-cased.
+
+    The printed name (and each half of a ``A/B`` name) plus the names its
+    script declares in ``also_named``: printed "<X> is also [Card Name (Y)]
+    in all situations" (3-034H Genesis Avatar). The one name query behind
+    searches, "if you control", "other than", one-per-name and Special
+    discards.
+    """
+    names = {card.name.strip().lower()}
+    names.update(part.strip().lower() for part in card.name.split("/"))
+    if _get_registry is not None:
+        script = _get_registry().get(card.code)
+        if script is not None:
+            names.update(name.lower() for name in script.also_named)
+    return frozenset(names)
+
+
 def _card_name_matches(card: Card, wanted: str) -> bool:
-    wanted = wanted.strip().lower()
-    names = {part.strip().lower() for part in card.name.split("/")}
-    return wanted in names or card.name.strip().lower() == wanted
+    return wanted.strip().lower() in card_names(card)
+
+
+def share_card_name(card: Card, other: Card) -> bool:
+    """Whether two cards have a Card Name in common (aliases included)."""
+    return bool(card_names(card) & card_names(other))
 
 
 _ZONES_FOR_KIND = {
@@ -294,6 +343,17 @@ def _spec_strings(value: Any) -> tuple[str, ...]:
     if hasattr(value, "values"):
         value = value.values()
     return tuple(str(item) for item in value)
+
+
+def _spec_to_dict(spec: Any) -> dict:
+    """A shallow Python dict copy of a Lua / Python spec table."""
+    if spec is None:
+        return {}
+    if isinstance(spec, dict):
+        return dict(spec)
+    if hasattr(spec, "items"):
+        return {str(key): value for key, value in spec.items()}
+    raise ValueError(f"Not a spec table: {spec!r}")
 
 
 def sequential_target_selection(
@@ -339,6 +399,13 @@ class DeclaredPick(NamedTuple):
 
     permanents: tuple[Permanent, ...] | None
     notify: bool = False  # a single "choose" that fires "when chosen" triggers
+    # A modal "select 1 of the following" made as the auto-ability is put on
+    # the stack (CR 11.8.10): the 0-based option index, no permanents.
+    option: int | None = None
+    # Not a choice: the Characters a locked-set effect applies to, fixed
+    # when the ability went on the stack (CR 11.12.4.2, ``all_matching``
+    # with ``snapshot``). Never targets, never "chosen".
+    snapshot: bool = False
 
 
 class TargetDeclaration:
@@ -359,19 +426,30 @@ class TargetDeclaration:
         self.picks: list[DeclaredPick] = []
         self.recording = False
         self._cursor = 0
+        # Set when an auto-ability cancelled the effect before it resolved
+        # ("its effect is cancelled", 3-045R Qun'mi): nothing happens.
+        self.cancelled = False
 
     @property
     def targets(self) -> tuple[Permanent, ...]:
         """Every declared target, in the order chosen."""
         seen: list[Permanent] = []
         for pick in self.picks:
+            if pick.snapshot:
+                continue
             for permanent in pick.permanents or ():
                 if not any(permanent is other for other in seen):
                     seen.append(permanent)
         return tuple(seen)
 
-    def record(self, permanents: tuple[Permanent, ...], notify: bool = False) -> None:
-        self.picks.append(DeclaredPick(tuple(permanents), notify))
+    def record(
+        self,
+        permanents: tuple[Permanent, ...],
+        notify: bool = False,
+        option: int | None = None,
+        snapshot: bool = False,
+    ) -> None:
+        self.picks.append(DeclaredPick(tuple(permanents), notify, option, snapshot))
 
     def translate(self, originals: dict[int, Permanent]) -> None:
         """Swap recorded copies for the real permanents (``id(copy)`` -> real).
@@ -383,9 +461,11 @@ class TargetDeclaration:
         for pick in self.picks:
             real = tuple(originals.get(id(p)) for p in pick.permanents or ())
             if pick.permanents is None or any(p is None for p in real):
-                translated.append(DeclaredPick(None))
+                translated.append(DeclaredPick(None, option=pick.option))
             else:
-                translated.append(DeclaredPick(real, pick.notify))
+                translated.append(
+                    DeclaredPick(real, pick.notify, pick.option, pick.snapshot)
+                )
         self.picks = translated
         self.recording = False
 
@@ -394,7 +474,10 @@ class TargetDeclaration:
 
     def only_pick(self, pick: DeclaredPick) -> bool:
         """Whether ``pick`` is the only choice that declared any target."""
-        return all(other is pick or not other.permanents for other in self.picks)
+        return all(
+            other is pick or other.snapshot or not other.permanents
+            for other in self.picks
+        )
 
     def next_pick(self) -> DeclaredPick | None:
         """The next declared choice, or ``None`` when the effect asks for more."""
@@ -423,7 +506,11 @@ def announce_targets(
     source_label = _source_label(source)
     effect = _ability_name(source)
     for pick in declaration.picks:
-        if not pick.permanents:
+        if pick.option is not None:
+            game.state.record(
+                f"{source_label} - {effect}: selects option {pick.option + 1}"
+            )
+        if not pick.permanents or pick.snapshot:
             continue
         labels = ", ".join(_permanent_label(p) for p in pick.permanents)
         game.state.record(f"{source_label} - {effect}: chooses {labels}")
@@ -431,6 +518,329 @@ def announce_targets(
         if pick.notify:
             for permanent in pick.permanents or ():
                 notify_chosen(game, permanent, controller, source)
+    notify_forwards_chosen(game, declaration, controller, source)
+
+
+def notify_forwards_chosen(
+    game: Game,
+    declaration: TargetDeclaration,
+    controller: int,
+    source: Permanent | Card,
+) -> None:
+    """Fire "When 1 or more Forwards you control are chosen by your
+    opponent's Summon/ability" once per declaring Summon/ability.
+
+    Like :func:`notify_chosen` it resolves at once, as the choice is
+    declared, so it can cancel the effect before it resolves (3-045R).
+    """
+    if _get_registry is None:
+        return
+    registry = _get_registry()
+    turn = game.state.turn
+    for player_index, player in enumerate(game.state.players):
+        if player_index == controller:
+            continue
+        if not any(
+            any(target is forward for forward in player.forwards)
+            for target in declaration.targets
+        ):
+            continue
+        for holder in list(game._all_permanents(player)):
+            if holder.abilities_suppressed_turn == turn or (
+                holder.auto_abilities_suppressed
+            ):
+                continue
+            handler = registry.handler(holder.card.code, "forwards_chosen_by_opponent")
+            if handler is None:
+                continue
+            run_lua_effect(
+                game,
+                handler,
+                player_index,
+                holder,
+                CardChosen(player_index, holder, controller, source, declaration),
+            )
+
+
+def _spec_scope_indices(controller: int, spec: Any) -> tuple[int, ...]:
+    scope = str(_spec_get(spec, "scope") or "all")
+    if scope in ("mine", "self", "own"):
+        return (controller,)
+    if scope in ("opponent", "opponents"):
+        return (1 - controller,)
+    if scope in ("all", "any"):
+        return (controller, 1 - controller)
+    raise ValueError(f"Unknown target scope: {scope!r}")
+
+
+def _spec_list(spec: Any, key: str) -> list:
+    """A Lua array / Python list value of ``spec`` (missing -> empty)."""
+    value = _spec_get(spec, key)
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if hasattr(value, "values"):
+        return list(value.values())
+    return [value]
+
+
+def _common_card_mismatch(card: Card, spec: Any) -> bool:
+    """Printed-card filters shared by field and zone specs (True = no match)."""
+    min_cost = _spec_get(spec, "min_cost")
+    max_cost = _spec_get(spec, "max_cost")
+    if min_cost is not None and card.cost < int(min_cost):
+        return True
+    if max_cost is not None and card.cost > int(max_cost):
+        return True
+    costs = _spec_list(spec, "cost")
+    if costs and card.cost not in {int(cost) for cost in costs}:
+        return True
+    names = _spec_strings(_spec_get(spec, "name"))
+    if names and not any(_card_name_matches(card, name) for name in names):
+        return True
+    if any(
+        _card_name_matches(card, name)
+        for name in _spec_strings(_spec_get(spec, "exclude_name"))
+    ):
+        return True
+    categories = set(_spec_strings(_spec_get(spec, "category")))
+    if categories and not categories & set(card.categories):
+        return True
+    return False
+
+
+def permanent_matches(
+    game: Game,
+    controller: int,
+    source: Permanent | Card | None,
+    permanent: Permanent,
+    spec: Any,
+    zone: str | None = None,
+) -> bool:
+    """Whether a field ``permanent`` matches a printed filter ``spec``.
+
+    Keys (all optional): ``kind`` (Forward/Backup/Monster/Character),
+    ``element`` / ``exclude_element`` (any-of, current Elements),
+    ``min_cost`` / ``max_cost`` / ``cost`` (exact costs, any-of), ``dull``
+    (true dull, false active), ``damaged``, ``attacking`` / ``blocking``,
+    ``name`` / ``exclude_name`` (Card Name, aliases included), ``job``
+    (any-of, current Jobs), ``category``, ``exclude_self`` and ``any_of`` (a
+    list of sub-specs: at least one must match too, for printed "[Job (X)]
+    or [Card Name (Y)]"). ``scope`` is handled by the caller.
+    """
+    kind = str(_spec_get(spec, "kind") or "character").strip().lower()
+    if kind not in _ZONES_FOR_KIND:
+        raise ValueError(f"Unknown target kind: {kind!r}")
+    if zone is None:
+        owner = game._owner_index(permanent)
+        if owner is None:
+            return False
+        player = game.state.players[owner]
+        zone = next(
+            name
+            for name in ("forwards", "backups", "monsters")
+            if any(candidate is permanent for candidate in getattr(player, name))
+        )
+    if zone not in _ZONES_FOR_KIND[kind]:
+        return False
+    card = permanent.card
+    if _spec_get(spec, "exclude_self") and permanent is source:
+        return False
+    elements = set(_spec_strings(_spec_get(spec, "element")))
+    excluded_elements = set(_spec_strings(_spec_get(spec, "exclude_element")))
+    if elements or excluded_elements:
+        current = set(game.elements_of(permanent))
+        if elements and not elements & current:
+            return False
+        if excluded_elements & current:
+            return False
+    if _common_card_mismatch(card, spec):
+        return False
+    dull = _spec_get(spec, "dull")
+    if dull is not None and bool(permanent.dull) != bool(dull):
+        return False
+    damaged = _spec_get(spec, "damaged")
+    if damaged is not None and (permanent.damage > 0) != bool(damaged):
+        return False
+    state = game.state
+    attacking = _spec_get(spec, "attacking")
+    if attacking is not None:
+        is_attacking = permanent is state.attacker or any(
+            member is permanent for member in state.party
+        )
+        if is_attacking != bool(attacking):
+            return False
+    blocking = _spec_get(spec, "blocking")
+    if blocking is not None and (permanent is state.blocker) != bool(blocking):
+        return False
+    jobs = _spec_strings(_spec_get(spec, "job"))
+    if jobs and not any(game.has_job(permanent, job) for job in jobs):
+        return False
+    alternatives = _spec_list(spec, "any_of")
+    if alternatives and not any(
+        permanent_matches(game, controller, source, permanent, alternative, zone)
+        for alternative in alternatives
+    ):
+        return False
+    return True
+
+
+def matching_refs(
+    game: Game, controller: int, source: Permanent | Card | None, spec: Any
+) -> tuple[PermanentRef, ...]:
+    """Field refs matching ``spec`` (see :func:`permanent_matches`).
+
+    ``scope`` is ``mine``/``opponent``/``all`` relative to ``controller``.
+    No "cannot be chosen" filtering: callers that choose apply it.
+    """
+    kind = str(_spec_get(spec, "kind") or "character").strip().lower()
+    if kind not in _ZONES_FOR_KIND:
+        raise ValueError(f"Unknown target kind: {kind!r}")
+    refs: list[PermanentRef] = []
+    for player_index in _spec_scope_indices(controller, spec):
+        player = game.state.players[player_index]
+        for zone in _ZONES_FOR_KIND[kind]:
+            for index, permanent in enumerate(getattr(player, zone)):
+                if permanent_matches(game, controller, source, permanent, spec, zone):
+                    refs.append(PermanentRef(player_index, zone, index))
+    return tuple(refs)
+
+
+def card_matches(card: Card, spec: Any) -> bool:
+    """Whether a card in a hand, deck or Break Zone matches ``spec``.
+
+    Keys: ``kind`` (Forward/Backup/Monster/Summon, ``Character`` = any
+    non-Summon, default any card), ``element`` / ``exclude_element``
+    (printed), ``min_cost`` / ``max_cost`` / ``cost``, ``name`` /
+    ``exclude_name`` (aliases included), ``job`` (printed, any-of),
+    ``category`` and ``any_of`` (sub-specs, at least one must match).
+    """
+    kind = _spec_get(spec, "kind")
+    if kind:
+        wanted = str(kind).strip().lower()
+        if wanted == "character":
+            if card.card_type == "Summon":
+                return False
+        elif wanted not in ("any", "card") and card.card_type.lower() != wanted:
+            return False
+    elements = set(_spec_strings(_spec_get(spec, "element")))
+    if elements and not elements & set(card.elements):
+        return False
+    if set(_spec_strings(_spec_get(spec, "exclude_element"))) & set(card.elements):
+        return False
+    if _common_card_mismatch(card, spec):
+        return False
+    jobs = {job.strip().lower() for job in _spec_strings(_spec_get(spec, "job"))}
+    if jobs and (card.job or "").strip().lower() not in jobs:
+        return False
+    alternatives = _spec_list(spec, "any_of")
+    if alternatives and not any(
+        card_matches(card, alternative) for alternative in alternatives
+    ):
+        return False
+    return True
+
+
+def count_matching(
+    game: Game, controller: int, source: Permanent | Card | None, spec: Any
+) -> int:
+    """How many things match a printed "for each ..." / "if you control N".
+
+    ``zone`` selects what is counted: ``"field"`` (default; Characters, see
+    :func:`permanent_matches`, with ``scope``), ``"hand"`` / ``"break_zone"``
+    (cards of the scoped players, see :func:`card_matches`) or ``"damage"``
+    (points of damage the scoped players have received). ``distinct`` counts
+    distinct ``"element"`` / ``"job"`` / ``"name"`` values of the matches
+    instead ("3 or more different Element Backups", 3-079H Kefka).
+    """
+    zone = str(_spec_get(spec, "zone") or "field")
+    indices = _spec_scope_indices(controller, spec)
+    distinct = _spec_get(spec, "distinct")
+    if zone == "damage":
+        return sum(game.state.players[index].damage for index in indices)
+    if zone in ("hand", "break_zone", "deck", "removed_from_game"):
+        cards = [
+            card
+            for index in indices
+            for card in getattr(game.state.players[index], zone)
+            if card_matches(card, spec)
+        ]
+        if distinct is None:
+            return len(cards)
+        values: set[str] = set()
+        for card in cards:
+            if distinct == "element":
+                values.update(card.elements)
+            elif distinct == "job":
+                if card.job:
+                    values.add(card.job.strip().lower())
+            elif distinct == "name":
+                values.add(card.name.strip().lower())
+        return len(values)
+    if zone != "field":
+        raise ValueError(f"Unknown count zone: {zone!r}")
+    permanents = [
+        game.resolve_permanent(ref)
+        for ref in matching_refs(game, controller, source, spec)
+    ]
+    if distinct is None:
+        return len(permanents)
+    values = set()
+    for permanent in permanents:
+        if distinct == "element":
+            values.update(game.elements_of(permanent))
+        elif distinct == "job":
+            values.update(game.jobs_of(permanent))
+        elif distinct == "name":
+            values.add(permanent.card.name.strip().lower())
+        else:
+            raise ValueError(f"Unknown distinct key: {distinct!r}")
+    return len(values)
+
+
+def condition_met(
+    game: Game, controller: int, source: Permanent | Card | None, condition: Any
+) -> bool:
+    """Evaluate a declarative printed condition ("if you control ...").
+
+    ``condition`` is a count spec (:func:`count_matching`) plus bounds:
+    ``min`` / ``max`` (inclusive) on that count; ``turn`` (``"mine"`` /
+    ``"opponent"``: whose turn it must be, "during your turn");
+    ``control_name`` ("if you control [Card Name (X)]", ``|`` separates
+    alternatives); ``min_damage`` (points of damage the controller has
+    received); ``min_source_jobs`` (the source has at least that many Jobs,
+    "if Bartz has 3 Jobs or more", 3-065L). Every listed part must hold; an
+    empty condition holds.
+    """
+    if condition is None:
+        return True
+    turn = _spec_get(condition, "turn")
+    if turn is not None:
+        mine = game.state.turn_player == controller
+        if (str(turn) in ("mine", "self", "you")) != mine:
+            return False
+    player = game.state.players[controller]
+    required = _spec_get(condition, "control_name")
+    if required and not game._controls_name(player, str(required)):
+        return False
+    min_damage = _spec_get(condition, "min_damage")
+    if min_damage is not None and player.damage < int(min_damage):
+        return False
+    min_jobs = _spec_get(condition, "min_source_jobs")
+    if min_jobs is not None and (
+        not isinstance(source, Permanent) or len(game.jobs_of(source)) < int(min_jobs)
+    ):
+        return False
+    low = _spec_get(condition, "min")
+    high = _spec_get(condition, "max")
+    if low is not None or high is not None:
+        count = count_matching(game, controller, source, condition)
+        if low is not None and count < int(low):
+            return False
+        if high is not None and count > int(high):
+            return False
+    return True
 
 
 class LuaTarget:
@@ -528,7 +938,9 @@ class LuaTarget:
     def deal_damage(self, amount: int) -> None:
         """This ability's source deals damage (doubling replacements apply)."""
         requested = int(amount)
-        applied = self.game.deal_damage(self.permanent, requested, source=self.source)
+        applied = self.game.deal_damage(
+            self.permanent, requested, source=self.source, by_effect=True
+        )
         self._record_effect(
             "deals damage to", f"[{requested} requested; {applied} applied]"
         )
@@ -733,12 +1145,33 @@ class LuaTarget:
             expires = turn
 
         self.permanent.temporary_keywords[keyword] = expires
+        # A later grant supersedes an earlier "loses <keyword>" (timestamps).
+        lost = LOSES_KEYWORD_PREFIX + keyword
+        if self.permanent.temporary_keywords.pop(lost, None) is not None:
+            self._drop_records("keyword", lost)
         # Re-granting overwrites the expiry, so it replaces the provenance.
         self._drop_records("keyword", keyword)
         self._provenance("keyword", value=keyword, expires_turn=expires)
         self._record_effect(
             "grants", f"{keyword} [duration={duration or 'end_of_turn'}]"
         )
+
+    def lose_keyword(self, keyword: str) -> None:
+        """ "It loses <keyword> until the end of the turn" (3-080R, 3-083C).
+
+        Removes the keyword whatever grants it (printed, static or an earlier
+        temporary grant) until end of turn; a later ``grant_keyword`` of the
+        same keyword supersedes it (timestamp order).
+        """
+        keyword = str(keyword)
+        turn = self.game.state.turn
+        if self.permanent.temporary_keywords.pop(keyword, None) is not None:
+            self._drop_records("keyword", keyword)
+        lost = LOSES_KEYWORD_PREFIX + keyword
+        self.permanent.temporary_keywords[lost] = turn
+        self._drop_records("keyword", lost)
+        self._provenance("keyword", value=lost, expires_turn=turn)
+        self._record_effect("removes", f"{keyword} until end of turn")
 
     def becomes_forward(
         self, power: int | None = None, duration: str | None = None
@@ -770,18 +1203,98 @@ class LuaTarget:
             expires_turn=None if expire_end_of_turn else NO_EXPIRY,
         )
 
-    def destroy(self) -> None:
+    def destroy(self) -> bool:
+        """Break this permanent; True when it left the field by it.
+
+        False when it already left (CR 11.8.17.3), is protected from breaking
+        by this Summon/ability, or "cannot be broken" this turn.
+        """
         if self._find_source() is None:
             # CR 11.8.17.3: an effect stops affecting a card that left its zone.
-            return
+            return False
         if self.game.is_protected_from(
             self.permanent, "break", self.source, self.controller
         ):
             self._record_effect("cannot break", "[protected]")
-            return
+            return False
         self._record_effect("breaks")
         player = self.game.state.players[self._player_index]
         self.game.break_permanent(player, self.permanent)
+        return self._find_source() is None
+
+    def card(self) -> Card:
+        """The card of this permanent (for ``ctx:play_card`` and friends)."""
+        return self.permanent.card
+
+    def in_break_zone(self) -> bool:
+        """Whether this card is now in a Break Zone ("if that Forward is put
+        into the Break Zone", 3-071H): False on the field, removed from the
+        game instead, or anywhere else."""
+        card = self.permanent.card
+        return self._find_source() is None and any(
+            candidate is card
+            for player in self.game.state.players
+            for candidate in player.break_zone
+        )
+
+    def cost(self) -> int:
+        return self.permanent.card.cost
+
+    def damage(self) -> int:
+        """Damage this Forward has received this turn (cleared at end of turn)."""
+        return int(self.permanent.damage)
+
+    def same_as(self, other: LuaTarget | None) -> bool:
+        """Whether ``other`` wraps this same field card ("the other ...")."""
+        return other is not None and other.permanent is self.permanent
+
+    def put_on_top_of_deck(self) -> None:
+        """Put this permanent on top of its owner's deck (3-131H Ghido)."""
+        found = self._find_source()
+        if found is None:
+            return
+        player, permanents, index = found
+        was_backup = permanents is player.backups
+        was_monster = permanents is player.monsters
+        was_forward = permanents is player.forwards
+        permanents.pop(index)
+        player.deck.insert(0, self.permanent.card)
+        self._record_effect("puts", "on top of its owner's deck")
+        self.game._queue_leave_field(
+            player,
+            self.permanent,
+            "deck",
+            False,
+            was_backup=was_backup,
+            was_monster=was_monster,
+            was_forward=was_forward,
+        )
+
+    def has_action_ability(self) -> bool:
+        """Whether it has a Special or action ability right now (3-133C).
+
+        Its script's activated abilities, abilities it gained, or (for a card
+        without a script) a printed "<cost>: <effect>" paragraph; none while
+        it has lost its abilities.
+        """
+        permanent = self.permanent
+        if permanent.abilities_suppressed_turn == self.game.state.turn:
+            return False
+        if active_granted_abilities(self.game, permanent):
+            return True
+        registry = _lua_registry()
+        if registry is not None and registry.get(permanent.card.code) is not None:
+            return bool(registry.activations(permanent.card.code))
+        return bool(_printed_activation_segments(permanent.card))
+
+    def skip_next_activation(self) -> None:
+        """ "<It> does not activate during your next Active Phase" (3-111H).
+
+        Status, like Freeze, but not Freeze: cleared by its controller's next
+        Active Phase, in which it stays dull.
+        """
+        self.permanent.skip_next_activation = True
+        self._record_effect("will not activate", "during its next Active Phase")
 
     def discard_source(self) -> None:
         """Put this permanent into its owner's break zone (not "broken")."""
@@ -907,12 +1420,16 @@ class LuaEffectContext:
         event: GameEvent | None = None,
         x_value: int = 0,
         declaration: TargetDeclaration | None = None,
+        paid_power: int | None = None,
     ) -> None:
         self.game = game
         self.controller = controller
         self.source_card = source
         self.event = event
         self.x = int(x_value)
+        # Last-known power of the Forward put into the Break Zone to pay a
+        # "put 1 Forward into the Break Zone" cost (CR 6.4.2).
+        self.paid_power = paid_power
         # Targets declared when this effect went on the stack: recorded while
         # declaring, replayed on resolution (None: choose live, as before).
         self.declaration = declaration
@@ -920,6 +1437,13 @@ class LuaEffectContext:
     def x_value(self) -> int:
         """The X paid for a 《X》 ability cost (0 when the cost has no X)."""
         return self.x
+
+    def sacrificed_power(self) -> int:
+        """Last-known power of the Forward put into the Break Zone as a cost.
+
+        0 when the ability's cost put no Forward into the Break Zone.
+        """
+        return int(self.paid_power or 0)
 
     def cast_this_turn(self, name: str | None = None) -> bool:
         """True if the controller cast a Summon (Card Name ``name``) this turn."""
@@ -1008,12 +1532,13 @@ class LuaEffectContext:
         return removed
 
     def _declared_refs(
-        self, refs: tuple[PermanentRef, ...]
-    ) -> tuple[PermanentRef, ...] | None:
+        self, refs: tuple[PermanentRef, ...], keep_slots: bool = False
+    ) -> tuple[PermanentRef | None, ...] | None:
         """Replay the next declared choice among ``refs``; ``None`` = choose now.
 
         Only declared targets that are still among ``refs`` are returned
-        (11.11.2.1); the choice is never made again.
+        (11.11.2.1); the choice is never made again. ``keep_slots`` keeps a
+        ``None`` in place of each target that is no longer valid.
         """
         declaration = self.declaration
         if declaration is None or declaration.recording:
@@ -1038,9 +1563,12 @@ class LuaEffectContext:
                     f"{_ability_name(self.source_card)}: "
                     f"{_permanent_label(permanent)} is no longer a valid target"
                 )
+                if keep_slots:
+                    chosen.append(None)
             else:
                 chosen.append(ref)
-        if pick.permanents and not chosen and declaration.only_pick(pick):
+        valid = [ref for ref in chosen if ref is not None]
+        if pick.permanents and not valid and declaration.only_pick(pick):
             raise EffectCancelled  # its one chosen target is gone: 11.11.2
         return tuple(chosen)
 
@@ -1101,85 +1629,45 @@ class LuaEffectContext:
 
         Takes the same spec as ``choose_targets`` but is not a choice, so
         "cannot be chosen" protection does not apply (printed "all").
+        ``snapshot = true`` fixes the set when the ability goes on the stack
+        (an ongoing effect only affects cards present when it triggered, CR
+        11.12.4.2: 3-100L Exdeath, 3-146H Minerva); on resolution only those
+        still on the field and matching are returned.
         """
+        refs = self._matching_refs(spec)
+        if _spec_get(spec, "snapshot") and self.declaration is not None:
+            declaration = self.declaration
+            if declaration.recording:
+                declaration.record(
+                    tuple(self.game.resolve_permanent(ref) for ref in refs),
+                    snapshot=True,
+                )
+            else:
+                pick = declaration.next_pick()
+                if pick is not None and pick.permanents is not None:
+                    refs = tuple(
+                        ref
+                        for ref in refs
+                        if any(
+                            self.game.resolve_permanent(ref) is permanent
+                            for permanent in pick.permanents
+                        )
+                    )
         return self._lua_array(
-            [
-                self._wrap_target(self.game.resolve_permanent(ref))
-                for ref in self._matching_refs(spec)
-            ]
+            [self._wrap_target(self.game.resolve_permanent(ref)) for ref in refs]
         )
 
     def _matching_refs(self, spec: Any = None) -> tuple[PermanentRef, ...]:
-        kind = str(_spec_get(spec, "kind") or "character").strip().lower()
-        if kind not in _ZONES_FOR_KIND:
-            raise ValueError(f"Unknown target kind: {kind!r}")
-        scope = str(_spec_get(spec, "scope") or "all")
-        if scope in ("mine", "self", "own"):
-            indices: tuple[int, ...] = (self.controller,)
-        elif scope in ("opponent", "opponents"):
-            indices = (1 - self.controller,)
-        elif scope in ("all", "any"):
-            indices = (self.controller, 1 - self.controller)
-        else:
-            raise ValueError(f"Unknown target scope: {scope!r}")
-        elements = set(_spec_strings(_spec_get(spec, "element")))
-        min_cost = _spec_get(spec, "min_cost")
-        max_cost = _spec_get(spec, "max_cost")
-        dull = _spec_get(spec, "dull")
-        attacking = _spec_get(spec, "attacking")
-        blocking = _spec_get(spec, "blocking")
-        names = _spec_strings(_spec_get(spec, "name"))
-        excluded_names = _spec_strings(_spec_get(spec, "exclude_name"))
-        jobs = {job.lower() for job in _spec_strings(_spec_get(spec, "job"))}
-        categories = set(_spec_strings(_spec_get(spec, "category")))
-        exclude_self = bool(_spec_get(spec, "exclude_self"))
-        state = self.game.state
-        attackers = {id(state.attacker)} | {id(member) for member in state.party}
-        attackers.discard(id(None))
-
-        refs: list[PermanentRef] = []
-        for player_index in indices:
-            player = state.players[player_index]
-            for zone in _ZONES_FOR_KIND[kind]:
-                for index, permanent in enumerate(getattr(player, zone)):
-                    card = permanent.card
-                    if exclude_self and permanent is self.source_card:
-                        continue
-                    if elements and not elements & set(
-                        self.game.elements_of(permanent)
-                    ):
-                        continue
-                    if min_cost is not None and card.cost < int(min_cost):
-                        continue
-                    if max_cost is not None and card.cost > int(max_cost):
-                        continue
-                    if dull is not None and bool(permanent.dull) != bool(dull):
-                        continue
-                    if attacking is not None and (id(permanent) in attackers) != bool(
-                        attacking
-                    ):
-                        continue
-                    if blocking is not None and (permanent is state.blocker) != bool(
-                        blocking
-                    ):
-                        continue
-                    if names and not any(
-                        _card_name_matches(card, name) for name in names
-                    ):
-                        continue
-                    if any(_card_name_matches(card, name) for name in excluded_names):
-                        continue
-                    if jobs and not any(
-                        self.game.has_job(permanent, job) for job in jobs
-                    ):
-                        continue
-                    if categories and not categories & set(card.categories):
-                        continue
-                    refs.append(PermanentRef(player_index, zone, index))
-        return tuple(refs)
+        return matching_refs(self.game, self.controller, self.source_card, spec)
 
     def choose_targets(self, spec: Any = None) -> list:
-        """Lua entry point for ``_select_targets``; returns a Lua array."""
+        """Lua entry point for ``_select_targets``; returns a Lua array.
+
+        With ``slots = true`` a declared target that is no longer valid on
+        resolution keeps its position as ``false``, so effects that assign
+        amounts by choice order ("deal 1 of them 6000 damage, 1 of them
+        4000 damage", 3-016H) still line up.
+        """
         return self._lua_array(self._select_targets(spec))
 
     def _select_targets(self, spec: Any = None) -> list[LuaTarget]:
@@ -1198,11 +1686,12 @@ class LuaEffectContext:
         """
         # Declared when the Summon/ability went on the stack: replay it among
         # the targets that still match the printed filter (11.11.2).
-        declared = self._declared_refs(self._matching_refs(spec))
+        slots = bool(_spec_get(spec, "slots"))
+        declared = self._declared_refs(self._matching_refs(spec), keep_slots=slots)
         source_label = _source_label(self.source_card)
         effect = _ability_name(self.source_card)
         if declared is not None:
-            selected: tuple[PermanentRef, ...] = declared
+            selected: tuple[PermanentRef | None, ...] = declared
         else:
             chosen = self._choose_now(spec, source_label, effect)
             if chosen is None:  # no legal target
@@ -1210,13 +1699,22 @@ class LuaEffectContext:
             selected = chosen
         # Resolve refs to permanents before any effect moves cards around.
         targets = [
-            self._wrap_target(self.game.resolve_permanent(ref)) for ref in selected
+            (
+                self._wrap_target(self.game.resolve_permanent(ref))
+                if ref is not None
+                else False
+            )
+            for ref in selected
         ]
         recording = self.declaration is not None and self.declaration.recording
         if declared is None and not recording:  # chosen now, not declared earlier
             if targets:
                 labels = ", ".join(_permanent_label(t.permanent) for t in targets)
                 self.game.state.record(f"{source_label} - {effect}: chooses {labels}")
+                for target in targets:
+                    notify_chosen(
+                        self.game, target.permanent, self.controller, self.source_card
+                    )
             else:
                 self.game.state.record(f"{source_label} - {effect}: chooses no target")
         return targets
@@ -1271,31 +1769,22 @@ class LuaEffectContext:
         illegal = [ref for ref in selected if ref not in refs]
         if illegal:
             raise ValueError(f"Target selection must choose legal targets: {illegal!r}")
-        self._record_pick(selected)
+        # Every chosen target fires "when chosen" triggers (CR 11.8).
+        self._record_pick(selected, True)
         return selected
 
     def choose_target(self, spec: Any = None) -> LuaTarget | None:
-        """Single-target form of ``choose_targets`` (``count`` forced to 1)."""
-        single = {
-            key: _spec_get(spec, key)
-            for key in (
-                "kind",
-                "scope",
-                "element",
-                "min_cost",
-                "max_cost",
-                "dull",
-                "attacking",
-                "blocking",
-                "name",
-                "exclude_name",
-                "job",
-                "category",
-                "exclude_self",
-                "up_to",
-            )
-        }
+        """Single-target form of ``choose_targets`` (``count`` forced to 1).
+
+        Every filter key of ``spec`` is kept (``damaged``, ``any_of``,
+        power bounds, ...); only ``count``/``slots`` are overridden.
+        """
+        single: dict[str, Any] = {}
+        if spec is not None:
+            items = spec.items() if hasattr(spec, "items") else ()
+            single.update((str(key), value) for key, value in items)
         single["count"] = 1
+        single.pop("slots", None)
         chosen = self._select_targets(single)
         return chosen[0] if chosen else None
 
@@ -1377,17 +1866,11 @@ class LuaEffectContext:
         return self._wrap_target(source) if source is not None else None
 
     def controls_card_name(self, name: str) -> bool:
-        wanted = str(name).strip().lower()
         player = self.game.state.players[self.controller]
-        for permanent in (
-            *player.forwards,
-            *player.backups,
-            *player.monsters,
-        ):
-            names = {part.strip().lower() for part in permanent.card.name.split("/")}
-            if wanted in names or permanent.card.name.strip().lower() == wanted:
-                return True
-        return False
+        return any(
+            _card_name_matches(permanent.card, str(name))
+            for permanent in (*player.forwards, *player.backups, *player.monsters)
+        )
 
     def highest_own_forward_power(self) -> int:
         player = self.game.state.players[self.controller]
@@ -1925,6 +2408,8 @@ class LuaEffectContext:
         for card in player.hand:
             if card.card_type == "Summon":
                 continue
+            if self.game._script_flag(card, "no_effect_play_from_hand"):
+                continue  # "cannot be played from your hand due to ..." (3-046H)
             if wanted_kind != "Character" and card.card_type != wanted_kind:
                 continue
             if element and str(element) not in card.elements:
@@ -2124,7 +2609,9 @@ class LuaEffectContext:
             f"{source_label} - {effect}: returns {card.code} {card.name} onto the field"
             + (" dull" if dull else "")
         )
-        permanent = self.game.deploy_card(player, card, dull=bool(dull))
+        permanent = self.game.deploy_card(
+            player, card, dull=bool(dull), from_zone="break_zone"
+        )
         if not any(
             permanent is candidate for candidate in self.game._all_permanents(player)
         ):
@@ -2251,7 +2738,9 @@ class LuaEffectContext:
             f"{source_label} - {effect}: chooses {card.code} {card.name} "
             "from the Break Zone"
         )
-        permanent = self.game.deploy_card(player, card, dull=bool(dull))
+        permanent = self.game.deploy_card(
+            player, card, dull=bool(dull), from_zone="break_zone"
+        )
         if not any(
             permanent is candidate for candidate in self.game._all_permanents(player)
         ):
@@ -2418,6 +2907,821 @@ class LuaEffectContext:
             (self.game.power_of(forward) for forward in player.forwards), default=0
         )
 
+    # ------------------------------------------------------------------
+    # Opus III (issue #36) shared helpers
+    # ------------------------------------------------------------------
+    @property
+    def _recording(self) -> bool:
+        """True while the effect runs on a copy to declare its targets."""
+        return self.declaration is not None and self.declaration.recording
+
+    def hand_count(self, scope: str = "mine") -> int:
+        """Cards in the scoped players' hands ("for each card in your hand")."""
+        return sum(
+            len(self.game.state.players[index].hand)
+            for index in self._scope_players(scope)
+        )
+
+    def count(self, spec: Any = None) -> int:
+        """``count_matching`` for this ability's controller and source."""
+        return count_matching(self.game, self.controller, self.source_card, spec)
+
+    def condition(self, spec: Any = None) -> bool:
+        """``condition_met`` for this ability's controller and source."""
+        return condition_met(self.game, self.controller, self.source_card, spec)
+
+    def damage_player(self, scope: str = "opponent", amount: int = 1) -> None:
+        """Deal ``amount`` points of damage to the scoped player(s).
+
+        The ability's source deals it (a Summon has no dealing Character).
+        Uses the engine damage process (Damage Zone, EX Bursts, loss check).
+        """
+        source = self.source_card if isinstance(self.source_card, Permanent) else None
+        for index in self._scope_players(scope):
+            self.game.damage_player(index, int(amount), source=source)
+
+    # -- the triggering event ------------------------------------------------
+    def entered(self) -> LuaTarget | None:
+        """The Character whose entry triggered this ability."""
+        if not isinstance(self.event, CardEnteredField):
+            return None
+        return self._wrap_target(self.event.source)
+
+    def entered_controller(self) -> int | None:
+        """Controller of the Character that entered (None if it left)."""
+        if not isinstance(self.event, CardEnteredField):
+            return None
+        return self.game._owner_index(self.event.source)
+
+    def entered_from(self) -> str | None:
+        """Zone the entering card came from (``"break_zone"``, ...)."""
+        return getattr(self.event, "from_zone", None)
+
+    def chooser_is_summon(self) -> bool:
+        """The Summon/ability that chose (``CardChosen``) is a Summon."""
+        by = getattr(self.event, "by", None)
+        return isinstance(by, Card) and by.card_type == "Summon"
+
+    def chooser(self) -> LuaTarget | None:
+        """The Character whose ability chose (``CardChosen``), on the field."""
+        by = getattr(self.event, "by", None)
+        if not isinstance(by, Permanent) or self.game._owner_index(by) is None:
+            return None
+        return self._wrap_target(by)
+
+    def cancel_chooser_effect(self) -> bool:
+        """Cancel the effect of the Summon/ability that chose (3-045R).
+
+        It still resolves (a Summon still goes to the Break Zone) but does
+        nothing. Only a choice declared as it went on the stack can be
+        cancelled; returns False otherwise.
+        """
+        declaration = getattr(self.event, "declaration", None)
+        if declaration is None:
+            return False
+        declaration.cancelled = True
+        by = getattr(self.event, "by", None)
+        self.game.state.record(
+            f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}: "
+            f"the effect of {_source_label(by)} will be cancelled"
+        )
+        return True
+
+    # -- player choices --------------------------------------------------------
+    def select_option(self, options: Any, scope: str = "mine") -> int:
+        """ "Select 1 of the following": returns the 1-based option index.
+
+        ``options`` is a list of printed option texts. The scoped player
+        (default the controller) chooses through ``Game.option_selector``
+        (default: the first option).
+        """
+        labels = tuple(str(option) for option in _spec_list({"o": options}, "o"))
+        if not labels:
+            raise ValueError("select_option needs at least one option")
+        chooser = self._scope_players(scope)[0]
+        if self._recording:
+            return 1
+        index = self.game.option_selector(self.game, chooser, self.source_card, labels)
+        index = 0 if index is None else int(index)
+        if not 0 <= index < len(labels):
+            raise ValueError(f"Option selection out of range: {index!r}")
+        self.game.state.record(
+            f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}: "
+            f'{self.game.state.players[chooser].name} selects "{labels[index]}"'
+        )
+        return index + 1
+
+    def choose_mode(self, options: Any, scope: str = "mine") -> int:
+        """A modal "select 1 of the following" of an auto-ability.
+
+        The mode is selected as the ability is put on the stack (CR 11.8.10)
+        and replayed on resolution; returns the 1-based option index. The
+        scoped player (default the controller) picks through
+        ``Game.option_selector``. Outside a declaration it is asked live.
+        """
+        labels = tuple(str(option) for option in _spec_list({"o": options}, "o"))
+        if not labels:
+            raise ValueError("choose_mode needs at least one option")
+        declaration = self.declaration
+        if declaration is not None and not declaration.recording:
+            pick = declaration.next_pick()
+            if pick is not None and pick.option is not None:
+                return pick.option + 1
+        chooser = self._scope_players(scope)[0]
+        index = self.game.option_selector(self.game, chooser, self.source_card, labels)
+        index = 0 if index is None else int(index)
+        if not 0 <= index < len(labels):
+            raise ValueError(f"Option selection out of range: {index!r}")
+        if declaration is not None and declaration.recording:
+            declaration.record((), option=index)
+        else:
+            self.game.state.record(
+                f"{_source_label(self.source_card)} - "
+                f"{_ability_name(self.source_card)}: "
+                f'{self.game.state.players[chooser].name} selects "{labels[index]}"'
+            )
+        return index + 1
+
+    def select_number(self, scope: str = "mine") -> int:
+        """ "Select 1 number" on resolution (3-112H Exodus).
+
+        Any non-negative integer may be selected; the options are 0 up to
+        one more than the highest cost of a Forward on the field (every
+        larger number has the same effect as that one). Uses
+        ``Game.option_selector``; returns the number.
+        """
+        highest = max(
+            (
+                forward.card.cost
+                for player in self.game.state.players
+                for forward in player.forwards
+            ),
+            default=0,
+        )
+        numbers = tuple(str(number) for number in range(highest + 2))
+        if self._recording:
+            return 0
+        chooser = self._scope_players(scope)[0]
+        index = self.game.option_selector(self.game, chooser, self.source_card, numbers)
+        index = 0 if index is None else int(index)
+        if not 0 <= index < len(numbers):
+            raise ValueError(f"Number selection out of range: {index!r}")
+        self.game.state.record(
+            f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}: "
+            f"{self.game.state.players[chooser].name} selects {index}"
+        )
+        return index
+
+    def may_pay(self, cost: Any, scope: str = "mine") -> bool:
+        """ "You may pay <cost>. If you do so, ..." (3-030L Kuja).
+
+        ``cost`` is a CP list (``{"Ice"}``, ``{"any"}``). The scoped player
+        chooses a payment or declines through ``Game.cp_payment_selector``
+        (default: ``optional_selector``, then the first legal payment).
+        Returns True when it was paid. Nothing is paid with no legal payment.
+        """
+        cp = tuple(str(item) for item in _spec_list({"c": cost}, "c"))
+        payer = self._scope_players(scope)[0]
+        if self._recording:
+            return False
+        payments = self.game.ability_payments(cp, player_index=payer, limit=64)
+        label = f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}"
+        name = self.game.state.players[payer].name
+        if not payments:
+            self.game.state.record(f"{label}: {name} cannot pay {list(cp)}")
+            return False
+        payment = self.game.cp_payment_selector(
+            self.game, payer, self.source_card, cp, tuple(payments)
+        )
+        if payment is None:
+            self.game.state.record(f"{label}: {name} does not pay {list(cp)}")
+            return False
+        if not self.game.can_pay_ability(cp, payment, player_index=payer):
+            raise ValueError(f"Illegal payment for {cp!r}: {payment!r}")
+        self.game.pay_ability(payment, player_index=payer)
+        self.game.state.record(f"{label}: {name} pays {list(payment.spent_cp)}")
+        return True
+
+    def _select_refs(
+        self,
+        refs: tuple[PermanentRef, ...],
+        chooser: int,
+        min_count: int,
+        max_count: int,
+    ) -> tuple[PermanentRef, ...]:
+        """A "select" among field refs by ``chooser``: not a target choice.
+
+        No "cannot be chosen" filtering, no "when chosen" triggers and never
+        declared (CR 11.11.5.1); made on resolution.
+        """
+        max_count = min(max_count, len(refs))
+        min_count = min(min_count, max_count)
+        if max_count == 0:
+            return ()
+        if self._recording:
+            return tuple(refs[:min_count])
+        resolver = self.game.ability_resolver
+        if max_count == 1:
+            previous = resolver.target_declinable
+            resolver.target_declinable = min_count == 0
+            try:
+                picked = resolver.target_selector(
+                    self.game, chooser, self.source_card, refs
+                )
+            finally:
+                resolver.target_declinable = previous
+            if picked is None:
+                if min_count:
+                    picked = refs[0]
+                else:
+                    return ()
+            if picked not in refs:
+                raise ValueError(f"Selection must choose an offered card: {picked!r}")
+            return (picked,)
+        chooser_fn = resolver.multi_target_selector or sequential_target_selection
+        selected = tuple(
+            chooser_fn(self.game, chooser, self.source_card, refs, min_count, max_count)
+            or ()
+        )
+        if len(set(selected)) != len(selected) or not (
+            min_count <= len(selected) <= max_count
+        ):
+            raise ValueError(f"Selection must pick {min_count}-{max_count} cards")
+        if any(ref not in refs for ref in selected):
+            raise ValueError("Selection must choose offered cards")
+        return selected
+
+    def select_targets(self, spec: Any = None) -> list:
+        """ "Select" field cards matching ``spec`` (not "choose").
+
+        Same spec as ``choose_targets`` (``count``, ``up_to``) plus
+        ``chooser`` (``"mine"`` default / ``"opponent"``: who selects, "your
+        opponent selects 1 Forward", 3-087H). Returns a Lua array.
+        """
+        refs = self._matching_refs(spec)
+        count = _spec_get(spec, "count")
+        max_count = max(0, int(count if count is not None else 1))
+        min_count = 0 if _spec_get(spec, "up_to") else max_count
+        chooser = self._scope_players(str(_spec_get(spec, "chooser") or "mine"))[0]
+        selected = self._select_refs(refs, chooser, min_count, max_count)
+        targets = [
+            self._wrap_target(self.game.resolve_permanent(ref)) for ref in selected
+        ]
+        if targets and not self._recording:
+            labels = ", ".join(_permanent_label(t.permanent) for t in targets)
+            self.game.state.record(
+                f"{_source_label(self.source_card)} - "
+                f"{_ability_name(self.source_card)}: "
+                f"{self.game.state.players[chooser].name} selects {labels}"
+            )
+        return self._lua_array(targets)
+
+    def select_target(self, spec: Any = None) -> LuaTarget | None:
+        """Single-card form of ``select_targets``."""
+        single = dict(_spec_to_dict(spec), count=1)
+        selected = self.select_targets(single)
+        values = list(selected.values()) if hasattr(selected, "values") else selected
+        return values[0] if values else None
+
+    # -- cards in hidden / public zones ----------------------------------------
+    def _card_requirement(self, spec: Any, suffix: str = "") -> str:
+        parts = []
+        for key in ("element", "kind", "job", "category", "name"):
+            values = _spec_strings(_spec_get(spec, key))
+            if values:
+                prefix = {"job": "Job ", "category": "Category ", "name": "Card Name "}
+                parts.append(prefix.get(key, "") + " or ".join(values))
+        for alternative in _spec_list(spec, "any_of"):
+            parts.append("(" + self._card_requirement(alternative) + ")")
+        if _spec_get(spec, "max_cost") is not None:
+            parts.append(f"cost {int(_spec_get(spec, 'max_cost'))} or less")
+        if _spec_get(spec, "min_cost") is not None:
+            parts.append(f"cost {int(_spec_get(spec, 'min_cost'))} or more")
+        if _spec_list(spec, "cost"):
+            parts.append(
+                "cost " + "/".join(str(int(c)) for c in _spec_list(spec, "cost"))
+            )
+        text = " ".join(parts) or "card"
+        return text + (f" + {suffix}" if suffix else "")
+
+    def search(self, spec: Any = None, required: bool = False) -> Card | None:
+        """ "Search for 1 <spec>": returns the found card (set aside) or nil.
+
+        The deck is searched and shuffled (CR 15.1.1.8); the controller may
+        fail to find unless ``required``. The script then moves the found
+        card with ``add_to_hand`` / ``play_card`` / ``put_on_top_of_deck`` /
+        ``cast_free`` / ``put_card_in_break_zone``.
+        """
+        player = self.game.state.players[self.controller]
+        candidates = [card for card in player.deck if card_matches(card, spec)]
+        return self._take_search_card(
+            candidates, self._card_requirement(spec), required=bool(required)
+        )
+
+    def _detach_card(self, card: Card) -> str | None:
+        """Take ``card`` (by identity) out of the controller's card zones.
+
+        Returns the zone it left, or None for a card already set aside
+        (a searched card).
+        """
+        player = self.game.state.players[self.controller]
+        for zone in ("hand", "break_zone", "deck", "removed_from_game"):
+            cards = getattr(player, zone)
+            for index, candidate in enumerate(cards):
+                if candidate is card:
+                    cards.pop(index)
+                    return zone
+        return None
+
+    def add_to_hand(self, card: Card) -> None:
+        """Put ``card`` into the controller's hand (it is known to all)."""
+        zone = self._detach_card(card)
+        player = self.game.state.players[self.controller]
+        self._put_searched_in_hand(player, card)
+        origin = f" from the {zone.replace('_', ' ')}" if zone else ""
+        self.game.state.record(f"{card.code} is added to {player.name}'s hand{origin}")
+
+    def play_card(self, card: Card, dull: bool = False) -> LuaTarget | None:
+        """Play ``card`` (a Character) onto the field without paying its cost."""
+        if card.card_type == "Summon":
+            raise ValueError("play_card puts Characters onto the field")
+        player = self.game.state.players[self.controller]
+        if self.game._duplicate_name_blocked(
+            player, card
+        ) or not self.game._light_dark_play_allowed(player, card):
+            self.game.state.record(f"{card.code} cannot be played onto the field")
+            return None
+        zone = self._detach_card(card)
+        permanent = self.game.deploy_card(player, card, dull=bool(dull), from_zone=zone)
+        if not any(p is permanent for p in self.game._all_permanents(player)):
+            return None
+        return self._wrap_target(permanent)
+
+    def cast_free(self, card: Card) -> None:
+        """Cast the Summon ``card`` without paying its cost (it goes on the
+        stack; its choices are declared as it is cast)."""
+        if card.card_type != "Summon":
+            raise ValueError("cast_free casts Summons")
+        self._detach_card(card)
+        player = self.game.state.players[self.controller]
+        self.game.state.record(
+            f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}: "
+            f"casts {card.code} {card.name} without paying its cost"
+        )
+        self.game.cast_summon(player, card, self.controller)
+
+    def put_on_top_of_deck(self, card: Card) -> None:
+        self._detach_card(card)
+        self.game.state.players[self.controller].deck.insert(0, card)
+        self.game.state.record(f"{card.code} is put on top of the deck")
+
+    def put_on_bottom_of_deck(self, card: Card) -> None:
+        self._detach_card(card)
+        self.game.state.players[self.controller].deck.append(card)
+        self.game.state.record(f"{card.code} is put at the bottom of the deck")
+
+    def put_card_in_break_zone(self, card: Card) -> None:
+        self._detach_card(card)
+        self.game.state.players[self.controller].break_zone.append(card)
+        self.game.state.record(f"{card.code} is put into the Break Zone")
+
+    def remove_card_from_game(self, card: Card) -> None:
+        """Remove ``card`` from any player's Break Zone / zones from the game."""
+        for player in self.game.state.players:
+            for zone in ("break_zone", "hand", "deck"):
+                cards = getattr(player, zone)
+                for index, candidate in enumerate(cards):
+                    if candidate is card:
+                        cards.pop(index)
+                        player.removed_from_game.append(card)
+                        self.game.state.record(f"{card.code} is removed from the game")
+                        return
+        raise ValueError(f"{card.code} is not in a zone it can be removed from")
+
+    def select_cards(self, spec: Any = None) -> list:
+        """Choose cards in a zone matching ``spec``; returns a Lua array.
+
+        ``zone`` is ``"break_zone"`` (default) or ``"hand"``; ``scope``
+        (default ``"mine"``; ``"all"`` for "1 card in the Break Zone");
+        ``count`` (default 1), ``up_to`` (fewer, including none, allowed).
+        Without ``up_to`` the controller picks ``min(count, matching)``
+        cards. The controller picks one card at a time through
+        ``search_choice_selector`` (default: first matching). Cards stay
+        where they are; move them with ``add_to_hand`` and friends.
+        """
+        zone = str(_spec_get(spec, "zone") or "break_zone")
+        if zone not in ("break_zone", "hand"):
+            raise ValueError(f"Unknown card zone: {zone!r}")
+        scope = str(_spec_get(spec, "scope") or "mine")
+        candidates = [
+            card
+            for index in self._scope_players(scope)
+            for card in getattr(self.game.state.players[index], zone)
+            if card_matches(card, spec)
+        ]
+        count = _spec_get(spec, "count")
+        max_count = min(max(0, int(count if count is not None else 1)), len(candidates))
+        min_count = 0 if _spec_get(spec, "up_to") else max_count
+        requirement = self._card_requirement(spec, f"from the {zone.replace('_', ' ')}")
+        chosen: list[Card] = []
+        remaining = list(candidates)
+        while remaining and len(chosen) < max_count:
+            required = len(chosen) < min_count
+            selector = self.game.search_choice_selector
+            if self._recording or selector is None:
+                picked = remaining[0] if required else None
+                if picked is None and not self._recording and selector is None:
+                    picked = remaining[0]
+            else:
+                picked = selector(
+                    self.game,
+                    self.controller,
+                    self.source_card,
+                    tuple(remaining),
+                    requirement,
+                    required,
+                )
+            if picked is None:
+                if required:
+                    raise ValueError(f"Required choice must choose: {requirement}")
+                break
+            offered = next((c for c in remaining if c is picked), None)
+            if offered is None:
+                offered = next((c for c in remaining if c == picked), None)
+            if offered is None:
+                raise ValueError(f"Selection must choose an offered card: {picked!r}")
+            chosen.append(offered)
+            remaining = [card for card in remaining if card is not offered]
+        if chosen and not self._recording:
+            self.game.state.record(
+                f"{_source_label(self.source_card)} - "
+                f"{_ability_name(self.source_card)}: chooses "
+                + ", ".join(f"{card.code} {card.name}" for card in chosen)
+                + f" in the {zone.replace('_', ' ')}"
+            )
+        return self._lua_array(chosen)
+
+    def cards(self, spec: Any = None) -> list:
+        """Every card matching ``spec`` in a zone, without a choice.
+
+        ``zone`` (``"break_zone"`` default, ``"hand"``, ``"removed_from_game"``)
+        and ``scope`` as for ``select_cards`` ("all the cards in the Break
+        Zone", 3-100L). Returns a Lua array; the cards stay where they are.
+        """
+        zone = str(_spec_get(spec, "zone") or "break_zone")
+        if zone not in ("break_zone", "hand", "removed_from_game"):
+            raise ValueError(f"Unknown card zone: {zone!r}")
+        scope = str(_spec_get(spec, "scope") or "mine")
+        return self._lua_array(
+            [
+                card
+                for index in self._scope_players(scope)
+                for card in getattr(self.game.state.players[index], zone)
+                if card_matches(card, spec)
+            ]
+        )
+
+    def reveal_hand_select_discard(self, scope: str = "opponent") -> Card | None:
+        """ "Your opponent reveals his/her hand. Select 1 card from their hand.
+        Your opponent discards this card." (3-056H).
+
+        The whole hand is revealed to both players; the controller selects
+        the card through ``search_choice_selector`` (default: the first
+        card) and its owner discards it. Returns the discarded card, or nil
+        for an empty hand.
+        """
+        owner = self._scope_players(scope)[0]
+        player = self.game.state.players[owner]
+        if not player.hand:
+            self.game.state.record(f"{player.name} reveals an empty hand")
+            return None
+        if self._recording:
+            return None
+        self.game.reveal_cards(owner, "hand", (0, 1))
+        self.game.state.record(
+            f"{player.name} reveals their hand: "
+            + ", ".join(f"{card.code} {card.name}" for card in player.hand)
+        )
+        hand = tuple(player.hand)
+        selector = self.game.search_choice_selector
+        picked = (
+            selector(
+                self.game,
+                self.controller,
+                self.source_card,
+                hand,
+                f"card in {player.name}'s hand to discard",
+                True,
+            )
+            if selector is not None
+            else None
+        )
+        if picked is None:
+            picked = hand[0]
+        index = next((i for i, card in enumerate(player.hand) if card is picked), None)
+        if index is None:
+            index = next(
+                (i for i, card in enumerate(player.hand) if card == picked), None
+            )
+        if index is None:
+            raise ValueError(f"Selection must choose a card in hand: {picked!r}")
+        card = player.hand.pop(index)
+        player.break_zone.append(card)
+        self.game.state.record(f"{player.name} discards {card.code} {card.name}")
+        return card
+
+    def has_card(self, spec: Any = None) -> bool:
+        """Whether ``select_cards(spec)`` has any matching card."""
+        zone = str(_spec_get(spec, "zone") or "break_zone")
+        scope = str(_spec_get(spec, "scope") or "mine")
+        return any(
+            card_matches(card, spec)
+            for index in self._scope_players(scope)
+            for card in getattr(self.game.state.players[index], zone)
+        )
+
+    def play_from_hand_spec(self, spec: Any = None) -> LuaTarget | None:
+        """ "Play 1 <spec> from your hand onto the field" (free).
+
+        Card spec (``card_matches``; default kind Character) plus ``dull``,
+        ``optional`` ("you may") and ``scope`` (``"opponent"``: "your
+        opponent may play ..."). Cards that could not be on the field (same
+        Card Name, second Light/Dark) or that cannot be played from the hand
+        by effects (``no_effect_play_from_hand``, 3-046H) are not offered.
+        The playing player picks through ``search_choice_selector``.
+        """
+        scope = str(_spec_get(spec, "scope") or "mine")
+        chooser = self._scope_players(scope)[0]
+        player = self.game.state.players[chooser]
+        kind = _spec_get(spec, "kind") or "Character"
+        match_spec = dict(_spec_to_dict(spec), kind=kind)
+        candidates = [
+            card
+            for card in player.hand
+            if card.card_type != "Summon"
+            and card_matches(card, match_spec)
+            and not self.game._script_flag(card, "no_effect_play_from_hand")
+            and not self.game._duplicate_name_blocked(player, card)
+            and self.game._light_dark_play_allowed(player, card)
+        ]
+        label = f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}"
+        if not candidates:
+            self.game.state.record(f"{label}: no legal card to play from hand")
+            return None
+        optional = bool(_spec_get(spec, "optional"))
+        if self._recording:
+            return None
+        selector = self.game.search_choice_selector
+        if selector is None or (len(candidates) == 1 and not optional):
+            chosen = candidates[0]
+        else:
+            chosen = selector(
+                self.game,
+                chooser,
+                self.source_card,
+                tuple(candidates),
+                self._card_requirement(match_spec, "play from hand"),
+                not optional,
+            )
+            if chosen is None and not optional:
+                chosen = candidates[0]
+        if chosen is None:
+            self.game.state.record(f"{label}: {player.name} chooses not to play")
+            return None
+        offered = next((card for card in candidates if card is chosen), None)
+        if offered is None:
+            raise ValueError("Play selection must choose an offered legal hand card")
+        for index, card in enumerate(player.hand):
+            if card is offered:
+                player.hand.pop(index)
+                break
+        self.game.state.record(
+            f"{label}: {player.name} plays {offered.code} {offered.name} from hand"
+        )
+        permanent = self.game.deploy_card(
+            player, offered, dull=bool(_spec_get(spec, "dull")), from_zone="hand"
+        )
+        if not any(p is permanent for p in self.game._all_permanents(player)):
+            return None
+        return self._wrap_target(permanent)
+
+    def cast_summon_from_hand(self, spec: Any = None) -> bool:
+        """ "Cast 1 Summon <spec> from your hand without paying its cost".
+
+        ``optional`` lets the controller decline. Returns True when cast.
+        """
+        player = self.game.state.players[self.controller]
+        match_spec = dict(_spec_to_dict(spec), kind="Summon")
+        candidates = [card for card in player.hand if card_matches(card, match_spec)]
+        label = f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}"
+        if not candidates:
+            self.game.state.record(f"{label}: no Summon to cast from hand")
+            return False
+        if self._recording:
+            return False
+        optional = bool(_spec_get(spec, "optional"))
+        selector = self.game.search_choice_selector
+        if selector is None:
+            chosen = candidates[0]
+        else:
+            chosen = selector(
+                self.game,
+                self.controller,
+                self.source_card,
+                tuple(candidates),
+                self._card_requirement(match_spec, "cast without paying the cost"),
+                not optional,
+            )
+            if chosen is None and not optional:
+                chosen = candidates[0]
+        if chosen is None:
+            self.game.state.record(f"{label}: chooses not to cast")
+            return False
+        offered = next((card for card in candidates if card is chosen), None)
+        if offered is None:
+            raise ValueError("Cast selection must choose an offered Summon")
+        self.cast_free(offered)
+        return True
+
+    def reveal_top(self, count: int) -> list:
+        """Reveal the top ``count`` cards of the controller's deck (to all).
+
+        Returns them (top first) as a Lua array; they stay on the deck.
+        """
+        player = self.game.state.players[self.controller]
+        cards = list(player.deck[: max(0, int(count))])
+        self.game.reveal_cards(
+            self.controller, "deck", range(len(self.game.state.players)), cards
+        )
+        self.game.state.record(
+            f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}: "
+            "reveals "
+            + (", ".join(f"{card.code} {card.name}" for card in cards) or "nothing")
+        )
+        return self._lua_array(cards)
+
+    def count_cards(self, cards: Any, spec: Any = None) -> int:
+        """How many of ``cards`` (a Lua array of cards) match ``spec``."""
+        return sum(card_matches(card, spec) for card in _spec_list({"c": cards}, "c"))
+
+    def put_cards_on_bottom(self, cards: Any) -> int:
+        """Put ``cards`` at the bottom of their owner's deck in any order.
+
+        The controller orders them: each ``search_choice_selector`` pick
+        (required) goes to the bottom next; the default keeps their order.
+        Returns how many were moved.
+        """
+        remaining = [card for card in _spec_list({"c": cards}, "c")]
+        player = self.game.state.players[self.controller]
+        order: list[Card] = []
+        selector = self.game.search_choice_selector
+        while remaining:
+            if len(remaining) == 1 or selector is None or self._recording:
+                picked = remaining[0]
+            else:
+                picked = selector(
+                    self.game,
+                    self.controller,
+                    self.source_card,
+                    tuple(remaining),
+                    "next card to put at the bottom of your deck",
+                    True,
+                )
+            offered = next((card for card in remaining if card is picked), None)
+            if offered is None:
+                raise ValueError(
+                    f"Order selection must pick an offered card: {picked!r}"
+                )
+            order.append(offered)
+            remaining = [card for card in remaining if card is not offered]
+        for card in order:
+            self._detach_card(card)
+            player.deck.append(card)
+        if order:
+            self.game.state.record(
+                f"{_source_label(self.source_card)} - "
+                f"{_ability_name(self.source_card)}: puts {len(order)} card(s) "
+                "at the bottom of the deck"
+            )
+        return len(order)
+
+    def hand_to_bottom(self) -> int:
+        """ "Place any number of cards from your hand at the bottom of your
+        deck in any order" (3-122C): the controller picks cards one at a time
+        (``search_choice_selector``, may stop at any point; the pick order is
+        the bottom order). Returns how many were placed."""
+        player = self.game.state.players[self.controller]
+        selector = self.game.search_choice_selector
+        if self._recording or selector is None:
+            return 0
+        picked_cards: list[Card] = []
+        while True:
+            remaining = [
+                card
+                for card in player.hand
+                if not any(card is chosen for chosen in picked_cards)
+            ]
+            if not remaining:
+                break
+            picked = selector(
+                self.game,
+                self.controller,
+                self.source_card,
+                tuple(remaining),
+                "card from your hand to put at the bottom of your deck",
+                False,
+            )
+            if picked is None:
+                break
+            offered = next((card for card in remaining if card is picked), None)
+            if offered is None:
+                raise ValueError(f"Selection must pick an offered card: {picked!r}")
+            picked_cards.append(offered)
+        for card in picked_cards:
+            self._detach_card(card)
+            player.deck.append(card)
+        self.game.state.record(
+            f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}: "
+            f"puts {len(picked_cards)} card(s) from hand at the bottom of the deck"
+        )
+        return len(picked_cards)
+
+    # -- the stack ----------------------------------------------------------------
+    def _stack_abilities(self, spec: Any = None) -> list:
+        """Stack objects matching ``{ special = bool, auto = bool }`` kinds."""
+        want_special = bool(_spec_get(spec, "special"))
+        want_auto = bool(_spec_get(spec, "auto"))
+        items = []
+        for item in reversed(self.game.state.stack):
+            if item.kind == "trigger" and want_auto:
+                items.append(item)
+            elif item.kind == "ability" and want_special and item.special:
+                items.append(item)
+        return items
+
+    def has_stack_ability(self, spec: Any = None) -> bool:
+        """Whether ``cancel_stack_ability(spec)`` has anything to cancel."""
+        return bool(self._stack_abilities(spec))
+
+    def cancel_stack_ability(self, spec: Any = None) -> bool:
+        """ "Choose 1 special ability or auto ability. Cancel its effect."
+
+        ``spec`` keys ``special`` / ``auto`` pick which kinds qualify (3-057R
+        Seven). The controller picks among their source cards (topmost by
+        default); the chosen ability leaves the stack without resolving.
+        """
+        items = self._stack_abilities(spec)
+        label = f"{_source_label(self.source_card)} - {_ability_name(self.source_card)}"
+        if not items:
+            self.game.state.record(f"{label}: no ability to cancel")
+            return False
+        chosen = items[0]
+        selector = self.game.search_choice_selector
+        if selector is not None and len(items) > 1 and not self._recording:
+            cards = tuple(item.source.card for item in items)
+            picked = selector(
+                self.game, self.controller, self.source_card, cards, "ability", True
+            )
+            chosen = next((item for item in items if item.source.card is picked), None)
+            if chosen is None:
+                raise ValueError(f"Ability selection must choose one: {picked!r}")
+        if self._recording:
+            return True
+        self.game.state.stack.remove(chosen)
+        self.game.state.record(f"{label}: cancels {chosen.label}")
+        return True
+
+
+def _character_enter_matches(
+    game: Game, permanent: Permanent, controller: int, event: GameEvent
+) -> bool:
+    """The ``character_enter_filter`` of ``permanent``'s script, if any.
+
+    A :func:`permanent_matches` spec for the entering Character, plus
+    ``scope`` (``"mine"`` / ``"opponent"``: who controls it, relative to the
+    trigger's controller) and ``exclude_self`` ("other than <this>"),
+    checked when the trigger would trigger ("When one of your Water
+    Characters other than Ceodore enters the field", 3-138H).
+    """
+    if _get_registry is None:
+        return True
+    script = _get_registry().get(permanent.card.code)
+    spec = script.spec("character_enter_filter") if script is not None else None
+    if not spec:
+        return True
+    entered = getattr(event, "source", None)
+    if not isinstance(entered, Permanent):
+        return False
+    owner = game._owner_index(entered)
+    if owner is None:
+        return False
+    scope = spec.get("scope")
+    if scope in ("mine", "self") and owner != controller:
+        return False
+    if scope in ("opponent", "opponents") and owner == controller:
+        return False
+    return permanent_matches(game, controller, permanent, entered, spec)
+
 
 def _is_self_scoped_leave(permanent: Permanent) -> bool:
     """True for cards whose leave-field trigger is self-only."""
@@ -2486,6 +3790,7 @@ def run_lua_effect(
     event: GameEvent | None = None,
     x_value: int = 0,
     declaration: TargetDeclaration | None = None,
+    paid_power: int | None = None,
 ) -> None:
     """Run a Lua effect handler.
 
@@ -2495,13 +3800,27 @@ def run_lua_effect(
     """
     if declaration is not None and not declaration.recording:
         declaration.rewind()
+        if declaration.cancelled:
+            game.state.record(
+                f"{_source_label(source)} - {_ability_name(source)}: "
+                "its effect is cancelled"
+            )
+            return
         cancelled = declaration.all_invalid(game)
     else:
         cancelled = False
     if not cancelled:
         try:
             handler(
-                LuaEffectContext(game, controller, source, event, x_value, declaration)
+                LuaEffectContext(
+                    game,
+                    controller,
+                    source,
+                    event,
+                    x_value,
+                    declaration,
+                    paid_power=paid_power,
+                )
             )
         except EffectCancelled:
             cancelled = True
@@ -2557,9 +3876,17 @@ def static_keyword_grants(
         script = registry.get(source.card.code)
         if script is None:
             continue
-        for granted_keyword, card_name, max_cost, job, category in script.static_grants:
-            if card_name is not None and (
-                permanent.card.name.lower() != card_name.lower()
+        for (
+            granted_keyword,
+            card_name,
+            max_cost,
+            job,
+            category,
+            condition,
+        ) in script.static_grants:
+            if card_name is not None and not any(
+                _card_name_matches(permanent.card, name)
+                for name in card_name.split("|")
             ):
                 continue
             if max_cost is not None and permanent.card.cost > max_cost:
@@ -2568,24 +3895,37 @@ def static_keyword_grants(
                 continue
             if category is not None and category not in permanent.card.categories:
                 continue
+            if condition is not None and not condition_met(
+                game, owner, source, condition
+            ):
+                continue
             yield granted_keyword, source, owner
 
 
-def _conditional_keyword_met(game: Game, player, entry) -> bool:
+def _conditional_keyword_met(
+    game: Game, player, entry, permanent: Permanent | None = None
+) -> bool:
     """Check a ``conditional_keywords`` row; every listed condition must hold.
 
-    ``control_name``: "if you control [Card Name (X)]"; ``min_damage``: "if
-    you have received N points of damage or more" (1-098R Gabranth). A row
-    with no condition never applies.
+    ``control_name``: "if you control [Card Name (X)]" (``|`` separates
+    alternatives); ``min_damage``: "if you have received N points of damage
+    or more" (1-098R Gabranth); ``condition``: a declarative condition
+    (:func:`condition_met`, e.g. "if you control a [Category (VII)] Forward
+    other than Cloud", 3-008C). A row with no condition never applies.
     """
     required = entry["control_name"]
     min_damage = entry["min_damage"]
-    if not required and min_damage is None:
+    condition = entry["condition"]
+    if not required and min_damage is None and condition is None:
         return False
     if required and not game._controls_name(player, str(required)):
         return False
     if min_damage is not None and player.damage < int(min_damage):
         return False
+    if condition is not None:
+        controller = game.state.players.index(player)
+        if not condition_met(game, controller, permanent, condition):
+            return False
     return True
 
 
@@ -2594,6 +3934,9 @@ def has_keyword(
 ) -> bool:
     """Check temporary, Lua-scripted and printed keywords."""
     if permanent.abilities_suppressed_turn == turn:
+        return False
+    # "It loses <keyword> until the end of the turn" beats every grant.
+    if temporary_keyword_active(permanent, LOSES_KEYWORD_PREFIX + keyword, turn):
         return False
     if temporary_keyword_active(permanent, keyword, turn):
         return True
@@ -2626,7 +3969,7 @@ def has_keyword(
                     for entry in _script_entries(own_script, "conditional_keywords"):
                         if str(entry["keyword"]) != keyword:
                             continue
-                        if _conditional_keyword_met(game, player, entry):
+                        if _conditional_keyword_met(game, player, entry, permanent):
                             return True
             for granted, _source, _controller in static_keyword_grants(
                 game, permanent, turn, owner
@@ -2750,6 +4093,15 @@ class AbilityResolver:
                 return getattr(event, "player", None) == controller
         if lua_key in self_scoped and source is not permanent:
             return False
+        if lua_key == "summon_cast" and _get_registry is not None:
+            # ``summon_cast_scope = "mine"``: "When you cast a Summon" (3-129L).
+            script = _get_registry().get(permanent.card.code)
+            if (
+                script is not None
+                and script.value("summon_cast_scope") == "mine"
+                and getattr(event, "player", None) != controller
+            ):
+                return False
         if lua_key == "blocked":
             return isinstance(event, CardBlocked) and event.blocked(permanent)
         if lua_key == "leave_field" and isinstance(event, CardLeftField):
@@ -2763,9 +4115,13 @@ class AbilityResolver:
                 event.was_backup and event.broken
             ):
                 return False
+        if lua_key == "opponent_receive_damage":
+            return isinstance(event, PlayerReceivedDamage) and (
+                event.player != controller
+            )
         if isinstance(event, PlayerReceivedDamage):
             return event.player == controller
-        if lua_key == "attack_phase_start":
+        if lua_key in ("attack_phase_start", "main_phase_1_start"):
             return getattr(event, "player", None) == controller
         if lua_key == "broken":
             if not isinstance(event, CardLeftField) or not event.broken:
@@ -2825,11 +4181,43 @@ class AbilityResolver:
                 )
                 lua_key = self._lua_key_for(permanent, event)
                 lua_handler = self._lua_handler(permanent, event)
-                if lua_handler is not None and self._trigger_applies(
-                    permanent, player_index, event, lua_key
+                if isinstance(event, PlayerReceivedDamage) and (
+                    event.player != player_index
                 ):
+                    lua_key = "opponent_receive_damage"
+                    lua_handler = self._lua_handler_named(permanent, lua_key)
+                triggers = [(lua_key, lua_handler, lua_key)]
+                if lua_key == "attack":
+                    # A second printed "When X attacks" ability (on_attack2).
+                    triggers.append(
+                        (
+                            lua_key,
+                            self._lua_handler_named(permanent, "attack2"),
+                            "attack2",
+                        )
+                    )
+                if isinstance(event, CardEnteredField):
+                    triggers.append(
+                        (
+                            "character_enter",
+                            self._lua_handler_named(permanent, "character_enter"),
+                            "character_enter",
+                        )
+                    )
+                for trigger_key, trigger_handler, ability_key in triggers:
+                    if trigger_handler is None or not self._trigger_applies(
+                        permanent, player_index, event, trigger_key
+                    ):
+                        continue
+                    if (
+                        trigger_key == "character_enter"
+                        and not _character_enter_matches(
+                            game, permanent, player_index, event
+                        )
+                    ):
+                        continue
                     definition = AbilityDefinition(
-                        id=f"{permanent.card.code}:{lua_key}",
+                        id=f"{permanent.card.code}:{ability_key}",
                         card_code=permanent.card.code,
                         trigger=type(event),
                     )
@@ -2839,7 +4227,7 @@ class AbilityResolver:
                             player_index,
                             permanent,
                             event,
-                            lua_handler=lua_handler,
+                            lua_handler=trigger_handler,
                         )
                     )
                 for granted_key, handler, expires, _card in list(
@@ -3125,10 +4513,40 @@ def activated_actions(
                 discard_cost=lua_ability.discard_cost,
                 x_cost=lua_ability.x_cost,
                 limit=1,  # only checking whether any legal payment exists
+                **extra_cost_spec(
+                    lua_ability, PermanentRef(controller, zone, source_index)
+                ),
             )
             if payments:
                 add_activation(action_id, None, None)
     return actions
+
+
+def extra_cost_spec(
+    lua_ability: LuaActivatedAbility | None, source_ref: PermanentRef
+) -> dict[str, Any]:
+    """:class:`PaymentSpec` fields for a Lua ability's non-CP field costs.
+
+    A Backup source that is itself put into the Break Zone (or removed) as
+    part of the cost cannot also be the sacrificed Backup ("put <this> and
+    1 Backup other than <this> into the Break Zone").
+    """
+    if lua_ability is None:
+        return {}
+    extra: dict[str, Any] = {}
+    if lua_ability.discard_cost_name:
+        extra["discard_cost_name"] = lua_ability.discard_cost_name
+    if (
+        lua_ability.sacrifice_backup
+        and (lua_ability.discard_source or lua_ability.remove_source)
+        and source_ref.zone == "backups"
+    ):
+        extra["excluded_sacrifice"] = source_ref.index
+    if lua_ability.sacrifice_forward:
+        extra["sacrifice_forward"] = True
+    if lua_ability.dull_character_name:
+        extra["dull_character_name"] = lua_ability.dull_character_name
+    return extra
 
 
 def active_granted_abilities(game: Game, source: Permanent) -> list[GrantedAbility]:
@@ -3240,6 +4658,7 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
     ) and not free
     sacrifice_backup = bool(lua_ability and lua_ability.sacrifice_backup) and not free
     discard_source = bool(lua_ability and lua_ability.discard_source) and not free
+    remove_source = bool(lua_ability and lua_ability.remove_source) and not free
     target_forwards = definition.target_forwards if definition is not None else False
 
     if dull_source and source.dull:
@@ -3262,8 +4681,9 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
         special_discard_name=source.card.name if special_discard else None,
         sacrifice_backup=sacrifice_backup,
         player_index=action.source.player,
-        discard_cost=bool(lua_ability and lua_ability.discard_cost),
+        discard_cost=bool(lua_ability and lua_ability.discard_cost) and not free,
         x_cost=bool(lua_ability and lua_ability.x_cost),
+        **({} if free else extra_cost_spec(lua_ability, action.source)),
     ):
         raise ValueError("The ability cost cannot be paid")
 
@@ -3282,10 +4702,24 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
     if payment.sacrifice_backup is not None:
         sacrificed = player.backups[payment.sacrifice_backup]
         paid_details.append(f"sacrifice {sacrificed.card.code} {sacrificed.card.name}")
+    paid_power = None
+    if payment.sacrifice_forward is not None:
+        sacrificed_forward = player.forwards[payment.sacrifice_forward]
+        paid_power = game.power_of(sacrificed_forward)
+        paid_details.append(
+            f"put {sacrificed_forward.card.code} {sacrificed_forward.card.name} "
+            "in Break Zone"
+        )
+    if payment.dull_character is not None:
+        zone, index = payment.dull_character
+        dulled = getattr(player, zone)[index]
+        paid_details.append(f"dull {dulled.card.code} {dulled.card.name}")
     if dull_source:
         paid_details.append("dull source")
     if discard_source:
         paid_details.append("put source in Break Zone")
+    if remove_source:
+        paid_details.append("remove source from the game")
     paid_text = "; paid " + ", ".join(paid_details) if paid_details else ""
     if free:
         paid_text = "; without paying any cost"
@@ -3313,13 +4747,17 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
             source.abilities_used_turn = game.state.turn
         if discard_source:
             LuaTarget(game, source, controller).discard_source()
+        if remove_source:
+            LuaTarget(game, source, controller).remove_from_game()
         handler = lua_ability.handler
 
         x_value = (
             max(0, len(payment.spent_cp) - len(cp_cost)) if lua_ability.x_cost else 0
         )
 
-        declaration = game.declare_targets(handler, controller, source, x_value=x_value)
+        declaration = game.declare_targets(
+            handler, controller, source, x_value=x_value, paid_power=paid_power
+        )
 
         def resolve() -> None:
             run_lua_effect(
@@ -3329,6 +4767,7 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
                 source,
                 x_value=x_value,
                 declaration=declaration,
+                paid_power=paid_power,
             )
 
     else:
@@ -3350,6 +4789,7 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
             resolve,
             source=source,
             declaration=declaration,
+            special=bool(info.special),
         )
     )
 

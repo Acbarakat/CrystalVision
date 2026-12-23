@@ -1201,6 +1201,39 @@ def test_damage_division_lists_legal_splits():
     ]
 
 
+def test_select_one_of_the_following_option_choice():
+    game, source = choice_game()
+    options = ("Draw 1 card.", "Your opponent discards 1 card.", "Activate all.")
+    llm, prompts = attached(game, pick(2))
+    assert game.option_selector(game, 0, source.card, options) == 2
+    text = prompts[0][0]
+    assert "Select 1 of the following" in text and "[1] Your opponent" in text
+    # The other seat keeps the engine default (the first option).
+    assert game.option_selector(game, 1, source.card, options) == 0
+
+
+def test_you_may_pay_offers_legal_payments_and_a_decline():
+    game, source = choice_game()
+    for player in game.state.players:
+        player.backups = [
+            Permanent(make_card(f"BK{i}", card_type="Backup", element="Ice"))
+            for i in range(2)
+        ]
+    payments = tuple(game.ability_payments(("Ice",), player_index=1))
+    assert payments
+    llm, prompts = attached(game, pick(0), seat=1)  # the opponent pays
+    got = game.cp_payment_selector(game, 1, source.card, ("Ice",), payments)
+    assert got in payments
+    text = prompts[0][0]
+    assert "You may pay Ice" in text and "dull Backup Card BK" in text
+    llm, prompts = attached(game, pick(len(payments)), seat=1)
+    assert game.cp_payment_selector(game, 1, source.card, ("Ice",), payments) is None
+    assert f"[{len(payments)}] Do not pay" in prompts[0][0]
+    # Seat 0 has no LLM here: the engine default pays with the first payment.
+    mine = tuple(game.ability_payments(("Ice",), player_index=0))
+    assert game.cp_payment_selector(game, 0, source.card, ("Ice",), mine) == mine[0]
+
+
 def test_choice_failures_are_strict_unless_fallback_opted_in():
     game, source = choice_game()
     refs = refs_of(game)

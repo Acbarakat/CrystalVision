@@ -370,9 +370,16 @@ def _payer(game: Game, action) -> int:
     return game.decision_player
 
 
-def describe_payment(game: Game, action, payment: Payment) -> str:
-    """One payment, spelled out: sources dulled/discarded/sacrificed and CP spent."""
-    player = game.state.players[_payer(game, action)]
+def describe_payment(
+    game: Game, action, payment: Payment, player_index: int | None = None
+) -> str:
+    """One payment, spelled out: sources dulled/discarded/sacrificed and CP spent.
+
+    ``player_index`` names the payer when there is no action (a "you may pay"
+    asked during resolution, possibly of the opponent).
+    """
+    payer = _payer(game, action) if player_index is None else player_index
+    player = game.state.players[payer]
     parts = []
 
     def hand_card(index: int) -> str:
@@ -390,6 +397,13 @@ def describe_payment(game: Game, action, payment: Payment) -> str:
     if payment.sacrifice_backup is not None:
         name = player.backups[payment.sacrifice_backup].card.name
         parts.append(f"put Backup {name} into the Break Zone (cost)")
+    if payment.sacrifice_forward is not None:
+        name = player.forwards[payment.sacrifice_forward].card.name
+        parts.append(f"put Forward {name} into the Break Zone (cost)")
+    if payment.dull_character is not None:
+        zone, index = payment.dull_character
+        name = getattr(player, zone)[index].card.name
+        parts.append(f"dull {name} (cost)")
     if payment.spent_cp:
         parts.append("spend " + ", ".join(payment.spent_cp))
     made = len(payment.backups) + 2 * len(payment.discards)
@@ -405,6 +419,7 @@ def payment_price(payment: Payment) -> tuple[int, int, int]:
         + (payment.special_discard is not None)
         + (payment.cost_discard is not None)
         + (payment.sacrifice_backup is not None)
+        + (payment.sacrifice_forward is not None)
     )
     wasted = len(payment.backups) + 2 * len(payment.discards) - len(payment.spent_cp)
     return lost, wasted, len(payment.backups)

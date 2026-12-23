@@ -3,7 +3,8 @@
 While a card effect resolves, the engine asks the controlling player to
 choose through selector hooks on the ``Game``: targets, searched or played
 cards, discards, "you may" effects, Elements, EX Burst, which Backup to put
-into the Break Zone on overflow, and how to divide damage. By default these
+into the Break Zone on overflow, how to divide damage, "select 1 of the
+following" modes/numbers and optional "you may pay" costs. By default these
 are answered mechanically (first legal option). :func:`attach_choices`
 replaces the hooks for the seats an LLM controls: each question becomes a
 numbered list of the engine's legal options, the model answers
@@ -21,10 +22,16 @@ from ..engine.abilities import PermanentRef, plain_markup, sequential_target_sel
 from ..engine.cards import Card
 from ..engine.rules import Game
 from ..engine.state import Permanent
-from .observation import _card_summary, _permanent_summary
+from .observation import (
+    _card_summary,
+    _permanent_summary,
+    describe_payment,
+    payment_price,
+)
 
 TEXT_CHARS = 300
 MAX_DIVISIONS = 40
+MAX_PAYMENTS = 40
 
 
 def _card_of(source) -> Card | None:
@@ -100,6 +107,8 @@ class _Choices:
             ex_burst=game.ex_burst_selector,
             overflow=game.backup_overflow_selector,
             division=game.damage_division_selector,
+            option=game.option_selector,
+            cp_payment=game.cp_payment_selector,
         )
 
     # -- plumbing ---------------------------------------------------------
@@ -125,6 +134,8 @@ class _Choices:
         game.ex_burst_selector = self.ex_burst
         game.backup_overflow_selector = self.overflow
         game.damage_division_selector = self.division
+        game.option_selector = self.option
+        game.cp_payment_selector = self.cp_payment
 
     # -- targets ------------------------------------------------------------
     def target(self, game, controller, source, refs):
@@ -261,6 +272,39 @@ class _Choices:
         if index is None:
             return prev(game, player_index, source, elements) if prev else elements[0]
         return elements[index]
+
+    def option(self, game, player_index, source, options):
+        """ "Select 1 of the following" (a mode, a number, which card to keep)."""
+        prev = self.prev["option"]
+        if self.agent(player_index) is None or not options:
+            return prev(game, player_index, source, options)
+        index = self.ask(
+            player_index, "Select 1 of the following", list(options), source
+        )
+        if index is None:
+            return prev(game, player_index, source, options)
+        return index
+
+    def cp_payment(self, game, player_index, source, cost, payments):
+        """ "You may pay <cost>": one of the engine's legal payments, or decline."""
+        prev = self.prev["cp_payment"]
+        if self.agent(player_index) is None or not payments:
+            return prev(game, player_index, source, cost, payments)
+        shown = sorted(payments, key=payment_price)[:MAX_PAYMENTS]
+        options = [
+            describe_payment(game, None, payment, player_index=player_index)
+            for payment in shown
+        ]
+        options.append("Do not pay")
+        index = self.ask(
+            player_index,
+            f"You may pay {', '.join(cost)}: choose a payment or decline",
+            options,
+            source,
+        )
+        if index is None:
+            return prev(game, player_index, source, cost, payments)
+        return None if index == len(shown) else shown[index]
 
     def overflow(self, game, player_index, choices):
         if self.agent(player_index) is None:
