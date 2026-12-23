@@ -143,6 +143,12 @@ class Permanent:
     forward_restore_zone: list | None = None
     abilities_used_turn: int | None = None
     frozen: bool = False
+    # "Does not activate during your next Active Phase" (3-111H Jack): not
+    # Freeze; cleared, dull, by its controller's next Active Phase.
+    skip_next_activation: bool = False
+    # A state-triggered auto-ability of this card is on the stack (CR
+    # 11.8.18): it does not trigger again until that one resolves.
+    state_trigger_pending: bool = False
     cannot_break_turn: int | None = None
     next_damage_zero_turn: int | None = None
     power_override: int | None = None

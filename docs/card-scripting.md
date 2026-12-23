@@ -403,6 +403,97 @@ conditional keyword is read as printed.
   waives all costs (CP, Special discard, dull, sacrifice, put-into-Break-Zone)
   for a single use.
 
+## Opus III API (issue #36)
+
+**Declarative specs.** One spec language is shared by `choose_target(s)`,
+`all_matching`, `count`, `condition`, `select_target(s)`, `search`,
+`select_cards`, `cards`, `has_card` and the script data below
+(`abilities.permanent_matches` / `card_matches` / `count_matching` /
+`condition_met`). Beyond the keys listed above it takes `any_of` (list of
+alternative specs), `exclude_element`, `cost` (list of exact costs, 3-037H),
+`name` as a list or `"A|B"`, `zone` (`hand`/`break_zone`/`removed_from_game`
+for card specs), `min`/`max` (condition bounds), `distinct = "element"`
+(count distinct Elements, 3-079H), `turn = "mine"/"opponent"`,
+`control_name` and `min_source_jobs` (3-065L Bartz). `choose_target` keeps
+every key of its spec (`damaged`, `any_of`, ...); only `count` is forced to 1.
+Script data tables are converted once at load (`CardScript.spec`,
+`scripting.lua_to_python`).
+
+**Context helpers.**
+
+- Choices declared on the stack: `ctx:select_mode(labels)` ("select 1 of
+  the following" on an auto-ability or Summon, 11.8.10; see Opus II API),
+  `ctx:all_matching{..., snapshot = true}` (the set is locked when the
+  object goes on the stack, 11.12.4.2; resolution returns those still on
+  the field and matching) and `choose_targets{..., slots = true}` (a gone
+  target keeps its position as `false`, so "1 of them 6000, 1 of them 4000"
+  amounts follow choice order, 3-016H).
+- Resolution-time selects (never declared, no "when chosen"):
+  `ctx:choose_option(labels)` (3-012L, 3-126H), `ctx:select_number(scope)`
+  (0 up to the highest Forward cost + 1, 3-112H; `Game.mode_selector`),
+  `ctx:select_target(s){..., chooser = "opponent"}` (3-087H, 3-123R),
+  `ctx:select_cards(spec)`, `ctx:cards(spec)` (every match, no choice),
+  `ctx:reveal_hand_select_discard(scope)` (3-056H). They use
+  `Game.mode_selector` or the target/search selectors, and are never asked
+  while the effect only declares its targets.
+- `ctx:may_pay(cost, scope)`: "you may pay <cost>" (see Opus II API); with
+  `scope = "opponent"` the opponent decides and pays through
+  `optional_selector` and `effect_payment_selector` (3-030L, 3-045R).
+- Chosen-by triggers: `on_chosen_by_opponent` / `on_forwards_chosen_by_opponent`
+  with `ctx:chooser()`, `ctx:chosen_by_summon()` and
+  `ctx:cancel_chooser_effect()` (3-045R, 3-088L).
+- Stack: `ctx:has_stack_ability{special = true, auto = true}` /
+  `ctx:cancel_stack_ability(spec)` (3-057R Snakebite; chosen on resolution).
+- Zones: `ctx:reveal_top(n)` + `ctx:count_cards(cards, spec)` +
+  `ctx:put_cards_on_bottom(cards)`, `ctx:hand_to_bottom_any()` (any number,
+  in the order picked; `ctx:hand_to_bottom(n)` is the fixed-count form),
+  `ctx:play_card(card, dull)`, `ctx:cast_free(card)`,
+  `ctx:cast_summon_from_hand{max_cost}`, `ctx:play_from_hand_spec(spec)`
+  (skips `no_effect_play_from_hand` cards), `ctx:put_card_in_break_zone`,
+  `ctx:remove_card_from_game`, `ctx:remove_top_card_from_game`,
+  `ctx:controller_damage()`, `ctx:entered_from()`, `ctx:sacrificed_power()`.
+- Targets: `damage()`, `cost()`, `card()`, `same_as(other)`,
+  `in_break_zone()`, `put_in_break_zone()`, `put_on_top_of_deck()`,
+  `has_action_ability()`, `remove_keyword(k)`, `skip_next_activation()`
+  (3-111H; not Freeze), `destroy()` (returns whether it broke).
+
+**Script data.**
+
+- Handlers: `on_attack_2` (a second, separate attack trigger, 3-030L; see
+  Opus II API), `on_opponent_receive_damage`, `on_main_phase_1_start`,
+  `on_character_enter` with `character_enter_filter` (spec + `scope` +
+  `exclude_self`, checked when it would trigger, 3-138H) and
+  `summon_cast_scope = "mine"` (only your own Summons, 3-129L).
+- `state_trigger = { condition = spec, on_resolve = fn }`: a state-triggered
+  auto-ability (11.8.18), checked with the rule processes before trigger
+  placement (`Game._settle_triggers`), placed once until it
+  resolves, condition rechecked on resolution (3-142H).
+- Activated-ability costs: `sacrifice_forward` ("put 1 Forward into the
+  Break Zone", the source included), `remove_source`, `discard_cost =
+  "<Card Name>"`, `dull_character = "<Card Name>"` ("dull 1 active ...";
+  a Character that entered this turn may be dulled), with matching
+  `Payment.sacrifice_forward` / `Payment.dull_character` fields that the
+  payment picker, LLM observation and enumerator understand.
+- Casting: `cast_cp_from = { element = "Ice" }` (all CP from Backups of that
+  Element, no discards, 3-046H), `no_effect_play_from_hand`,
+  `cost_reduction = { amount | set_to, condition | control_name }`,
+  `play_cost_reduction = { { name, amount, floor } }`.
+- Combat: `cannot_be_blocked_by = { { <attacker spec>, blocker_min_cost } }`,
+  `party_unblockable`, `cannot_party`, `must_attack`, `attack_limit =
+  { amount, condition }`.
+- Static: `damage_modifiers = { { amount, turn, from, scope } }` (signed
+  amounts, each one a damage replacement step applied in the least-damage
+  order; `from = "effect"` covers Summon, ability and Special damage,
+  `"battle"` battle damage), `also_named`, `jobs_of_my_forwards`,
+  `unselectable_by` rows (`kind = "backup"`, `target_type`, `if_active`,
+  `if_dull`), `power_grants` rows with `condition` (alongside the Opus II
+  keys; `scale = "count"` takes a `CountSpec`, `scale = "hand_cards"` is
+  "for each card in your hand", 3-133C), `static_grants` rows with
+  `condition` and `card_name = "A|B"`, `no_active_phase_activate`.
+
+No card code is hard-coded in `engine/`; every Opus III behaviour is one of
+these generic keys or helpers.
+
 ## Applied-effect provenance (issue #69)
 
 Hovering a permanent lists every effect currently applied to it, with the

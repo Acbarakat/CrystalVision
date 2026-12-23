@@ -19,6 +19,7 @@ from typing import Sequence
 from .abilities import (
     ActivateAbility,
     PermanentRef,
+    _card_name_matches,
     describe_activation,
     find_granted_ability,
     sequential_target_selection,
@@ -1708,6 +1709,8 @@ class PygameUI:
             and not spec.sacrifice_backup
             and not spec.discard_cost
             and not spec.x_cost
+            and not spec.sacrifice_forward
+            and spec.dull_character_name is None
         ):
             return Payment()
 
@@ -1718,7 +1721,11 @@ class PygameUI:
         player = game.state.players[player_index]
         source_rows = []
         for index, backup in enumerate(player.backups):
-            if backup.dull or index == spec.excluded_backup:
+            if (
+                backup.dull
+                or index == spec.excluded_backup
+                or not game._is_cp_backup(backup, spec)
+            ):
                 continue
             source_rows.append(
                 {
@@ -1732,7 +1739,11 @@ class PygameUI:
                 }
             )
         for index, card in enumerate(player.hand):
-            if index == spec.excluded_hand or set(card.elements) & {"Light", "Dark"}:
+            if (
+                index == spec.excluded_hand
+                or set(card.elements) & {"Light", "Dark"}
+                or spec.cp_backup_element is not None
+            ):
                 continue
             source_rows.append(
                 {
@@ -1746,9 +1757,8 @@ class PygameUI:
             )
         if spec.special_discard_name is not None:
             for index, card in enumerate(player.hand):
-                if (
-                    index != spec.excluded_hand
-                    and card.name == spec.special_discard_name
+                if index != spec.excluded_hand and _card_name_matches(
+                    card, spec.special_discard_name
                 ):
                     source_rows.append(
                         {
@@ -1779,6 +1789,8 @@ class PygameUI:
 
         if spec.sacrifice_backup:
             for index, backup in enumerate(player.backups):
+                if index == spec.excluded_sacrifice:
+                    continue
                 source_rows.append(
                     {
                         "kind": "sacrifice",
@@ -1794,9 +1806,55 @@ class PygameUI:
                     }
                 )
 
+        if spec.sacrifice_forward:
+            for index, forward in enumerate(player.forwards):
+                source_rows.append(
+                    {
+                        "kind": "sacrifice_forward",
+                        "index": index,
+                        "elements": (),
+                        "label": (
+                            f"Cost: put Forward {index + 1} "
+                            f"{forward.card.code} {forward.card.name} "
+                            "into the Break Zone"
+                        ),
+                        "card": forward.card,
+                        "zone": "forwards",
+                        "permanent": forward,
+                    }
+                )
+        if spec.dull_character_name is not None:
+            for zone in ("forwards", "backups"):
+                for index, character in enumerate(getattr(player, zone)):
+                    if (
+                        character.dull
+                        or (zone == "backups" and index == spec.excluded_backup)
+                        or not _card_name_matches(
+                            character.card, spec.dull_character_name
+                        )
+                    ):
+                        continue
+                    source_rows.append(
+                        {
+                            "kind": "dull_character",
+                            "index": (zone, index),
+                            "elements": (),
+                            "label": (
+                                f"Cost: dull {character.card.code} "
+                                f"{character.card.name}"
+                            ),
+                            "card": character.card,
+                            "zone": zone,
+                            "permanent": character,
+                        }
+                    )
+
         if spec.discard_cost:
             for index, card in enumerate(player.hand):
-                if index != spec.excluded_hand:
+                if index != spec.excluded_hand and (
+                    spec.discard_cost_name is None
+                    or _card_name_matches(card, spec.discard_cost_name)
+                ):
                     source_rows.append(
                         {
                             "kind": "cost_discard",
@@ -1817,6 +1875,8 @@ class PygameUI:
         special_discard = None
         sacrifice_backup = None
         cost_discard = None
+        sacrifice_forward = None
+        dull_character = None
         selected_tokens: set[int] = set()
         stage = "sources"
         selected = 0
@@ -1926,6 +1986,12 @@ class PygameUI:
                     elif row["kind"] == "cost_discard":
                         checked = cost_discard == row["index"]
                         label = f"[{'x' if checked else ' '}] {row['label']}"
+                    elif row["kind"] == "sacrifice_forward":
+                        checked = sacrifice_forward == row["index"]
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
+                    elif row["kind"] == "dull_character":
+                        checked = dull_character == row["index"]
+                        label = f"[{'x' if checked else ' '}] {row['label']}"
                     else:
                         checked = key in selected_sources
                         label = f"[{'x' if checked else ' '}] {row['label']}"
@@ -2028,6 +2094,18 @@ class PygameUI:
                         )
                         if sacrifice_backup is not None:
                             selected_sources.discard(("backup", sacrifice_backup))
+                    elif row["kind"] == "sacrifice_forward":
+                        sacrifice_forward = (
+                            None if sacrifice_forward == row["index"] else row["index"]
+                        )
+                    elif row["kind"] == "dull_character":
+                        dull_character = (
+                            None if dull_character == row["index"] else row["index"]
+                        )
+                        if dull_character is not None and dull_character[0] == (
+                            "backups"
+                        ):
+                            selected_sources.discard(("backup", dull_character[1]))
                     elif key in selected_sources:
                         selected_sources.remove(key)
                     else:
@@ -2035,6 +2113,11 @@ class PygameUI:
                             special_discard = None
                         if row["kind"] == "discard" and cost_discard == row["index"]:
                             cost_discard = None
+                        if row["kind"] == "backup" and dull_character == (
+                            "backups",
+                            row["index"],
+                        ):
+                            dull_character = None
                         selected_sources.add(key)
                 else:
                     if selected in selected_tokens:
@@ -2087,6 +2170,8 @@ class PygameUI:
                     special_discard=special_discard,
                     sacrifice_backup=sacrifice_backup,
                     cost_discard=cost_discard,
+                    sacrifice_forward=sacrifice_forward,
+                    dull_character=dull_character,
                 )
                 if game.can_pay_action(action, payment, player_index=player_index):
                     return payment

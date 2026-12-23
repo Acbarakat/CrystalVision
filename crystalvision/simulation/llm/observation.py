@@ -390,6 +390,13 @@ def describe_payment(game: Game, action, payment: Payment) -> str:
     if payment.sacrifice_backup is not None:
         name = player.backups[payment.sacrifice_backup].card.name
         parts.append(f"put Backup {name} into the Break Zone (cost)")
+    if payment.sacrifice_forward is not None:
+        name = player.forwards[payment.sacrifice_forward].card.name
+        parts.append(f"put Forward {name} into the Break Zone (cost)")
+    if payment.dull_character is not None:
+        zone, index = payment.dull_character
+        name = getattr(player, zone)[index].card.name
+        parts.append(f"dull {name} (cost)")
     if payment.spent_cp:
         parts.append("spend " + ", ".join(payment.spent_cp))
     made = len(payment.backups) + 2 * len(payment.discards)
@@ -405,6 +412,7 @@ def payment_price(payment: Payment) -> tuple[int, int, int]:
         + (payment.special_discard is not None)
         + (payment.cost_discard is not None)
         + (payment.sacrifice_backup is not None)
+        + (payment.sacrifice_forward is not None)
     )
     wasted = len(payment.backups) + 2 * len(payment.discards) - len(payment.spent_cp)
     return lost, wasted, len(payment.backups)

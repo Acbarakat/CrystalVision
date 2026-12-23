@@ -25,6 +25,12 @@ class Payment:
     # Hand card discarded to pay a generic "discard 1 card from your hand"
     # ability cost (any card; it produces no CP).
     cost_discard: int | None = None
+    # Forward index put into the Break Zone for a "put 1 Forward into the
+    # Break Zone" cost.
+    sacrifice_forward: int | None = None
+    # ``(zone, index)`` of the active Character dulled for a "dull 1 active
+    # <Card Name>" cost; ``zone`` is ``"forwards"`` or ``"backups"``.
+    dull_character: tuple[str, int] | None = None
 
     def __bool__(self) -> bool:
         return bool(
@@ -34,6 +40,8 @@ class Payment:
             or self.special_discard is not None
             or self.sacrifice_backup is not None
             or self.cost_discard is not None
+            or self.sacrifice_forward is not None
+            or self.dull_character is not None
         )
 
 
@@ -51,8 +59,19 @@ class PaymentSpec:
     # instead" (2-094H): (card type, element) also accepted for the discard.
     special_discard_alt: tuple[str | None, str | None] | None = None
     sacrifice_backup: bool = False
-    # Generic "discard 1 card from your hand" cost.
+    # Generic "discard 1 card from your hand" cost; with
+    # ``discard_cost_name`` the card must have that name.
     discard_cost: bool = False
+    discard_cost_name: str | None = None
+    # Backup index that may not be sacrificed ("1 Backup other than <this>").
+    excluded_sacrifice: int | None = None
+    # "put 1 Forward into the Break Zone" cost.
+    sacrifice_forward: bool = False
+    # "dull 1 active <Card Name>" cost.
+    dull_character_name: str | None = None
+    # "You can only pay with <Element> Backup CP": every CP must come from a
+    # Backup of that Element (any declared Element); no discards (3-046H).
+    cp_backup_element: str | None = None
     # 《X》 cost: ``required_total`` is the fixed CP part; the payment may spend
     # any number of additional CP (X). ``x_max`` only bounds headless
     # enumeration; explicit payments may declare any X.
