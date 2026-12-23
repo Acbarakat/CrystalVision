@@ -1,5 +1,13 @@
 # SO-ISMCTS speed paths: verified results
 
+> **Sub-decision mode.** Every result in this document was measured with
+> `SeededSelectors(mode="deterministic")` (first legal target, which is the
+> chooser's own permanent whenever both sides are legal; EX Burst and "you
+> may" always yes; effect discards take Hand index 0) and the env's seeded
+> random payment agent. Heuristic sub-decisions (#119) are opt-in and were not
+> used; see
+> [simulation.md](simulation.md#sub-decision-selectors-deterministic-random-heuristic-issue-119).
+
 **Answer first: the speed paths are exact and faster.** The protocol is
 `docs/phase-ismcts-speed-protocol.md`. Its code, tests and text were
 committed and pushed as `a24d9c7` before any formal run.

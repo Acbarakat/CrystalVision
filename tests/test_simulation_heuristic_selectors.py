@@ -918,3 +918,22 @@ def test_ab_tiny_run_records_arms_and_control_matches_the_default():
     assert "random/both" in summary["pooled"]
     assert summary["pooled"]["random/control"]["diff_vs_control"][0] == 0
     assert "### random" in ab.markdown(summary)
+
+
+def test_ismcts_clones_a_live_heuristic_env_without_sharing_selectors():
+    from crystalvision.simulation.learning.ismcts import ISMCTSPolicy
+
+    decks = harness_decks()
+    pair = [decks[name] for name in sorted(decks)[:2]]
+    selectors = SeededSelectors.from_spec(5, "heuristic")
+    env = FFTCGAECEnv(pair, seed=5, action_mode="base", selectors=selectors)
+    env.reset(seed=5)
+    sim = ISMCTSPolicy(iterations=2, seed=1)._simulation_env(env, 0, random.Random(1))
+    assert sim.selectors is not selectors
+    assert sim.game.ability_resolver.multi_target_selector.__self__ is sim.selectors
+    assert sim.game.ability_resolver.target_selector.__self__ is sim.selectors
+    assert type(sim.payment_agent) is heuristics.HeuristicPaymentAgent
+    policy = ISMCTSPolicy(iterations=6, seed=2, verify=True)
+    seat = env.possible_agents.index(env.agent_selection)
+    policy.choose_index(env, seat)
+    assert policy.stats["contamination"] == 0
