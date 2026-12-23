@@ -126,6 +126,59 @@ memory/CPU/instructions, and never expose raw mutable engine objects.
 for untrusted card scripts prefer data-only effects, trusted handlers, or
 isolated processes/containers.
 
+## Reprints: one script per card (issue #68)
+
+**Rule: a new printing of a scripted card is an alias entry, not a new
+`.lua` file.** Never copy a script to a reprint's code.
+
+The card data writes a reprint as a slash code field,
+`<printing>/<original>`. Examples: `8-017C/1-023R` (an Opus VIII reprint),
+`Re-008C/1-007R` (Legacy Collection) and `11-062R/PR-055` (a promo pair).
+Each code is either a printing (left of a pair) or an original (right of a
+pair), never both. So every family is one original plus its reprints.
+
+- **Canonical card = the original printing** (the right-hand code). Its script
+  is `<original>.lua`: every family that was scripted before this change was
+  already filed this way, so nothing was renamed. `engine/reprints.py`
+  (`ReprintIndex`) maps every printing to its canonical code.
+- **Where aliases come from:** the slash pairs in the card data, read at load
+  time. Add a pair the data does not encode to
+  `engine/reprint_aliases.json` (`{"aliases": {"<printing>": "<canonical>"}}`).
+  Identity never comes from name matching.
+- **Scripts:** every `LuaCardRegistry` query (`get`, `keywords`, `handler`,
+  `activated`, `activations`, and the code-keyed `state_trigger_codes`,
+  `forward_keyword_losses` and `party_keyword_grants`) resolves a reprint
+  code to the canonical script. Activated ability ids keep the canonical
+  prefix (`2-099L:lua-activated` on a `Re-122L`). `reload()` rebuilds the
+  alias index as well as the scripts (cached by file mtime), so hot reload
+  picks up edits to either. A second script under a reprint code raises
+  `ScriptError`.
+- **Printing override (rare):** if a printing's text really differs in
+  effect, not just in templating, its own script may set
+  `printing_override = true`. Say why in the script header, and add a test.
+  Setting the flag on a canonical code is an error.
+- **Card database:** `CardDatabase` has one `Card` per printing code. The raw
+  slash field still resolves, to the left-hand printing. `Card.code` is the
+  printed code: deck lists, logs, replays and art (`data/thumb/<code>_eg.jpg`,
+  full-res `data/img/<code>_eg.jpg`) follow it. Set and rarity also follow
+  the printing; rarity is taken from the number, per CR 5.2.5.1. Name, text,
+  cost, power and the other gameplay fields come from the canonical row, so
+  either code plays identically. `Card.rules_code` is the canonical code;
+  use it, not `code`, when engine code must recognise a specific card (the
+  polarity table and the Mime 1-173C check do). `Card.numbers` lists every
+  number the physical card bears: both, for a dual-number reprint.
+- **Deck copy limit** (`engine/decklist.py`: `deck_problems`,
+  `validate_deck`): "the same card" means the same card *number* (CR 5.2.5.1).
+  A constructed deck holds at most three cards bearing any one number
+  (CR 8.1.1.2), counted per number across printings. So 2x `1-023R` +
+  2x `8-017C` is illegal, while two different Brynhildr numbers count
+  separately. Limited decks have no cap. The generic icon (`multicard`,
+  `Card.generic`) only lifts the one-per-name **field** limit (5.2.2.1,
+  7.7.3), not the deck limit, and is unrelated to reprint identity.
+- **Full-art variants** share their code (extra rows differing only in
+  `is_fullart`/`image_type`), so they are the same `Card`. No alias is
+  needed.
+
 ## Current Lua API additions
 
 The context now also supports filtered Forward and Backup choices, card name,
