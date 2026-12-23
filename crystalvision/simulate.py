@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from crystalvision.simulation.decks import load_deck
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
+from crystalvision.simulation.engine.heuristics import HeuristicPaymentAgent
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
 from crystalvision.simulation.engine.replay import (
     GameRecord,
@@ -16,6 +17,7 @@ from crystalvision.simulation.engine.replay import (
     Replay,
 )
 from crystalvision.simulation.engine.rules import Game, GameRules
+from crystalvision.simulation.envs.pettingzoo import SeededSelectors
 from crystalvision.simulation.llm.agent import (
     HISTORY_MAX_CHARS,
     HISTORY_MAX_DECISIONS,
@@ -74,6 +76,19 @@ def build_parser() -> ArgumentParser:
         "--human",
         action="store_true",
         help="Play player 1 yourself; player 2 stays random",
+    )
+    parser.add_argument(
+        "--computer-choices",
+        choices=("default", "heuristic"),
+        default="default",
+        help=(
+            "How computer seats make in-resolution choices and pay costs: "
+            "'default' (first legal target, which is your own permanent when "
+            "both sides are legal, and a random payment) or 'heuristic' "
+            "(harmful effects aim at the opponent, beneficial ones at its own "
+            "permanents, cheapest discards and payments). Human and LLM "
+            "seats are never affected"
+        ),
     )
     parser.add_argument(
         "--max-turns", type=int, default=100, help="Turn limit before a draw"
@@ -262,6 +277,7 @@ def _record_meta(args) -> dict:
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "human": bool(args.human),
         "llm_seat": args.llm,
+        "computer_choices": args.computer_choices,
     }
 
 
@@ -423,6 +439,18 @@ def main(argv: list[str] | None = None) -> int:
         agents[args.llm - 1] = llm_agent
     if args.human and not args.pygame:
         agents[0] = HumanAgent()
+    selectors = None
+    if args.computer_choices == "heuristic":
+        # Computer seats only: not the human's (seat 0) or the LLM's.
+        human_seat = 0 if args.human else None
+        llm_seat = None if args.llm is None else args.llm - 1
+        computer = [seat for seat in (0, 1) if seat not in (human_seat, llm_seat)]
+        selectors = SeededSelectors.from_spec(
+            args.seed, {seat: "heuristic" for seat in computer}
+        )
+        for seat in computer:
+            if isinstance(agents[seat], RandomAgent):
+                agents[seat] = HeuristicPaymentAgent(args.seed + seat)
 
     if replay is not None:
         # Re-simulated headlessly to where it was saved; no UI or agent runs.
@@ -445,6 +473,9 @@ def main(argv: list[str] | None = None) -> int:
             # first turn begins.
             auto_start=False,
         )
+    if selectors is not None:
+        # Before the recorder, the UI and the LLM wrap the selectors.
+        selectors.install(game)
     save_path = args.save or args.resume
     recorder = None
     if llm_agent is not None:
@@ -462,6 +493,8 @@ def main(argv: list[str] | None = None) -> int:
             reveal_mode=args.reveal,
             ai_agent=llm_agent,
         )
+        if selectors is not None and llm_agent is None:
+            ui.ai = agents[1]  # the computer seat pays heuristically too
         try:
             if save_path:
                 # After the UI has installed its selectors, so every choice

@@ -313,6 +313,84 @@ python -m crystalvision.replay game.json --log log.txt     # shareable text log
   with `auto_start=True` records its construction-time start in the initial
   digest only; attach before the first action.
 
+### Sub-decision selectors: deterministic, random, heuristic (issue #119)
+
+Choices made *while an effect resolves* (targets, "up to N" multi-targets,
+EX Burst, "you may", effect discards) and costs paid in the base-action env
+are not top-level actions. `SeededSelectors`
+(`envs/pettingzoo.py`) supplies them, and a player owns that policy **per
+seat** rather than the env owning it for both.
+
+| Mode | Targets | EX Burst / "you may" | Effect discard |
+| --- | --- | --- | --- |
+| `"deterministic"` (default) | `targets[0]`; the controller's own field is listed first, so a contested choice is the chooser's own permanent | always yes | Hand index 0 |
+| `"random"` | seeded uniform | seeded coin flip | seeded uniform |
+| `"heuristic"` (opt-in) | harmful effect: strongest opposing legal target (power, then cost), the weakest own one only if no opposing target is legal; beneficial effect: strongest own; unknown or mixed: `targets[0]` | yes, unless a harmful effect's legal targets can only be the chooser's own permanents | lowest-cost Hand card |
+
+Ties in the heuristic mode use the selector's seeded RNG (reseeded from the
+game seed on every `reset`, like `"random"`), so a game is still a pure
+function of its seed. Multi-target choices ("up to N", via
+`multi_target_selector`, installed only when a seat is heuristic) follow the
+same ranking and never add a target on the wrong side once the right side runs
+out. `"deterministic"`, `"random"` and the default payment agent are
+byte-identical to before: recorded protocols and `GameRecord`s replay
+unchanged, and the engine paths for those modes are not touched.
+
+**Polarity table.** Whether an effect hurts or helps its chosen target is
+data, not a runtime parse: `engine/target_polarity.json` has an entry
+(`harmful`, `beneficial`, `mixed` or `none`, plus the permanent `kinds` the
+choice ranges over) for every Opus I-III card whose script chooses targets
+(231 cards). `engine/polarity.py` drafts it from the Lua scripts (the effect
+methods called on what a `ctx:choose_*` helper returned) and lists every
+hand-corrected entry with its reason in `REVIEWED_OVERRIDES`. Regenerate with
+`python -m crystalvision.simulation.engine.polarity --write`;
+`tests/test_simulation_heuristic_selectors.py` fails if the file is stale, a
+targeting card is missing, or a polarity does not drive the selection. A card
+that is not in the table (every card outside Opus I-III, `mixed` and `none`)
+keeps the default. The selector sees the card, not the effect, so a card with
+a harmful and a beneficial choice is `mixed` and keeps the default.
+
+**Payments.** `HeuristicPaymentAgent` (a `RandomAgent`, so it can sit in a CLI
+seat) takes the legal payment with the fewest cards discarded, then the lowest
+discarded cost, then the fewest Backups dulled, and breaks ties with its own
+seeded RNG. A Backup-only payment always beats one that discards for CP.
+`SeededSelectors(payment_modes=...)` picks it per seat; the env's own agent
+(`payment_agent`) is still a seeded `RandomAgent` unless a seat asks for the
+heuristic one.
+
+**Opting in.**
+
+```python
+from crystalvision.simulation.envs.pettingzoo import SeededSelectors
+from crystalvision.simulation.learning import harness
+
+# Seat 1 aims removal at the opponent and pays cheaply; seat 0 keeps the defaults.
+harness.play_game(decks, pair, policies, seed=7, sub_decisions={1: "heuristic"})
+# Or explicitly:
+SeededSelectors(7, seat_modes={1: "heuristic"}, payment_modes={1: "heuristic"})
+```
+
+`sub_decisions` takes a key of `SUB_DECISION_SPECS` (`"deterministic"`,
+`"random"`, `"heuristic"`, `"heuristic-targets"`, `"heuristic-payments"`) for
+both seats, or a `{seat: key}` mapping (unlisted seats stay `"deterministic"`).
+It is also on `harness.evaluate`, `extended.run_schedule` and
+`extended.greedy_eval`. `ISMCTSPolicy(sim_sub_decisions="heuristic")` gives the
+simulations (rollouts and tree) heuristic selectors and payments for both
+seats; the default keeps the live env's selectors and a seeded random payment
+agent. The CLI takes `--computer-choices heuristic`, which affects computer
+seats only (not the `--human` seat or the `--llm` seat) and is stored in the
+save file's `meta`. No default changed.
+
+**Recorded mode.** Every `eval_spec` / run metadata of the learning drivers
+carries `"sub_decisions": {"targets": [...], "payments": [...]}` (one entry
+per seat) and `GameResult.sub_decisions` records it per game. Results written
+before #119 have no such key and used `"deterministic"` targets with random
+payments. Numbers measured under `"heuristic"` are not comparable with them.
+
+The pre-registered A/B of the heuristics on fresh seeds is
+[phase-subdecisions-protocol.md](phase-subdecisions-protocol.md) with its results in
+[phase-subdecisions-results.md](phase-subdecisions-results.md).
+
 ### Visibility: reveal modes forget / persist / all (issue #19)
 
 Every board surface draws for one `viewer` (a seat index) in one reveal

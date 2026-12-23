@@ -39,7 +39,7 @@ import numpy as np
 
 from .decks import random_mono_deck, random_opus1_deck, starter_decks
 from .features import FEATURE_NAMES
-from .harness import deck_pairs, wilson
+from .harness import deck_pairs, sub_decisions_record, wilson
 from .harness import play_game as _play_game
 from .linear_q import LinearQAgent
 from .policies import RandomPolicy
@@ -162,7 +162,9 @@ def game_decks(condition: str, game_seed: int, index: int):
     return {"a": a, "b": b}, ("a", "b"), label
 
 
-def run_schedule(learner, condition, games, seed, space, logger=None, tag="train"):
+def run_schedule(
+    learner, condition, games, seed, space, logger=None, tag="train", sub_decisions=None
+):
     """Training-style schedule: learner alternates seats and first player."""
     results = []
     for g in range(games):
@@ -181,6 +183,7 @@ def run_schedule(learner, condition, games, seed, space, logger=None, tag="train
             logger=logger,
             game_id=f"ext500-{condition}-{tag}-{seed}-{g}",
             label=label,
+            sub_decisions=sub_decisions,
         )
         if result is None:
             results.append(
@@ -206,7 +209,9 @@ def run_schedule(learner, condition, games, seed, space, logger=None, tag="train
     return results
 
 
-def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
+def greedy_eval(
+    learner, condition, games_per_order, opponent_seeds, space, sub_decisions=None
+):
     """Frozen learner vs RandomPolicy, both seat orders per opponent seed."""
     was = learner.training
     learner.training = False
@@ -224,7 +229,14 @@ def greedy_eval(learner, condition, games_per_order, opponent_seeds, space):
                 policies[learner_seat] = learner
                 policies[1 - learner_seat] = RandomPolicy(game_seed * 31 + opp)
                 decks, pair, label = game_decks(condition, game_seed, g)
-                result = play_game(decks, pair, policies, seed=game_seed, label=label)
+                result = play_game(
+                    decks,
+                    pair,
+                    policies,
+                    seed=game_seed,
+                    label=label,
+                    sub_decisions=sub_decisions,
+                )
                 if result is None:
                     continue
                 won = result.winner == learner_seat
@@ -453,6 +465,7 @@ def job(
             "holdout_games_per_order": per_order,
             "holdout_opponent_seeds": list(opp_seeds),
             "holdout_space": FINAL_SPACE,
+            "sub_decisions": sub_decisions_record(),
         },
         "seconds": time.perf_counter() - start,
         "train_blocks": blocks(train_results, block),

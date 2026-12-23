@@ -1,5 +1,13 @@
 # Separate new learner TD(λ): verified results
 
+> **Sub-decision mode.** Every result in this document was measured with
+> `SeededSelectors(mode="deterministic")` (first legal target, which is the
+> chooser's own permanent whenever both sides are legal; EX Burst and "you
+> may" always yes; effect discards take Hand index 0) and the env's seeded
+> random payment agent. Heuristic sub-decisions (#119) are opt-in and were not
+> used; see
+> [simulation.md](simulation.md#sub-decision-selectors-deterministic-random-heuristic-issue-119).
+
 **Answer first: no verified primary TD(λ) benefit.** Under the
 pre-registered protocol in `docs/phase-td-lambda-protocol.md` (code,
 tests, and protocol committed as `38cef4c` before any protocol run),

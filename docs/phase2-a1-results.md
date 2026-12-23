@@ -1,5 +1,13 @@
 # Phase 2 Option A1: verified results and stop recommendation
 
+> **Sub-decision mode.** Every result in this document was measured with
+> `SeededSelectors(mode="deterministic")` (first legal target, which is the
+> chooser's own permanent whenever both sides are legal; EX Burst and "you
+> may" always yes; effect discards take Hand index 0) and the env's seeded
+> random payment agent. Heuristic sub-decisions (#119) are opt-in and were not
+> used; see
+> [simulation.md](simulation.md#sub-decision-selectors-deterministic-random-heuristic-issue-119).
+
 **Recommendation: stop expanding Phase 2 on current evidence.** This
 document records one verification rerun (Option A1) that was run to
 de-confound the merged Phase 0 and Phase 1 protocols. It verified no

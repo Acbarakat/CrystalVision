@@ -17,7 +17,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 
 from .decks import TRAINING_EXCLUDED, random_opus1_deck, starter_decks
-from .harness import benchmark, evaluate, play_game, train
+from .harness import benchmark, evaluate, play_game, sub_decisions_record, train
 from .linear_q import LinearQAgent
 from .policies import RandomPolicy
 from .trajectory import TrajectoryLogger, read_entries
@@ -84,6 +84,7 @@ def main(argv=None) -> int:
         "training_excluded": TRAINING_EXCLUDED,
         "reveal_mode": "forget",
         "selectors": "deterministic",
+        "sub_decisions": sub_decisions_record(),
     }
 
     print("benchmark ...", flush=True)

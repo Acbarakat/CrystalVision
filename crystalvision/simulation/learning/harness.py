@@ -17,6 +17,17 @@ from .policies import RandomPolicy
 MAX_STEPS = 5000
 
 
+def sub_decisions_record(spec=None) -> dict:
+    """JSON-able sub-decision policy per seat for result / run metadata.
+
+    ``spec`` is what ``play_game(sub_decisions=...)`` takes; ``None`` is the
+    default every earlier result used: "deterministic" selectors (first legal
+    target, EX Burst and "you may" always yes, discard index 0) and the env's
+    seeded random payment agent.
+    """
+    return SeededSelectors.from_spec(None, spec).describe()
+
+
 @dataclass
 class GameResult:
     seed: int
@@ -27,6 +38,7 @@ class GameResult:
     turns: int
     decks: tuple[str, str]
     truncated: bool = False
+    sub_decisions: dict | None = None
 
 
 def wilson(successes: int, n: int, z: float = 1.959964) -> tuple[float, float, float]:
@@ -56,8 +68,21 @@ def play_game(
     rules: GameRules | None = None,
     logger=None,
     game_id: str | None = None,
+    sub_decisions=None,
 ) -> GameResult:
-    """Play one game; ``policies[seat]`` implements ``choose_index(env, seat)``."""
+    """Play one game; ``policies[seat]`` implements ``choose_index(env, seat)``.
+
+    ``sub_decisions`` (opt-in, issue #119) picks the per-seat sub-decision
+    policy for in-resolution choices and payments: a key of
+    ``envs.pettingzoo.SUB_DECISION_SPECS`` ("heuristic", ...) for both seats,
+    or a ``{seat: key}`` mapping. ``None`` keeps the defaults. It builds the
+    game's :class:`SeededSelectors` from the game seed, so it cannot be
+    combined with explicit ``selectors``.
+    """
+    if sub_decisions is not None:
+        if selectors is not None:
+            raise ValueError("pass selectors or sub_decisions, not both")
+        selectors = SeededSelectors.from_spec(seed, sub_decisions)
     env = FFTCGAECEnv(
         [decks[pair[0]], decks[pair[1]]],
         seed=seed,
@@ -103,6 +128,7 @@ def play_game(
         turns=game.state.turn,
         decks=pair,
         truncated=not game.over,
+        sub_decisions=env.selectors.describe(),
     )
     for seat, policy in enumerate(policies):
         reward = 0.0 if winner is None else (1.0 if winner == seat else -1.0)
@@ -183,9 +209,9 @@ class EvalReport:
             "losses": self.games - self.wins - self.draws,
             "win_rate": rate,
             "ci95": [low, high],
-            "avg_game_length_decisions": float(np.mean(self.steps))
-            if self.steps
-            else 0,
+            "avg_game_length_decisions": (
+                float(np.mean(self.steps)) if self.steps else 0
+            ),
             "avg_game_turns": float(np.mean(self.turns)) if self.turns else 0,
             "games_per_min": self.games / self.seconds * 60 if self.seconds else None,
             "pass_gate": low > 0.5,
@@ -214,6 +240,7 @@ def evaluate(
     opponent_seeds=(0,),
     seed: int = 10_000,
     logger=None,
+    sub_decisions=None,
 ) -> EvalReport:
     """Learner vs RandomPolicy: ``games_per_order`` going first and second,
     per opponent seed. Draws count as non-wins."""
@@ -238,6 +265,7 @@ def evaluate(
                     first_player=first,
                     logger=logger,
                     game_id=f"eval-{opp_seed}-{order}-{g}",
+                    sub_decisions=sub_decisions,
                 )
                 won = result.winner == learner_seat
                 report.games += 1

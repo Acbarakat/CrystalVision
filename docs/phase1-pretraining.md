@@ -1,5 +1,13 @@
 # Phase 1: pre-training with hand/deck card features
 
+> **Sub-decision mode.** Every result in this document was measured with
+> `SeededSelectors(mode="deterministic")` (first legal target, which is the
+> chooser's own permanent whenever both sides are legal; EX Burst and "you
+> may" always yes; effect discards take Hand index 0) and the env's seeded
+> random payment agent. Heuristic sub-decisions (#119) are opt-in and were not
+> used; see
+> [simulation.md](simulation.md#sub-decision-selectors-deterministic-random-heuristic-issue-119).
+
 Phase 1 extends the Phase 0 linear-Q learner ([phase0-linear-q.md](phase0-linear-q.md))
 with card-identity features and trains it with reveal modes, starting from Phase 0
 weights.
