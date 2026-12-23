@@ -33,7 +33,7 @@ import math
 import random
 import re
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, Callable, Iterable, Iterator, Sequence
@@ -399,6 +399,14 @@ class Game:
             _get_registry().full_gc()
 
         self.rules = rules or GameRules()
+        # What it takes to rebuild this game from scratch (engine/replay.py).
+        self.seed = seed
+        self.names = tuple(names)
+        self.first_player = first_player
+        self.initial_rules = self.rules
+        self.deck_codes = tuple(tuple(card.code for card in deck) for deck in decks)
+        # A ``GameRecorder`` (engine/replay.py) when the game is being recorded.
+        self.recorder = None
         self.ability_resolver = AbilityResolver(target_selector)
         # Triggers wait for the next priority inside apply(), and always
         # while combat or player damage is being dealt (_holding_triggers).
@@ -486,11 +494,31 @@ class Game:
     # ------------------------------------------------------------------
     # Setup
     # ------------------------------------------------------------------
+    def _recorded(self, kind: str, **data):
+        """Context manager that records one top-level step of this game."""
+        recorder = self.recorder
+        if recorder is None or recorder.game is not self:
+            return nullcontext()
+        return recorder.step(kind, **data)
+
     def start(self) -> None:
         if self._started:
             raise IllegalAction("The game has already started")
-        self._started = True
-        self._start_turn(first=True)
+        with self._recorded("start"):
+            self._started = True
+            self._start_turn(first=True)
+
+    def deal_showdown_damage(self) -> None:
+        """Showdown variant: deal each player to one damage below defeat.
+
+        The damage that reaches the loss threshold does not open EX Burst, so
+        the rule is switched off for this game.
+        """
+        with self._recorded("showdown"):
+            self.rules = replace(self.rules, ex_burst_on_lethal_damage=False)
+            for player in self.state.players:
+                for _ in range(max(0, self.rules.damage_to_lose - 1)):
+                    player.take_damage()
 
     @property
     def started(self) -> bool:
@@ -527,11 +555,12 @@ class Game:
             raise IllegalAction("Mulligan must happen before the first turn")
         if self._mulligans[player_index]:
             raise IllegalAction("Already mulliganed")
-        player = self.state.players[player_index]
-        player.deck.extend(player.hand)
-        player.hand.clear()
-        player.draw(self.rules.starting_hand)
-        self._mulligans[player_index] = True
+        with self._recorded("mulligan", player=player_index):
+            player = self.state.players[player_index]
+            player.deck.extend(player.hand)
+            player.hand.clear()
+            player.draw(self.rules.starting_hand)
+            self._mulligans[player_index] = True
 
     # ------------------------------------------------------------------
     # Queries
@@ -3020,8 +3049,18 @@ class Game:
         """Validate and apply ``action``, then settle priority.
 
         After ``apply`` returns, :meth:`take_settled_actions` hands over the
-        next decision's legal actions.
+        next decision's legal actions. With a recorder attached
+        (``engine/replay.py``) the accepted action, and every choice made
+        while it resolved, is appended to the game's record; a rejected action
+        is not.
         """
+        recorder = self.recorder
+        if recorder is None or recorder.game is not self:
+            return self._apply(action, player_index)
+        with recorder.step("action", action=action, player=self.decision_player):
+            return self._apply(action, player_index)
+
+    def _apply(self, action: GameAction, player_index: int | None = None) -> None:
         self._settled_actions = None
         if self.over:
             raise IllegalAction("The game is over")
