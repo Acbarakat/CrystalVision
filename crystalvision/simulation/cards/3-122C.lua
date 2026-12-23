@@ -3,7 +3,7 @@
 -- the same number of cards.
 return {
     on_enter = function(ctx)
-        local placed = ctx:hand_to_bottom()
+        local placed = ctx:hand_to_bottom_any()
         if placed > 0 then ctx:draw_cards("mine", placed) end
     end,
 }

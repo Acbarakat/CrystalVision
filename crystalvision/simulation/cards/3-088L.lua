@@ -4,7 +4,7 @@
 -- to your opponent.
 return {
     on_chosen_by_opponent = function(ctx)
-        if ctx:chooser_is_summon() then
+        if ctx:chosen_by_summon() then
             ctx:damage_player("opponent", 1)
             return
         end

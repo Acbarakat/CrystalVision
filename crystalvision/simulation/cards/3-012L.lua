@@ -15,7 +15,7 @@ return {
         if not ctx:may() then return end
         local card = ctx:search({ name = "Cloud", max_cost = 4 })
         if not card then return end
-        local choice = ctx:select_option({ "Add it to your hand.", "Play it onto the field dull." })
+        local choice = ctx:choose_option({ "Add it to your hand.", "Play it onto the field dull." })
         -- A Cloud that cannot be played (one is already on the field) is
         -- added to the hand instead of being lost.
         if choice == 2 and ctx:play_card(card, true) then return end

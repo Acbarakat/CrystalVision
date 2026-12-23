@@ -4,7 +4,7 @@
 -- break it.
 return {
     power_grants = {
-        { amount = 1000, scale = "count", count = { zone = "hand", scope = "mine" } },
+        { amount = 1000, scale = "hand_cards" },
     },
     activated = {
         special_discard = true,

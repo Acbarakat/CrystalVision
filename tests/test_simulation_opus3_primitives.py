@@ -216,7 +216,7 @@ def test_must_attack_only_if_possible():
 def test_must_attack_lost_with_abilities():
     game = berserker_game()
     game.state.players[0].forwards[0].abilities_suppressed_turn = game.state.turn
-    assert not game._must_attack_pending()
+    assert not game._compulsory_attackers()
 
 
 def test_cannot_party_member_is_never_offered_in_a_party():
@@ -328,9 +328,9 @@ def test_signed_damage_fold_palom_after_reduction():
     game = new_game()
     put(game, "3-016H", player=1)  # Palom: +1000 to any Forward
     knight = put(game, "3-048C")  # Mystic Knight: -5000 from effects
-    assert game.deal_damage(knight, 4000, by_effect=True) == 0  # -1000+1000
-    assert game.deal_damage(knight, 6000, by_effect=True) == 2000
-    assert game.deal_damage(knight, 1000, by_effect=False) == 2000  # battle
+    assert game.deal_damage(knight, 4000, kind="ability") == 0  # -1000+1000
+    assert game.deal_damage(knight, 6000, kind="ability") == 2000
+    assert game.deal_damage(knight, 1000, kind="battle") == 2000  # battle
 
 
 def test_turn_scoped_damage_modifiers():
@@ -355,7 +355,7 @@ def test_party_scoped_damage_modifier_white_mage():
 
 
 # --------------------------------------------- declared modes and snapshots
-def test_choose_mode_is_declared_when_put_on_the_stack():
+def test_select_mode_is_declared_when_put_on_the_stack():
     game = new_game()
     calls = []
 
@@ -363,7 +363,7 @@ def test_choose_mode_is_declared_when_put_on_the_stack():
         calls.append((player, len(game_.state.stack), labels[0]))
         return 0  # "Draw 1 card."
 
-    game.option_selector = option
+    game.mode_selector = option
     cp(game, "Wind", 3)  # a Light card may be paid with any CP
     hand_before = len(game.state.players[0].hand)
     play(game, "3-154S", resolve=False)
@@ -412,10 +412,10 @@ def test_select_number_offers_zero_to_one_past_highest_cost():
     game = new_game()
     put(game, vanilla("C5", cost=5))
     seen = []
-    game.option_selector = lambda _g, _p, _s, labels: seen.append(labels) or 2
+    game.mode_selector = lambda _g, _p, _s, labels: seen.append(labels) or 2
     ctx = ctx_for(game, card("3-112H"))
     assert ctx.select_number("mine") == 2
-    assert seen[0] == tuple(str(n) for n in range(7))
+    assert list(seen[0]) == [str(n) for n in range(7)]
 
 
 # ------------------------------------------------------ zone card helpers
@@ -483,13 +483,13 @@ def test_min_source_jobs_condition_uses_current_jobs():
     assert game.jobs_of(bartz) == frozenset()
 
 
-def test_lose_keyword_beats_printed_and_granted():
+def test_remove_keyword_beats_printed_and_granted():
     game = new_game()
     freya = put(game, "3-114C")
     ctx = ctx_for(game, put(game, vanilla("Src")))
     target = ctx._wrap_target(freya)
     assert has_keyword(freya, "First Strike", game.state.turn, game)
-    target.lose_keyword("First Strike")
+    target.remove_keyword("First Strike")
     assert not has_keyword(freya, "First Strike", game.state.turn, game)
     target.grant_keyword("First Strike")  # a later grant restores it
     assert has_keyword(freya, "First Strike", game.state.turn, game)

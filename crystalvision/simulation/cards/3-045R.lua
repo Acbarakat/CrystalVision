@@ -3,7 +3,7 @@
 -- its effect is cancelled if your opponent doesn't pay 《3》.
 return {
     on_forwards_chosen_by_opponent = function(ctx)
-        if not ctx:chooser_is_summon() then return end
+        if not ctx:chosen_by_summon() then return end
         -- The opponent decides whether to pay (Game Research ruling).
         if not ctx:may_pay({ "any", "any", "any" }, "opponent") then
             ctx:cancel_chooser_effect()

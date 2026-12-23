@@ -7,7 +7,7 @@ return {
     character_enter_filter = { scope = "mine", element = "Water", exclude_self = true },
     on_character_enter = function(ctx)
         local target = ctx:choose_target({ kind = "Forward", scope = "mine" })
-        local mode = ctx:choose_mode({
+        local mode = ctx:select_mode({
             "It gains +1000 power until the end of the turn.",
             "It gains First Strike until the end of the turn.",
             "It gains Brave until the end of the turn.",

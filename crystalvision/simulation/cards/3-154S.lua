@@ -9,7 +9,7 @@ return {
         condition = { kind = "Forward", scope = "mine", category = "IX", min = 1 },
     },
     on_enter = function(ctx)
-        local mode = ctx:choose_mode({
+        local mode = ctx:select_mode({
             "Draw 1 card.",
             "Your opponent discards 1 card from his/her hand.",
             "Activate all [Category (IX)] Characters you control.",

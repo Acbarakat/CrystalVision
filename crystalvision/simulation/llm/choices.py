@@ -3,8 +3,9 @@
 While a card effect resolves, the engine asks the controlling player to
 choose through selector hooks on the ``Game``: targets, searched or played
 cards, discards, "you may" effects, Elements, EX Burst, which Backup to put
-into the Break Zone on overflow, how to divide damage, "select 1 of the
-following" modes/numbers and optional "you may pay" costs. By default these
+into the Break Zone on overflow, how to divide damage, the order to put your
+own auto-abilities on the stack (CR 11.8.7), modes ("select 1 of the
+following"), a named Job, and how to pay a "you may pay" cost. By default these
 are answered mechanically (first legal option). :func:`attach_choices`
 replaces the hooks for the seats an LLM controls: each question becomes a
 numbered list of the engine's legal options, the model answers
@@ -18,20 +19,20 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from ..engine.abilities import PermanentRef, plain_markup, sequential_target_selection
+from ..engine.abilities import (
+    EVENT_NAMES,
+    PendingAbility,
+    PermanentRef,
+    plain_markup,
+    sequential_target_selection,
+)
 from ..engine.cards import Card
 from ..engine.rules import Game
 from ..engine.state import Permanent
-from .observation import (
-    _card_summary,
-    _permanent_summary,
-    describe_payment,
-    payment_price,
-)
+from .observation import _card_summary, _permanent_summary
 
 TEXT_CHARS = 300
 MAX_DIVISIONS = 40
-MAX_PAYMENTS = 40
 
 
 def _card_of(source) -> Card | None:
@@ -56,6 +57,12 @@ def permanent_option(game: Game, seat: int, ref: PermanentRef) -> str:
     permanent = game.resolve_permanent(ref)
     owner = "your" if ref.player == seat else "opponent's"
     return f"{owner} {ref.zone[:-1]}: {_permanent_summary(game, permanent)}"
+
+
+def trigger_option(item: PendingAbility) -> str:
+    """A pending auto-ability offered for placement: its card and trigger."""
+    event = EVENT_NAMES.get(type(item.event), "an event").replace("_", " ")
+    return f"auto-ability of {source_text(item.source)} (triggered by: {event})"
 
 
 def divisions(total_units: int, parts: int, limit: int = MAX_DIVISIONS):
@@ -107,8 +114,10 @@ class _Choices:
             ex_burst=game.ex_burst_selector,
             overflow=game.backup_overflow_selector,
             division=game.damage_division_selector,
-            option=game.option_selector,
-            cp_payment=game.cp_payment_selector,
+            trigger_order=game.trigger_order_selector,
+            mode=game.mode_selector,
+            job=game.job_selector,
+            payment=game.effect_payment_selector,
         )
 
     # -- plumbing ---------------------------------------------------------
@@ -134,8 +143,10 @@ class _Choices:
         game.ex_burst_selector = self.ex_burst
         game.backup_overflow_selector = self.overflow
         game.damage_division_selector = self.division
-        game.option_selector = self.option
-        game.cp_payment_selector = self.cp_payment
+        game.trigger_order_selector = self.trigger_order
+        game.mode_selector = self.mode
+        game.job_selector = self.job
+        game.effect_payment_selector = self.payment
 
     # -- targets ------------------------------------------------------------
     def target(self, game, controller, source, refs):
@@ -273,38 +284,44 @@ class _Choices:
             return prev(game, player_index, source, elements) if prev else elements[0]
         return elements[index]
 
-    def option(self, game, player_index, source, options):
-        """ "Select 1 of the following" (a mode, a number, which card to keep)."""
-        prev = self.prev["option"]
-        if self.agent(player_index) is None or not options:
-            return prev(game, player_index, source, options)
+    def mode(self, game, controller, source, labels):
+        """ "Select 1 of the following actions": index into ``labels``."""
+        prev = self.prev["mode"]
+        if self.agent(controller) is None or not labels:
+            return prev(game, controller, source, labels) if prev else 0
         index = self.ask(
-            player_index, "Select 1 of the following", list(options), source
+            controller, "Select one of these actions", list(labels), source
         )
         if index is None:
-            return prev(game, player_index, source, options)
+            return prev(game, controller, source, labels) if prev else 0
         return index
 
-    def cp_payment(self, game, player_index, source, cost, payments):
-        """ "You may pay <cost>": one of the engine's legal payments, or decline."""
-        prev = self.prev["cp_payment"]
-        if self.agent(player_index) is None or not payments:
-            return prev(game, player_index, source, cost, payments)
-        shown = sorted(payments, key=payment_price)[:MAX_PAYMENTS]
-        options = [
-            describe_payment(game, None, payment, player_index=player_index)
-            for payment in shown
-        ]
-        options.append("Do not pay")
-        index = self.ask(
-            player_index,
-            f"You may pay {', '.join(cost)}: choose a payment or decline",
-            options,
-            source,
-        )
+    def job(self, game, controller, source, jobs):
+        """ "Name 1 Job": one of the Jobs printed in the card database."""
+        prev = self.prev["job"]
+        if self.agent(controller) is None or not jobs:
+            return prev(game, controller, source, jobs) if prev else jobs[0]
+        index = self.ask(controller, "Name a Job", list(jobs), source)
         if index is None:
-            return prev(game, player_index, source, cost, payments)
-        return None if index == len(shown) else shown[index]
+            return prev(game, controller, source, jobs) if prev else jobs[0]
+        return jobs[index]
+
+    def payment(self, game, controller, source, payments):
+        """How to pay an optional cost the player chose to pay."""
+        prev = self.prev["payment"]
+        if self.agent(controller) is None or not payments:
+            return prev(game, controller, source, payments) if prev else payments[0]
+        options = [
+            "pay "
+            + ", ".join(payment.spent_cp)
+            + f" (dull {len(payment.backups)} Backup(s), "
+            + f"discard {len(payment.discards)} card(s))"
+            for payment in payments
+        ]
+        index = self.ask(controller, "Choose how to pay the cost", options, source)
+        if index is None:
+            return prev(game, controller, source, payments) if prev else payments[0]
+        return payments[index]
 
     def overflow(self, game, player_index, choices):
         if self.agent(player_index) is None:
@@ -342,6 +359,28 @@ class _Choices:
         if index is None:
             return default()
         return [part * unit for part in splits[index]]
+
+    # -- stack ------------------------------------------------------------------
+    def trigger_order(self, game, controller, triggers):
+        """Placement order of the seat's own auto-abilities (CR 11.8.7)."""
+        prev = self.prev["trigger_order"]
+        if self.agent(controller) is None:
+            return prev(game, controller, triggers) if prev is not None else None
+        remaining = list(range(len(triggers)))
+        order: list[int] = []
+        while len(remaining) > 1:
+            options = [trigger_option(triggers[i]) for i in remaining]
+            index = self.ask(
+                controller,
+                "Put your triggered auto-abilities on the stack: choose the one "
+                "to place next (the stack resolves last in, first out, so the "
+                "one placed first resolves last)",
+                options,
+            )
+            if index is None:  # opt-in fallback: the rest in trigger order
+                break
+            order.append(remaining.pop(index))
+        return order + remaining
 
 
 def attach_choices(game: Game, agents: Sequence) -> None:

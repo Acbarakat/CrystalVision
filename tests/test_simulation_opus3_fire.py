@@ -337,7 +337,7 @@ def test_zack_break_zone_trigger_searches_cloud_to_hand_or_field():
         game = new_game()
         zack = put(game, "3-012L")
         game.state.players[0].deck.insert(5, card("3-008C"))  # Cloud cost 3
-        game.option_selector = lambda *_a, option=option: option
+        game.mode_selector = lambda *_a, option=option: option
         break_now(game, zack)
         me = game.state.players[0]
         in_play = any(p.card.code == "3-008C" for p in me.forwards)
@@ -469,7 +469,7 @@ def test_palom_increase_applies_to_both_players_forwards_and_battle():
     mine = put(game, vanilla("Mine", 20000))
     theirs = foe(game, power=20000)
     assert game.deal_damage(mine, 1000) == 2000
-    assert game.deal_damage(theirs, 1000, by_effect=True) == 2000
+    assert game.deal_damage(theirs, 1000, kind="ability") == 2000
 
 
 # ------------------------------------------------------------- 3-017L

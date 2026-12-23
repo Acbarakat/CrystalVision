@@ -14,7 +14,7 @@ return {
             if #chosen < 4 then return end
             local labels = {}
             for index, card in ipairs(chosen) do labels[index] = card.code .. " " .. card.name end
-            local keep = ctx:select_option(labels)
+            local keep = ctx:choose_option(labels)
             for index, card in ipairs(chosen) do
                 if index == keep then ctx:add_to_hand(card) else ctx:remove_card_from_game(card) end
             end

@@ -531,6 +531,19 @@ class PygameUI:
 
         game.ex_burst_selector = select_ex_burst
 
+        # CR 11.8.7: the human places their own pending auto-abilities in the
+        # order they choose; other seats keep the caller's selector.
+        original_trigger_order_selector = game.trigger_order_selector
+
+        def select_trigger_order(game, controller, triggers):
+            if controller == self.human_player and self.choice_agent is None:
+                return self._choose_trigger_order(triggers)
+            if original_trigger_order_selector is not None:
+                return original_trigger_order_selector(game, controller, triggers)
+            return None
+
+        game.trigger_order_selector = select_trigger_order
+
         # LLM agents take over the in-resolution choices (targets, searches,
         # discards, ...) for their own seat, on top of the hooks set above.
         for agent, seat in ((choice_agent, human_player), (ai_agent, 1 - human_player)):
@@ -1146,6 +1159,7 @@ class PygameUI:
         action: str = "search",
         instruction: str | None = None,
         fail_label: str = "Choose not to find",
+        title: str | None = None,
     ) -> list:
         pygame = self.renderer.pygame
         screen = self.renderer.inner.screen
@@ -1166,7 +1180,10 @@ class PygameUI:
         panel.fill((0, 0, 0, 220))
         screen.blit(panel, (x, y))
         self.renderer.inner.blit_text(
-            f"{source_code} {source_name} - {action}", x + 16, y + 10, size=22
+            title or f"{source_code} {source_name} - {action}",
+            x + 16,
+            y + 10,
+            size=22,
         )
         self.renderer.inner.blit_text(
             instruction
@@ -1262,6 +1279,34 @@ class PygameUI:
                         if index == fail_index:
                             return None
                         return choices[index]
+
+    def _choose_trigger_order(self, triggers) -> list[int]:
+        """Let the human place their own auto-abilities (CR 11.8.7).
+
+        One pick at a time, the card whose auto-ability goes on the stack
+        next; the first one placed resolves last. Closing the panel keeps
+        the rest in the order they triggered.
+        """
+        remaining = list(range(len(triggers)))
+        order: list[int] = []
+        while len(remaining) > 1:
+            cards = tuple(triggers[index].source.card for index in remaining)
+            picked = self._choose_card(
+                cards,
+                None,
+                "auto-ability",
+                allow_fail=False,
+                title="Put your auto-abilities on the stack",
+                instruction=(
+                    "Choose the auto-ability to place next; "
+                    "the first one placed resolves last."
+                ),
+            )
+            if picked is None:
+                break
+            position = next(i for i, card in enumerate(cards) if card is picked)
+            order.append(remaining.pop(position))
+        return order + remaining
 
     def _draw_permanent_choice_panel(
         self,

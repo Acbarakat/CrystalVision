@@ -150,7 +150,7 @@ def test_eiko_adds_one_of_four_summons_and_removes_the_rest():
     game.search_choice_selector = lambda _g, _p, _s, cards, _r, _q: next(
         c for c in cards if c.name == next(picks)
     )
-    game.option_selector = lambda _g, _p, _s, labels: 2  # keep the third
+    game.mode_selector = lambda _g, _p, _s, labels: 2  # keep the third
     activate(game, eiko)
     me = game.state.players[0]
     assert [c.name for c in me.hand] == ["S2"]
@@ -337,7 +337,7 @@ def test_ceodore_triggers_on_my_other_water_characters():
     ):
         game = new_game()
         ceodore = put(game, "3-138H")
-        game.option_selector = lambda *_a, mode=mode: mode
+        game.mode_selector = lambda *_a, mode=mode: mode
         enter(game, vanilla("WaterBk", card_type="Backup", element="Water"))
         assert check(game, ceodore)
 

@@ -168,7 +168,7 @@ def test_kuja_declining_or_unable_to_pay_does_nothing():
     cp(game, "Fire", 1)  # can pay 《1》 but not 《氷》
     target = foe(game, "Target")
     choose(game, "Target")
-    game.cp_payment_selector = lambda *_a: None  # declines 《1》
+    game.optional_selector = lambda *_a: False  # declines 《1》
     attack(game, 0)
     assert not target.dull and not target.frozen
     assert not game.state.players[0].backups[0].dull
@@ -395,9 +395,8 @@ def shiva_on_quinmi(pay):
     quinmi = put(game, "3-045R")
     cp(game, "Ice", 2, player=1)
     cp(game, "Fire", 3, player=1)
-    game.cp_payment_selector = (
-        (lambda _g, _p, _s, _cp, payments: payments[0]) if pay else (lambda *_a: None)
-    )
+    # The opponent (player 1) decides whether to pay; the first payment.
+    game.optional_selector = lambda _g, player, _s: pay or player != 1
     choose(game, "White Tiger l'Cie Qun'mi")
     game.ability_resolver.multi_target_selector = lambda _g, _c, _s, refs, lo, hi: (
         tuple(refs[:1])
@@ -473,7 +472,7 @@ def test_mystic_knight_reduces_effect_damage_only():
     game = new_game()
     knight = put(game, "3-048C")
     source = put(game, "3-018C", player=1)
-    assert game.deal_damage(knight, 7000, source=source, by_effect=True) == 2000
-    assert game.deal_damage(knight, 3000, source=source, by_effect=True) == 0
+    assert game.deal_damage(knight, 7000, source=source, kind="ability") == 2000
+    assert game.deal_damage(knight, 3000, source=source, kind="ability") == 0
     assert knight in game.state.players[0].forwards
     assert game.deal_damage(knight, 3000) == 3000  # battle damage

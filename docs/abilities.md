@@ -56,12 +56,29 @@ Before handing out priority: run rule processes, place pending triggers,
 repeat until stable (12.3, 11.1.3-.4). Both pass with a non-empty stack:
 resolve top. Both pass with an empty stack: end the step/phase.
 
+Engine (`Game._settle_triggers`, `Game._place_triggers`): the turn player's
+pending auto-abilities are placed first, then the non-turn player's, grouped
+by controller whatever event each came from (Game Research, CR 11.8.7). Each
+player's own order comes from `Game.trigger_order_selector(game, controller,
+triggers)` (positions into `triggers`, first placed resolves last; asked only
+for two or more, `None` keeps trigger order), applied with
+`AbilityResolver.order_own_triggers`. The pygame UI asks the human and
+`llm.attach_choices` asks the model. Auto-abilities triggered while placing
+(for example by a target choice) are placed in the next pass, still before
+priority. Combat damage and a player's damage with its EX Bursts hold every
+trigger until they finish (`Game._holding_triggers`, 15.2.3.3, 6.5.2.1).
+
 ## Targeting
 
 - Targets are chosen at declaration and locked (11.3.3, 11.6.5, 11.8.9).
   See "Target declaration and responses" below for how the engine does it.
 - "Choose" needs at least one legal target to play/activate. An auto-ability
-  with no legal target still triggers but is removed immediately (11.8.4).
+  with no legal target still triggers but is removed immediately (11.8.4),
+  with all of its effects (a "draw 1, then choose 1 Forward" ability draws
+  nothing), and nobody can respond. The engine finds this while declaring:
+  a required choice (not "up to") with no legal target and no target chosen
+  at all (`TargetDeclaration.no_legal_target`). "Choose up to N" is a legal
+  choice of zero, so it is still placed. "Select" never removes anything.
 - At resolution: all targets illegal -> whole effect cancelled (11.11.2);
   some legal -> applies only to the legal ones (11.11.2.1).
 - "All"/"each": no choice; evaluate the set at resolution.
@@ -160,8 +177,8 @@ first, so the Forward survives.
 1. "Choose up to N": 0..N at declaration, invalid ones dropped at
    resolution, no effect if none remain.
 2. Targets are locked when the ability is placed on the stack.
-3. Auto-ability with no legal target is silently removed, never a stack
-   object.
+3. Auto-ability whose required "choose" has no legal target is removed as
+   it would be placed (logged), never a stack object; "up to N" is placed.
 4. One `DAMAGE_DEALT` event per (source, target) pair, queued after the whole
    damage step.
 5. "Broken" means only damage >= power or power <= 0; a card put in the Break
@@ -275,17 +292,17 @@ shared rules are implemented.
   auto-ability affects only the cards there when it triggered (11.12.4.2).
   The engine locks that set when the trigger is placed on the stack, which
   is the same moment unless another trigger is placed first.
-- **Party blocks use a union** (15.1.1.9.6): a Forward cannot block a party
-  if it could not block any one member. Before this change only the first
-  member was checked. "Cannot be blocked" granted to the party, a printed
-  restriction of each member (unless its abilities are lost) and granted
-  restrictions (3-057R Seven) all count.
-- **Must attack** (3-091C): while a Forward that must attack can still
-  attack, the turn player cannot pass the Attack Declaration or end the
-  Attack Phase; other attacks may come first.
-- **State-triggered abilities** (11.8.18, 3-142H) are checked before
-  priority, go on the stack once until they resolve and recheck their
-  condition on resolution.
+- **Party blocks** (union per member, 15.1.1.9.6): "if <this> forms a
+  party, that party cannot be blocked" (3-054C), "cannot be blocked by a
+  Forward of cost N or more" granted by a field card (3-057R Seven), and
+  printed restrictions only while the card has its abilities (3-111H) are
+  all checked per member.
+- **Must attack** (3-091C, same `must_attack` flag as 2-072C): passing the
+  Attack Declaration is illegal too while such a Forward can still attack;
+  other attacks may come first.
+- **State-triggered abilities** (11.8.18, 3-142H) are checked with the rule
+  processes before trigger placement, go on the stack once until they
+  resolve and recheck their condition on resolution.
 - **Light/Dark Summons.** The one-Light/Dark limit is about Characters on
   the field; a Light or Dark Summon can be cast while you control a
   Light/Dark Character (3-145L, 3-147L reduce their cost for that case).

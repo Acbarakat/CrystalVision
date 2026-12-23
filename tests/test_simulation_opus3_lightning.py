@@ -342,7 +342,7 @@ def test_exodus_breaks_both_selected_costs():
     three = foe(game, "Three", cost=3)
     four = foe(game, "Four", cost=4)
     picks = iter([2, 3])
-    game.option_selector = lambda *_a: next(picks)
+    game.mode_selector = lambda *_a: next(picks)
     play(game, "3-112H")
     assert two not in game.state.players[0].forwards
     assert three not in game.state.players[1].forwards
@@ -353,7 +353,7 @@ def test_exodus_unused_number_breaks_nothing():
     game = new_game()
     cp(game, "Lightning", 4)
     keep = foe(game, "Keep", cost=3)
-    game.option_selector = lambda _g, _p, _s, numbers: len(numbers) - 1
+    game.mode_selector = lambda _g, _p, _s, numbers: len(numbers) - 1
     play(game, "3-112H")
     assert keep in game.state.players[1].forwards
 

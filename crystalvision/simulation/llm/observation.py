@@ -370,16 +370,9 @@ def _payer(game: Game, action) -> int:
     return game.decision_player
 
 
-def describe_payment(
-    game: Game, action, payment: Payment, player_index: int | None = None
-) -> str:
-    """One payment, spelled out: sources dulled/discarded/sacrificed and CP spent.
-
-    ``player_index`` names the payer when there is no action (a "you may pay"
-    asked during resolution, possibly of the opponent).
-    """
-    payer = _payer(game, action) if player_index is None else player_index
-    player = game.state.players[payer]
+def describe_payment(game: Game, action, payment: Payment) -> str:
+    """One payment, spelled out: sources dulled/discarded/sacrificed and CP spent."""
+    player = game.state.players[_payer(game, action)]
     parts = []
 
     def hand_card(index: int) -> str:

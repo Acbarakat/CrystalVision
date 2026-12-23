@@ -5,7 +5,7 @@
 return {
     on_main_phase_1_start = function(ctx)
         -- The mode is selected as the ability goes on the stack (CR 11.8.10).
-        local mode = ctx:choose_mode({
+        local mode = ctx:select_mode({
             "All the Forwards you control gain +3000 power until the end of the turn.",
             "All Characters opponent controls lose their abilities until the end of the turn.",
             "Draw 1 card.",

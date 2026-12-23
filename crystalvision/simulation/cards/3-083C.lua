@@ -7,7 +7,7 @@ return {
         dull_source = true,
         on_resolve = function(ctx)
             local target = ctx:choose_target({ kind = "Forward" })
-            if target then target:lose_keyword("First Strike") end
+            if target then target:remove_keyword("First Strike") end
         end,
     },
 }

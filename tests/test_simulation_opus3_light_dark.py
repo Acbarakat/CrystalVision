@@ -80,7 +80,7 @@ def minerva_turn(mode, respond=False):
     """Minerva on the field; play passes to player 0's next turn."""
     game = new_game()
     minerva = put(game, "3-146H")
-    game.option_selector = lambda *_a: mode
+    game.mode_selector = lambda *_a: mode
     if respond:
         hold_priority(game)
     game.apply(EndTurn())
@@ -104,7 +104,7 @@ def test_minerva_mode_2_strips_opponent_abilities():
     game = new_game()
     minerva = put(game, "3-146H")
     xezat = put(game, "3-038H", player=1)
-    game.option_selector = lambda *_a: 1
+    game.mode_selector = lambda *_a: 1
     game.apply(EndTurn())
     game.apply(EndTurn(), player_index=1)
     settle(game)
@@ -116,7 +116,7 @@ def test_minerva_mode_2_strips_opponent_abilities():
 def test_minerva_mode_3_draws_and_only_on_my_main_phase():
     game = new_game()
     put(game, "3-146H")
-    game.option_selector = lambda *_a: 2
+    game.mode_selector = lambda *_a: 2
     game.apply(EndTurn())  # player 1's turn: no trigger for me
     assert not game.state.stack
     hand = len(game.state.players[0].hand)
@@ -219,18 +219,18 @@ def test_zidane_starter_cost_and_three_modes():
     put(game, vanilla("IX", categories=("IX",)))
     assert cost_of(game, "3-154S") == 2
     game = new_game()
-    game.option_selector = lambda *_a: 0
+    game.mode_selector = lambda *_a: 0
     enter(game, "3-154S")
     assert len(game.state.players[0].hand) == 1
     game = new_game()
     to_hand(game, vanilla("X"), player=1)
-    game.option_selector = lambda *_a: 1
+    game.mode_selector = lambda *_a: 1
     enter(game, "3-154S")
     assert not game.state.players[1].hand
     game = new_game()
     ix = put(game, vanilla("IX", categories=("IX",)), dull=True)
     other = put(game, vanilla("Other"), dull=True)
-    game.option_selector = lambda *_a: 2
+    game.mode_selector = lambda *_a: 2
     enter(game, "3-154S")
     assert not ix.dull and other.dull
 

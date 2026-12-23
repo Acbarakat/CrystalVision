@@ -421,30 +421,32 @@ Script data tables are converted once at load (`CardScript.spec`,
 
 **Context helpers.**
 
-- Choices declared on the stack: `ctx:choose_mode(options)` ("select 1 of
-  the following" on an auto-ability or Summon, 11.8.10; returns 1-based),
+- Choices declared on the stack: `ctx:select_mode(labels)` ("select 1 of
+  the following" on an auto-ability or Summon, 11.8.10; see Opus II API),
   `ctx:all_matching{..., snapshot = true}` (the set is locked when the
   object goes on the stack, 11.12.4.2; resolution returns those still on
   the field and matching) and `choose_targets{..., slots = true}` (a gone
   target keeps its position as `false`, so "1 of them 6000, 1 of them 4000"
   amounts follow choice order, 3-016H).
 - Resolution-time selects (never declared, no "when chosen"):
-  `ctx:select_option(options)`, `ctx:select_number(scope)` (0 up to the
-  highest Forward cost + 1, 3-112H), `ctx:select_target(s){..., chooser =
-  "opponent"}` (3-087H, 3-123R), `ctx:select_cards(spec)`,
-  `ctx:cards(spec)` (every match, no choice), `ctx:reveal_hand_select_discard(scope)`
-  (3-056H). All use `Game.option_selector(game, player, source, options) ->
-  index` or the target/search selectors.
-- `ctx:may_pay(cost, scope)`: "you may pay <cost>"; the scoped player picks
-  a payment or declines through `Game.cp_payment_selector(game, player,
-  source, cost, payments) -> Payment | None` (3-030L, 3-045R).
+  `ctx:choose_option(labels)` (3-012L, 3-126H), `ctx:select_number(scope)`
+  (0 up to the highest Forward cost + 1, 3-112H; `Game.mode_selector`),
+  `ctx:select_target(s){..., chooser = "opponent"}` (3-087H, 3-123R),
+  `ctx:select_cards(spec)`, `ctx:cards(spec)` (every match, no choice),
+  `ctx:reveal_hand_select_discard(scope)` (3-056H). They use
+  `Game.mode_selector` or the target/search selectors, and are never asked
+  while the effect only declares its targets.
+- `ctx:may_pay(cost, scope)`: "you may pay <cost>" (see Opus II API); with
+  `scope = "opponent"` the opponent decides and pays through
+  `optional_selector` and `effect_payment_selector` (3-030L, 3-045R).
 - Chosen-by triggers: `on_chosen_by_opponent` / `on_forwards_chosen_by_opponent`
-  with `ctx:chooser()`, `ctx:chooser_is_summon()` and
+  with `ctx:chooser()`, `ctx:chosen_by_summon()` and
   `ctx:cancel_chooser_effect()` (3-045R, 3-088L).
 - Stack: `ctx:has_stack_ability{special = true, auto = true}` /
   `ctx:cancel_stack_ability(spec)` (3-057R Snakebite; chosen on resolution).
 - Zones: `ctx:reveal_top(n)` + `ctx:count_cards(cards, spec)` +
-  `ctx:put_cards_on_bottom(cards)`, `ctx:hand_to_bottom()`,
+  `ctx:put_cards_on_bottom(cards)`, `ctx:hand_to_bottom_any()` (any number,
+  in the order picked; `ctx:hand_to_bottom(n)` is the fixed-count form),
   `ctx:play_card(card, dull)`, `ctx:cast_free(card)`,
   `ctx:cast_summon_from_hand{max_cost}`, `ctx:play_from_hand_spec(spec)`
   (skips `no_effect_play_from_hand` cards), `ctx:put_card_in_break_zone`,
@@ -452,18 +454,19 @@ Script data tables are converted once at load (`CardScript.spec`,
   `ctx:controller_damage()`, `ctx:entered_from()`, `ctx:sacrificed_power()`.
 - Targets: `damage()`, `cost()`, `card()`, `same_as(other)`,
   `in_break_zone()`, `put_in_break_zone()`, `put_on_top_of_deck()`,
-  `has_action_ability()`, `lose_keyword(k)`, `skip_next_activation()`
+  `has_action_ability()`, `remove_keyword(k)`, `skip_next_activation()`
   (3-111H; not Freeze), `destroy()` (returns whether it broke).
 
 **Script data.**
 
-- Handlers: `on_attack2` (a second, separate attack trigger, 3-030L),
-  `on_opponent_receive_damage`, `on_main_phase_1_start`,
+- Handlers: `on_attack_2` (a second, separate attack trigger, 3-030L; see
+  Opus II API), `on_opponent_receive_damage`, `on_main_phase_1_start`,
   `on_character_enter` with `character_enter_filter` (spec + `scope` +
   `exclude_self`, checked when it would trigger, 3-138H) and
   `summon_cast_scope = "mine"` (only your own Summons, 3-129L).
 - `state_trigger = { condition = spec, on_resolve = fn }`: a state-triggered
-  auto-ability (11.8.18), checked before priority, placed once until it
+  auto-ability (11.8.18), checked with the rule processes before trigger
+  placement (`Game._settle_triggers`), placed once until it
   resolves, condition rechecked on resolution (3-142H).
 - Activated-ability costs: `sacrifice_forward` ("put 1 Forward into the
   Break Zone", the source included), `remove_source`, `discard_cost =
@@ -478,12 +481,15 @@ Script data tables are converted once at load (`CardScript.spec`,
 - Combat: `cannot_be_blocked_by = { { <attacker spec>, blocker_min_cost } }`,
   `party_unblockable`, `cannot_party`, `must_attack`, `attack_limit =
   { amount, condition }`.
-- Static: `damage_modifiers = { { amount, turn, from, scope } }` (signed,
-  folded with other modifiers), `also_named`, `jobs_of_my_forwards`,
+- Static: `damage_modifiers = { { amount, turn, from, scope } }` (signed
+  amounts, each one a damage replacement step applied in the least-damage
+  order; `from = "effect"` covers Summon, ability and Special damage,
+  `"battle"` battle damage), `also_named`, `jobs_of_my_forwards`,
   `unselectable_by` rows (`kind = "backup"`, `target_type`, `if_active`,
-  `if_dull`), `power_grants` rows with `job`/`element`/`card_name`/
-  `exclude_self`/`condition`/`scale = "count"` + `count`,
-  `no_active_phase_activate`.
+  `if_dull`), `power_grants` rows with `condition` (alongside the Opus II
+  keys; `scale = "count"` takes a `CountSpec`, `scale = "hand_cards"` is
+  "for each card in your hand", 3-133C), `static_grants` rows with
+  `condition` and `card_name = "A|B"`, `no_active_phase_activate`.
 
 No card code is hard-coded in `engine/`; every Opus III behaviour is one of
 these generic keys or helpers.
@@ -528,3 +534,141 @@ Rules for script and engine authors:
 - Privacy: the hover names a source only while its card sits in a zone the
   viewer may inspect (`FFTCGRender.hover_identity_visible`); otherwise the
   row reads `Hidden source`.
+
+## Opus II API (issue #35)
+
+Shared primitives added while scripting every `2-*` code. Each is tested on
+its own in `tests/test_simulation_opus2_primitives.py`; the card tests live
+in `tests/test_simulation_opus2_{fire_ice,wind_earth,lightning_water}.py`.
+No card code appears in `engine/`.
+
+**Damage layer.** Every damage event is collected as replacement steps and
+the damaged card's controller orders them for the least damage (CR
+11.12.5.7; a "becomes 0" step is absorbing). Script data:
+
+- `damage_received = { { effect = "zero"|"halve"|"reduce", ... } }` on the
+  receiving side. `target`: `"self"` (default), `"forwards"`,
+  `"other_forwards"` or `"characters"` you control; optional filters `job`,
+  `name`, `dealer_type` (the dealing Character's type), `kind` (list of
+  `"battle"`, `"summon"`, `"ability"`, `"special"`), `while_dull`, and
+  `amount` for `reduce`. `halve` rounds up to units of 1000 (2-024R,
+  2-037R, 2-126R).
+- `damage_dealt = { { effect = "zero", to = "forward"|"player"|"any",
+  while_dull } }` on the dealer (2-088C, 2-124H).
+- `ctx:add_turn_effect(kind, data)` starts a game-level "this turn"
+  effect: `"damage_increase"` (`amount`, every Forward, 2-018C) or
+  `"prevent_damage_below_power"` (the controller's Forwards, 2-143R).
+  Effects that change a group's information ("cannot attack this turn")
+  lock the group at resolution (CR 11.12.4.2) and are per-Forward grants.
+- `target:reduce_next_damage(n)` (2-144C), `target:deals_damage_to(other,
+  amount)` (the first Character is the dealer, 2-093H),
+  `ctx:damage_opponent(n)` (2-015H). `run_lua_effect` takes an
+  `effect_kind` (`"special"` for Special abilities) so `kind` filters can
+  tell Specials from other abilities.
+- `break_zone_at_damage = N` puts the card into the Break Zone (not broken)
+  as a rule check once its controller has N damage (2-074C).
+  `suppress_ex_burst_damage = { max_cost = N }` limits the existing flag to
+  cards of cost N or less (2-118C).
+
+**Attack and block obligations.** `must_block = true` makes the Forward the
+required blocker when it can legally block (CR 10.1.3.1.3, 2-129L);
+`must_be_blocked = true` removes Pass from the opponent's blocker
+declaration while any legal block exists (2-088C); `must_attack = true`
+keeps the Attack Phase open until the Forward has attacked, if it can
+(10.1.2.1.3, 2-072C). `block_restriction = { min_cost = N }` stops every
+Forward of cost N or more from blocking (2-100H); `cannot_block_party =
+true` stops the Forward blocking a party (2-124H). The temporary keyword
+`"Blocked Only By Cost Or Less"` (`BLOCKED_ONLY_BY_COST_OR_LESS`) limits
+blockers to the attacker's cost (2-070R), checked per party member.
+
+**Keywords.** `target:remove_keyword(k)` removes a keyword until end of
+turn; a later `grant_keyword` of the same keyword wins (2-040C).
+`forwards_lose_keywords = { "Haste" }` removes printed and granted copies
+from every Forward while its source is on the field (2-031C).
+`party_grants = { "First Strike" }` gives the keyword to the other members
+of a party the source attacks in (2-060C). `grant_keyword(k,
+"end_of_opponent_turn")` and the grant `"Cannot Be Chosen By Opponent"`
+(`CANNOT_BE_CHOSEN_BY_OPPONENT`) back 2-103H; `"Cannot Attack"` as a
+grant backs 2-033C. `target:unselectable_by_element(e)` is "cannot be
+chosen by Summons or abilities of the named Element this turn" (2-023H).
+
+**Costs.** `pay_only_element = "Fire"` requires every CP of the card's cost
+to be that Element (2-007L). `cost_reduction_per_damage = N` (2-081L),
+`cost_reduction_per_break_zone = { job, amount }` (per differently named
+card of that Job in your Break Zone, 2-109H) and
+`character_cost_reduction = { kind, job, amount, floor }` (your matching
+Characters, 2-141H) reduce play costs. Activated abilities accept
+`dull_named = "Porom"` (dull 1 active Character with that Card Name you
+control, chosen with `target_selector` before paying; it may have entered
+this turn, 2-015H/2-135H), `sacrifice_named = { "Ormi", "Logos" }` (put one
+of each into the Break Zone, 2-096H) and `special_discard_alt = { type =
+"Summon", element = "Earth" }` (the Special discard may instead be a card
+matching the filter, 2-094H).
+
+**Field locks.** `opponent_no_activate = { kind, min_cost }` keeps the
+opponent's matching Characters dull in their Active Phase (2-026L).
+`opponent_cannot_use_abilities = true` stops the opponent's Characters
+using action and Special abilities while the source is on the field
+(2-147L).
+
+**Triggers.**
+
+- `global_enter = { kind = "Backup" }` turns `on_enter` into "when a
+  [kind] enters your field" (the source itself included; 2-065L).
+  `ctx:entered()` is the entering card and `ctx:entered_from()` its zone
+  (`"hand"`, `"deck"`, `"break_zone"`; 2-015H only triggers when not cast
+  from hand).
+- `on_chosen` fires when the card is chosen by either player's Summon or
+  ability; `ctx:chosen_by_summon()` tells which (2-017R).
+  `on_ally_chosen_by_opponent` runs on the source for each Character its
+  controller controls that the opponent chooses; `ctx:chosen_target()`
+  (2-136R). Both resolve immediately, like `on_chosen_by_opponent`.
+- `on_attack_2` / `on_block_2` are a second printed auto-ability with the
+  same trigger; each goes on the stack as its own trigger (2-078R).
+- `global_leave` handlers can read `ctx:left_was_backup()`,
+  `ctx:left_broken()`, `ctx:left_cause_kind()` (`"summon"`, `"ability"`,
+  ...) and `ctx:left_cause_controller()` (2-041H).
+
+**Choices.**
+
+- `ctx:select_mode(labels, available)` is "Select 1 of the N following
+  actions". The mode is declared when the Summon/ability goes on the stack
+  and replayed on resolution, like targets. `available` (parallel booleans,
+  e.g. `ctx:has_target(spec)`) leaves out modes whose "choose" has no legal
+  choice; returns 0 when none is available. `game.mode_selector(game,
+  controller, source, labels) -> index` picks (default the first).
+- `ctx:choose_option(labels)` is a choice made on resolution (2-087R "Name
+  1 Job or 1 Element"); `ctx:name_job()` asks `game.job_selector` among
+  every printed Job. Targets gain `gain_job`, `gain_element`,
+  `set_named_job`; call `ctx:enforce_field_limits()` after naming Light or
+  Dark.
+- `ctx:select_permanent(spec, "mine"|"opponent")` is a select (not a
+  choose: no target, "cannot be chosen" does not apply) of the chooser's own
+  Character (2-041H, 2-044R).
+- `ctx:may_pay(cost)`: "you may pay ..." with `optional_selector` and
+  `game.effect_payment_selector` (2-078R); false without asking when it
+  cannot be paid.
+- `return_card_from_break_zone(spec)` and `has_break_zone_card(spec)` take a
+  filter table (`type`, `element`, `job`, `name`, `max_cost`); the pick is
+  declared on the stack and announced (2-049H). The string form is
+  unchanged.
+- `play_from_hand(spec)` / `can_play_from_hand(spec)` accept one filter table
+  (`kind`, `element`, `exclude_element`, `job`, `name`, `max_cost`, `dull`,
+  `optional`, `scope`) as well as the positional form (2-034R).
+  `play_summon_from_hand(max_cost)` casts a chosen Summon for free
+  (2-128C); `search_summon_cast()` searches a Summon and casts it for free
+  or puts it into the Break Zone (2-142R).
+- `ctx:hand_to_bottom(n)` puts hand cards on the bottom of the deck in the
+  order `game.hand_selector` picks (2-134C).
+- `ctx:cancel_summon_targeting_mine()` only offers Summons whose declared
+  targets include your Characters (2-080C).
+- Selects of total cost: `choose_targets` accepts `max_total_cost` (2-077L).
+
+**Other target helpers.** `card_name()`, `has_name(name)`, `cost()`,
+`is_forward()`, `is_backup()`, `is_source()`, and
+`double_power_next_turn()` (power doubles from Main Phase 1 of the
+controller's next turn until that turn ends, 2-103H).
+
+The LLM seat (`llm/choices.py`) asks the model for the new `mode`, `job`
+and `payment` decisions; target declaration shares every selector hook with
+the game copy rather than copying it.
