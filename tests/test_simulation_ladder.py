@@ -307,6 +307,19 @@ def test_search_pairings_use_search_game_count():
     assert ("ismcts10", "ismcts10") not in wanted  # search rows have no mirror
 
 
+def test_a_slow_player_of_any_kind_uses_the_search_game_count():
+    slow = L.Player("slow_probe", "random", seconds=30.0)
+    assert slow.costly and not slow.searching
+    assert slow.version == L.Player("slow_probe", "random").version  # label only
+    cells = L.plan(
+        [R["random"], slow], L.Cache("/nonexistent"), ("same_FFX",), "dev", 8, 4
+    )
+    wanted = {(c.a.id, c.b.id): c.games for c in cells}
+    assert wanted[("random", "slow_probe")] == 4
+    assert wanted[("random", "random")] == 8
+    assert cells[0].cost_seconds >= 0
+
+
 # ----------------------------------------------------------------------
 # Games
 # ----------------------------------------------------------------------
@@ -401,6 +414,9 @@ def test_table_reproduces_order_and_calibration():
     table = L.build_table(players, cells, "dev", resamples=100)
     assert table["order_check"]["status"] == "pass"
     assert table["order_check"]["all_direct_significant"]
+    for step in table["order_check"]["steps"]:
+        assert step["p_ordered"] > 0.95
+        assert step["gap_ci95"][0] < step["rating_gap"] < step["gap_ci95"][1]
     assert table["calibration"]["status"] == "pass"
     assert [r["player"] for r in table["ratings"]] == [
         "ismcts50",

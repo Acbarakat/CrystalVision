@@ -90,7 +90,7 @@ MAX_GAMES_PER_CONDITION = 2 * PAIRING_GAMES
 # Games per cell are a multiple of this: seat-swapped duplicates over both
 # first-player choices (seat x going-first fully balanced).
 GAME_QUANTUM = 4
-CHUNK_GAMES = 20  # games per task for a pairing with no searching player
+CHUNK_GAMES = 20  # games per task for a pairing with no costly player
 
 DEFAULT_GAMES = 100
 DEFAULT_SEARCH_GAMES = 8
@@ -116,6 +116,10 @@ class Player:
     max_sim_steps: int = ismcts.MAX_SIM_STEPS
     mirror: bool = False  # also play the player against itself (calibration)
     note: str = ""
+    # Estimated seconds per game for a kind with no built-in estimate (an
+    # LLM probe, a network on CPU). A player over a second per game is
+    # "costly": its pairings use --search-games and run one game per task.
+    seconds: float | None = None
 
     def __post_init__(self) -> None:
         if self.sub_decisions not in SUB_DECISION_SPECS:
@@ -132,6 +136,10 @@ class Player:
     @property
     def searching(self) -> bool:
         return self.kind == "ismcts"
+
+    @property
+    def costly(self) -> bool:
+        return self.searching or (self.seconds or 0.0) > 1.0
 
     @property
     def weights_sha256(self) -> str | None:
@@ -157,6 +165,8 @@ class Player:
     @property
     def seconds_per_game(self) -> float:
         """Estimated wall time this player adds to a game (one seat)."""
+        if self.seconds is not None:
+            return self.seconds
         if self.searching:
             return SECONDS_PER_ITERATION * (self.iterations or ismcts.ITERATIONS)
         return SECONDS_PER_GAME_CHEAP
@@ -176,7 +186,7 @@ class Player:
 
 
 # Fields that do not change play (labels, calibration flag).
-IGNORED = ("id", "mirror", "note")
+IGNORED = ("id", "mirror", "note", "seconds")
 
 
 @lru_cache(maxsize=None)
@@ -437,8 +447,8 @@ class Pairing:
     missing: tuple[int, ...] = ()
 
     @property
-    def searching(self) -> bool:
-        return self.a.searching or self.b.searching
+    def costly(self) -> bool:
+        return self.a.costly or self.b.costly
 
     @property
     def cost_seconds(self) -> float:
@@ -448,7 +458,7 @@ class Pairing:
 
 
 def games_for(a: Player, b: Player, games: int, search_games: int) -> int:
-    return search_games if a.searching or b.searching else games
+    return search_games if a.costly or b.costly else games
 
 
 def pairing_list(players) -> list[tuple[Player, Player]]:
@@ -605,7 +615,7 @@ def tasks_for(cells) -> list[dict]:
     for cell in cells:
         if not cell.missing:
             continue
-        size = 1 if cell.searching else CHUNK_GAMES
+        size = 1 if cell.costly else CHUNK_GAMES
         for start in range(0, len(cell.missing), size):
             indices = cell.missing[start : start + size]
             tasks.append(
@@ -626,7 +636,7 @@ def run(
     cells,
     cache: Cache,
     workers: int = 1,
-    progress=print,
+    progress=lambda message: print(message, flush=True),
 ) -> int:
     """Play every missing game of ``cells`` into ``cache``; returns the
     number of games played."""
@@ -815,7 +825,7 @@ def build_table(
 
     # --- checks ----------------------------------------------------------
     calibration = _calibration(matrix, ids)
-    order = _order_check(ratings, matrix, ids)
+    order = _order_check(ratings, matrix, ids, samples)
     cycles = [[ids[i] for i in cycle] for cycle in lr.find_cycles(matrix, n)]
     table = {
         "ladder_schema": LADDER_SCHEMA,
@@ -899,7 +909,7 @@ def _calibration(matrix: dict, ids) -> dict:
     }
 
 
-def _order_check(ratings: np.ndarray, matrix: dict, ids) -> dict:
+def _order_check(ratings: np.ndarray, matrix: dict, ids, samples=None) -> dict:
     """The verified order (:data:`EXPECTED_ORDER`) holds in the ratings."""
     present = [pid for pid in EXPECTED_ORDER if pid in ids]
     steps = []
@@ -908,11 +918,18 @@ def _order_check(ratings: np.ndarray, matrix: dict, ids) -> dict:
         stat = _lookup(matrix, i, j)
         direct = _stat(*stat) if stat else None
         ordered = bool(ratings[i] > ratings[j])  # False when either is unrated
+        gap_ci, p_ordered = [None, None], None
+        if samples is not None and len(samples) and ordered:
+            gaps = samples[:, i] - samples[:, j]
+            gap_ci = [float(x) for x in np.nanpercentile(gaps, [2.5, 97.5])]
+            p_ordered = float(np.mean(gaps > 0))
         steps.append(
             {
                 "higher": hi,
                 "lower": lo,
                 "rating_gap": float(ratings[i] - ratings[j]),
+                "gap_ci95": gap_ci,
+                "p_ordered": p_ordered,
                 "ordered": ordered,
                 "direct": direct,
                 "direct_significant": bool(direct and direct["ci95"][0] > 0.5),
@@ -1017,9 +1034,10 @@ def markdown(table: dict) -> str:
     if not order["complete"]:
         out.append("(some of these players were not rated in this table)")
     out.append(
-        "\n| Higher | Lower | Rating gap | Direct score | CI95 | Direct CI above 0.5 |"
+        "\n| Higher | Lower | Rating gap | Bootstrap CI95 | P(ordered) | Direct score "
+        "| Direct CI95 | Direct CI above 0.5 |"
     )
-    out.append("| --- | --- | --- | --- | --- | --- |")
+    out.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
     for s in order["steps"]:
         d = s["direct"]
         direct = (
@@ -1028,9 +1046,15 @@ def markdown(table: dict) -> str:
             if d
             else "n/a | n/a"
         )
+        gap = (
+            f"[{s['gap_ci95'][0]:+.0f}, {s['gap_ci95'][1]:+.0f}] "
+            f"| {s['p_ordered']:.3f}"
+            if s["p_ordered"] is not None
+            else "n/a | n/a"
+        )
         out.append(
-            f"| `{s['higher']}` | `{s['lower']}` | {s['rating_gap']:+.0f} | {direct} "
-            f"| {'yes' if s['direct_significant'] else 'no'} |"
+            f"| `{s['higher']}` | `{s['lower']}` | {s['rating_gap']:+.0f} | {gap} "
+            f"| {direct} | {'yes' if s['direct_significant'] else 'no'} |"
         )
     cycles = table["cycles"]
     out.append(
@@ -1154,13 +1178,13 @@ def build_parser() -> ArgumentParser:
         "--games",
         type=int,
         default=DEFAULT_GAMES,
-        help="games per condition for pairings with no searching player",
+        help="games per condition for pairings with no costly player",
     )
     p.add_argument(
         "--search-games",
         type=int,
         default=DEFAULT_SEARCH_GAMES,
-        help="games per condition for pairings with an ISMCTS player",
+        help="games per condition for pairings with a costly (ISMCTS) player",
     )
     p.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 2))
     p.add_argument("--resamples", type=int, default=1000)
