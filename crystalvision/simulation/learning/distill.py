@@ -25,6 +25,18 @@ Three steps, each a pure function of its inputs:
 Seeds: the distillation data space starts at :data:`DISTILL_SPACE`
 (300,000,000), above every recorded seed space (the ladder's is 200,000,000+).
 Block 0 is the exploratory pilot; later blocks are protocol data.
+
+Stage 3 (iteration) adds two options to a task, both absent by default so a
+Stage 1 task and its record are unchanged:
+
+* a **guided teacher** (``teacher["kind"] == "guided"``): the Stage 2
+  network-guided search (:class:`guided.GuidedISMCTSPolicy`) with the network
+  named in the teacher spec (its SHA-256 is checked on load);
+* a **roll-in** (``task["rollin"]``): DAgger-style relabelling. The roll-in
+  network (raw argmax) plays the teacher seats; at each of its decisions with
+  two or more legal actions the teacher searches the same state and its
+  choice is recorded as the label (``chosen``) while the network's move is
+  played (``played``). The search never changes the live game (``verify``).
 """
 
 from __future__ import annotations
@@ -93,11 +105,17 @@ def opponent_seed(seed: int) -> int:
     return seed * 31 + 1
 
 
-def make_task(block: int, condition: str, kind: str, k: int, teacher=None) -> dict:
+def make_task(
+    block: int, condition: str, kind: str, k: int, teacher=None, rollin=None
+) -> dict:
     """One generation game. Self-play: both seats are the teacher, first
     player alternates. Against the snapshot: the teacher's seat alternates
     every game and the first player every two, so seat and first player are
-    balanced over every four games."""
+    balanced over every four games.
+
+    ``rollin`` (optional, Stage 3): ``{"network": path, "network_sha256": hex}``.
+    The teacher seats are then played by that network and only labelled by the
+    teacher (see the module docstring)."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
     seed = game_seed(block, condition, kind, k)
@@ -105,7 +123,7 @@ def make_task(block: int, condition: str, kind: str, k: int, teacher=None) -> di
         first, teachers = k % 2, [0, 1]
     else:
         first, teachers = (k // 2) % 2, [k % 2]
-    return {
+    task = {
         "id": f"b{block}-{condition}-{kind}-{k}",
         "block": block,
         "condition": condition,
@@ -118,15 +136,20 @@ def make_task(block: int, condition: str, kind: str, k: int, teacher=None) -> di
         "sub_decisions": SUB_DECISIONS,
         "teacher": dict(teacher or TEACHER),
     }
+    if rollin is not None:
+        task["rollin"] = dict(rollin)
+    return task
 
 
-def tasks_for(block: int, games: dict, conditions=CONDITIONS, teacher=None) -> list:
+def tasks_for(
+    block: int, games: dict, conditions=CONDITIONS, teacher=None, rollin=None
+) -> list:
     """``games`` maps kind -> games per condition."""
     tasks = []
     for condition in conditions:
         for kind in KINDS:
             for k in range(games.get(kind, 0)):
-                tasks.append(make_task(block, condition, kind, k, teacher))
+                tasks.append(make_task(block, condition, kind, k, teacher, rollin))
     return tasks
 
 
@@ -149,8 +172,54 @@ def make_env(task: dict, decks, pair):
     return env
 
 
+# Stage 3: the Stage 2 guided search as the teacher (``network`` and
+# ``network_sha256`` are added per run).
+GUIDED_TEACHER = {
+    "kind": "guided",
+    "iterations": 50,
+    "c_puct": 1.25,
+    "root": "gumbel",
+    "gumbel_m": 16,
+    "max_sim_steps": ismcts.MAX_SIM_STEPS,
+    "reveal": "forget",
+    "verify": True,
+}
+
+_EVALUATORS: dict = {}
+
+
+def network_evaluator(path: str, sha256: str | None = None):
+    """One CPU evaluator per checkpoint and process (one thread,
+    deterministic). Refuses a checkpoint whose weights hash is not
+    ``sha256`` (when given)."""
+    if path not in _EVALUATORS:
+        from . import network as net
+
+        net.cpu_inference_mode(1)
+        model, sidecar = net.load_checkpoint(path)
+        _EVALUATORS[path] = (net.NetworkEvaluator(model), sidecar)
+    evaluator, sidecar = _EVALUATORS[path]
+    if sha256 is not None and sidecar["weights_sha256"] != sha256:
+        raise ValueError(f"{path}: weights sha256 is not the registered {sha256}")
+    return evaluator
+
+
 def _teacher(task: dict, seat: int):
     t = task["teacher"]
+    if t.get("kind", "ismcts") == "guided":
+        from . import guided
+
+        return guided.GuidedISMCTSPolicy(
+            network_evaluator(t["network"], t.get("network_sha256")),
+            iterations=t["iterations"],
+            c_puct=t["c_puct"],
+            seed=teacher_seed(task["game_seed"], seat),
+            reveal_mode="forget",
+            verify=t["verify"],
+            root=t["root"],
+            gumbel_m=t["gumbel_m"],
+            max_sim_steps=t["max_sim_steps"],
+        )
     return ismcts.ISMCTSPolicy(
         iterations=t["iterations"],
         exploration=t["exploration"],
@@ -160,6 +229,15 @@ def _teacher(task: dict, seat: int):
         verify=t["verify"],
         early_stop=t["early_stop"],
     )
+
+
+def _student(task: dict):
+    """The roll-in policy of a DAgger task: the network's raw argmax."""
+    from . import network as net
+
+    r = task["rollin"]
+    evaluator = network_evaluator(r["network"], r.get("network_sha256"))
+    return net.NetworkPolicy(None, evaluator=evaluator)
 
 
 def _key_reprs(env, actions) -> list[str]:
@@ -182,10 +260,13 @@ def play_task(task: dict, snapshot_w=None, games_dir=None) -> dict:
     start = time.perf_counter()
     env = make_env(task, decks, pair)
     recorder = GameRecorder.attach(env.game, meta={"task": task["id"]})
+    rollin = task.get("rollin")
     policies = [None, None]
+    teachers = {}
     for seat in (0, 1):
         if seat in task["teacher_seats"]:
-            policies[seat] = _teacher(task, seat)
+            teachers[seat] = _teacher(task, seat)
+            policies[seat] = _student(task) if rollin else teachers[seat]
         elif task["kind"] == "vs_snapshot":
             policies[seat] = g.make_opponent(
                 "snapshot", opponent_seed(task["game_seed"]), snapshot_w
@@ -204,19 +285,29 @@ def play_task(task: dict, snapshot_w=None, games_dir=None) -> dict:
             policy = policies[seat]
             record_it = seat in task["teacher_seats"] and len(actions) >= 2
             keys = _key_reprs(env, actions) if record_it else None
-            index = policy.choose_index(env, seat)
+            if rollin and record_it:
+                # DAgger: the teacher labels the state the network reached
+                # (verify: the search leaves the live game unchanged), then
+                # the network's own move is played.
+                teacher = teachers[seat]
+                label = teacher.choose_index(env, seat)
+                index = policy.choose_index(env, seat)
+            else:
+                teacher = policy
+                index = label = policy.choose_index(env, seat)
             if record_it:
-                root = policy.last_root or {}
-                decisions.append(
-                    {
-                        "step": len(log),
-                        "seat": seat,
-                        "keys": keys,
-                        "visits": [int(root.get(key, (0, 0.0))[0]) for key in keys],
-                        "rewards": [float(root.get(key, (0, 0.0))[1]) for key in keys],
-                        "chosen": index,
-                    }
-                )
+                root = teacher.last_root or {}
+                decision = {
+                    "step": len(log),
+                    "seat": seat,
+                    "keys": keys,
+                    "visits": [int(root.get(key, (0, 0.0))[0]) for key in keys],
+                    "rewards": [float(root.get(key, (0, 0.0))[1]) for key in keys],
+                    "chosen": label,
+                }
+                if rollin:
+                    decision["played"] = index
+                decisions.append(decision)
             log.append(index)
             env.step(index)
     except Exception:  # noqa: BLE001 - recorded, the game is aborted
@@ -241,13 +332,17 @@ def play_task(task: dict, snapshot_w=None, games_dir=None) -> dict:
         "actions": log,
         "decisions": decisions,
         "search": {
-            str(seat): dict(policies[seat].stats) for seat in task["teacher_seats"]
+            str(seat): dict(teachers[seat].stats) for seat in task["teacher_seats"]
         },
         "seconds": seconds,
         "maxrss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
         "pid": os.getpid(),
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
     }
+    if rollin:
+        record["rollin_stats"] = {
+            str(seat): dict(policies[seat].stats) for seat in task["teacher_seats"]
+        }
     game_record = recorder.record()
     recorder.detach()
     record["record_steps"] = len(game_record.steps)
@@ -495,6 +590,7 @@ def dense(data: dict, indices: np.ndarray) -> dict:
         "visit_best": np.zeros(n, dtype=np.int64),
         "outcome": data["outcome"][indices].astype(np.float32),
         "root_value": np.zeros(n, dtype=np.float32),
+        "chosen_value": np.zeros(n, dtype=np.float32),
     }
     for row, i in enumerate(indices):
         es, ee = e_off[i], e_off[i + 1]
@@ -525,11 +621,19 @@ def dense(data: dict, indices: np.ndarray) -> dict:
         out["root_value"][row] = sum(rewards[j] for j in firsts.values()) / total
         # The teacher's move: most visits, then higher mean reward, then the
         # lower index (ISMCTSPolicy's rule) - here the chosen index's group.
-        out["visit_best"][row] = group[int(data["chosen"][i])]
+        chosen = int(data["chosen"][i])
+        out["visit_best"][row] = group[chosen]
+        # The search's value of its chosen move (Stage 3): mean reward of the
+        # chosen key's root child, or the root value if it was never visited.
+        out["chosen_value"][row] = (
+            rewards[chosen] / visits[chosen]
+            if visits[chosen] > 0
+            else out["root_value"][row]
+        )
     return out
 
 
-VALUE_TARGETS = ("outcome", "root", "mix")
+VALUE_TARGETS = ("outcome", "root", "mix", "chosen_q")
 
 
 def value_targets(batch: dict, mode: str) -> np.ndarray:
@@ -538,6 +642,8 @@ def value_targets(batch: dict, mode: str) -> np.ndarray:
         return batch["outcome"]
     if mode == "root":
         return batch["root_value"]
+    if mode == "chosen_q":
+        return batch["chosen_value"]
     if mode == "mix":
         return (0.5 * (batch["outcome"] + batch["root_value"])).astype(np.float32)
     raise ValueError(f"unknown value target {mode!r}: {VALUE_TARGETS}")
@@ -593,7 +699,8 @@ def train_network(
 
     ``value_target`` is the value head's target: ``outcome`` (the deciding
     seat's game result, draws 0.5), ``root`` (the teacher's root value: mean
-    rollout reward over the root's visits) or ``mix`` (their average). The
+    rollout reward over the root's visits), ``mix`` (their average) or
+    ``chosen_q`` (the mean reward of the teacher's chosen move). The
     validation metrics report the value BCE against this target
     (``value_bce``) and against the outcome (``outcome_bce``, ``value_acc``).
 

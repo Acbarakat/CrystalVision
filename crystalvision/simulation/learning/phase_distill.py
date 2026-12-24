@@ -435,8 +435,11 @@ def load_baselines(out: Path) -> dict:
 # ----------------------------------------------------------------------
 # Held-out games (network, frozen controls, searches)
 # ----------------------------------------------------------------------
-def holdout_games(condition, opponent, opponent_seeds, games_per_order) -> list[dict]:
-    """The held-out games of ``phase2g.greedy_eval_g`` in its order."""
+def holdout_games(
+    condition, opponent, opponent_seeds, games_per_order, space=FINAL_SPACE
+) -> list[dict]:
+    """The held-out games of ``phase2g.greedy_eval_g`` in its order (``space``:
+    the first game seed; Stage 3 uses a fresh one)."""
     games = []
     for opp in range(opponent_seeds):
         for order in ("first", "second"):
@@ -448,7 +451,7 @@ def holdout_games(condition, opponent, opponent_seeds, games_per_order) -> list[
                         "opp": opp,
                         "order": order,
                         "g": k,
-                        "game_seed": FINAL_SPACE + opp * 1_000_003 + k,
+                        "game_seed": space + opp * 1_000_003 + k,
                     }
                 )
     return games
@@ -458,7 +461,7 @@ def search_seed(seed: int, game_seed: int, opp: int) -> int:
     return seed * 1_000_000_007 + game_seed * 31 + opp
 
 
-def _network_evaluator(path: str):
+def _network_evaluator(path: str, sha256: str | None = None):
     cache = _WORKER.setdefault("evaluators", {})
     if path not in cache:
         from . import network as net
@@ -466,16 +469,22 @@ def _network_evaluator(path: str):
         net.cpu_inference_mode(1)
         model, sidecar = net.load_checkpoint(path)
         cache[path] = (net.NetworkEvaluator(model), sidecar)
+    if sha256 is not None and cache[path][1]["weights_sha256"] != sha256:
+        raise ValueError(f"{path}: weights sha256 is not the registered {sha256}")
     return cache[path]
 
 
 def make_eval_policy(task: dict, game: dict):
-    kind = task["policy"]
+    """The task's policy for one game: ``task["kind"]`` (default: the task's
+    ``policy`` label) names the policy kind."""
+    kind = task.get("kind", task["policy"])
     snapshot_w = _WORKER["snapshot_w"]
     if kind == "network":
         from . import network as net
 
-        evaluator, _sidecar = _network_evaluator(task["network"])
+        evaluator, _sidecar = _network_evaluator(
+            task["network"], task.get("network_sha256")
+        )
         return net.NetworkPolicy(None, evaluator=evaluator)
     if kind == "snapshot_mirror":
         from . import phase1 as p1
@@ -486,8 +495,8 @@ def make_eval_policy(task: dict, game: dict):
         policy.training = False
         return policy
     seed = search_seed(task["seed"], game["game_seed"], game["opp"])
-    teacher = task["teacher"]
     if kind == "ismcts":
+        teacher = task["teacher"]
         # The teacher's settings with the exact early stop (#94): the same moves
         # as a full 50-iteration search, about 12% cheaper. As the wall-clock
         # reference this makes the equal-time comparison stricter.
@@ -500,10 +509,12 @@ def make_eval_policy(task: dict, game: dict):
             verify=True,
             early_stop=True,
         )
-    if kind in ("guided_iter", "guided_time", "guided_calibration"):
+    if kind in ("guided_iter", "guided_time", "guided_calibration", "guided"):
         from . import guided
 
-        evaluator, _sidecar = _network_evaluator(task["network"])
+        evaluator, _sidecar = _network_evaluator(
+            task["network"], task.get("network_sha256")
+        )
         return guided.GuidedISMCTSPolicy(
             evaluator,
             iterations=task["iterations"],
@@ -831,6 +842,8 @@ def _replay_baseline(name_result):
 
 def _replay_data(record):
     task = {k: record[k] for k in d.make_task(0, d.CONDITIONS[0], d.KINDS[0], 0)}
+    if "rollin" in record:  # a Stage 3 DAgger game
+        task["rollin"] = record["rollin"]
     again = d.play_task(task, _WORKER["snapshot_w"])
     fields = ("winner", "steps", "turns", "actions", "decisions", "record_digest")
     return {
