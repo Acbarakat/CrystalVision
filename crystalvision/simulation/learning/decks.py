@@ -11,6 +11,7 @@ the reason, when an audit or report shows it misbehaves.
 from __future__ import annotations
 
 import random
+from functools import lru_cache
 
 from ..decks import load_deck_codes
 from ..engine.cards import Card, deck_cards, load_card_database
@@ -23,20 +24,24 @@ MAX_COPIES = 3
 ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
 
 
-def opus1_pool(database=None) -> list[Card]:
-    database = database or load_card_database()
-    return sorted(
-        (card for card in database if card.code.startswith(OPUS_PREFIX)),
-        key=lambda card: card.code,
+@lru_cache(maxsize=4)
+def _opus1_cards(database) -> tuple[Card, ...]:
+    # One pass over every card; the random decks of each game ask for it.
+    return tuple(
+        sorted(
+            (card for card in database if card.code.startswith(OPUS_PREFIX)),
+            key=lambda card: card.code,
+        )
     )
+
+
+def opus1_pool(database=None) -> list[Card]:
+    return list(_opus1_cards(database or load_card_database()))
 
 
 def starter_decks(database=None) -> dict[str, list[Card]]:
     database = database or load_card_database()
-    return {
-        name: deck_cards(load_deck_codes(name), database)
-        for name in STARTER_DECKS
-    }
+    return {name: deck_cards(load_deck_codes(name), database) for name in STARTER_DECKS}
 
 
 def random_opus1_deck(

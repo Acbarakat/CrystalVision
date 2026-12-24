@@ -134,7 +134,7 @@ class Phase1LinearQAgent(CardTrackingMixin, LinearQAgent):
 
     def q_values(self, env, seat, avg_weights=None):
         feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
-        phis = np.stack([feats.phi(a) for a in env.legal_actions])
+        phis = feats.phis(env.legal_actions)
         weights = avg_weights if avg_weights is not None else self.w
         return phis, phis @ weights
 

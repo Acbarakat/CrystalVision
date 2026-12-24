@@ -232,13 +232,16 @@ def test_field_index_notices_every_way_to_change_a_zone():
     assert field_index(player, registry).rows is not before
 
 
-def test_card_caches_are_not_copied_or_pickled():
+def test_card_copies_are_new_cards_and_pickles_leave_the_caches_out():
     card = next(iter(load_card_database().cards.values()))
-    card_info(card, get_registry())
+    info = card_info(card, get_registry())
     encoder.card_features(card)
-    for other in (copy.copy(card), pickle.loads(pickle.dumps(card))):
-        assert other == card and hash(other) == hash(card)
-        assert not [name for name in other.__dict__ if name.startswith("_")]
+    other = copy.copy(card)
+    assert other is not card and other == card and hash(other) == hash(card)
+    assert card_info(other, get_registry()) is info
+    stored = pickle.loads(pickle.dumps(card))
+    assert stored == card and hash(stored) == hash(card)
+    assert not [name for name in stored.__dict__ if name.startswith("_")]
 
 
 # ----------------------------------------------------------------------

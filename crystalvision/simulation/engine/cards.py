@@ -182,9 +182,16 @@ class Card:
         """
         return keyword.lower() in printed_keywords(self.text)
 
+    def __copy__(self) -> Card:
+        """Another physical copy of the card. It shares the cached extras
+        (``_info``, ``_features``), which depend only on the fields."""
+        new = object.__new__(Card)
+        new.__dict__.update(self.__dict__)
+        return new
+
     def __getstate__(self) -> dict:
-        # Only the fields: cached extras (``_info``, ``_features``) are worked
-        # out again when needed, and a CardInfo's Lua values cannot be pickled.
+        # Only the fields: cached extras are worked out again when needed, and
+        # a CardInfo's Lua values cannot be pickled.
         return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
 
     @property

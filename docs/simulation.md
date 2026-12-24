@@ -402,6 +402,20 @@ and per-condition splits, mirror calibration and the verified-order check. How
 to run it, add a player, its cost, and the rule that claims come from the
 held-out seed block: [benchmark-ladder.md](benchmark-ladder.md).
 
+### Speed and memory (issue #128)
+
+[speed.md](speed.md) has the measurements against `main` before #128, how to
+repeat them, and how to write a runner, a server or a search that stays fast. In
+short:
+
+- start workers with `learning/pool.py` (`game_pool`), which loads the cards,
+  scripts and networks once and forks;
+- read deck files with `simulation.decks.load_deck_codes`, not pandas;
+- call `engine.clone.discard(copy)` on a cloned game when you are done with it;
+- `python -m crystalvision.simulation.learning.bench` measures time and memory,
+  and its `trace` and `compare` commands prove that two checkouts play every
+  game identically. Run them for any change meant to be only faster.
+
 ### Search distillation: policy/value network (issue #122)
 
 Expert Iteration, Stages 1–3. The modules live in
