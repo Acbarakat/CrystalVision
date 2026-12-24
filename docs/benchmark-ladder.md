@@ -43,9 +43,16 @@ weights file or a changed iteration count is a new player.
 | `snapshot_heur` | the same snapshot | heuristic / heuristic | yes |
 | `ismcts10` / `ismcts25` / `ismcts50` | SO-ISMCTS, c 0.7, random rollouts, `reveal=forget`, `verify=True`, `early_stop=True` | deterministic / random | yes |
 | `random_heur`, `bd_init_heur`, `ismcts50_heur`, `ismcts100` | variants for #119 / deeper search | as named | no (register-only) |
+| `network_heur` | #122 distilled policy/value network, seed 25 (`distill_net_seed25.pt` + `.json` sidecar), raw argmax over legal actions, CPU, one thread, deterministic; needs `torch` | heuristic / heuristic | no (register-only) |
+| `network3_heur` / `network3_it2_heur` | #122 Stage 3 networks: iteration 1 seed 28 (`distill_net_stage3_seed28.pt`) and iteration 2 seed 31 (`distill_net_stage3_seed31.pt`), trained on guided-search ExIt + DAgger labels; raw argmax as `network_heur` | heuristic / heuristic | no (register-only) |
+| `guided50_heur` | #122 Stage 2 network-guided SO-ISMCTS (`guided` kind) with the seed-25 network: PUCT priors (c_puct 1.25), network leaf values, Gumbel root (m 16), 50 iterations, `reveal=forget`, `verify=True`; its search constants enter its version hash; needs `torch` | heuristic / heuristic | no (register-only) |
 
 `random`, `bd_init`, `snapshot_det` and `snapshot_heur` also play a **mirror**
 (the player against itself) for calibration; ISMCTS rows do not (too costly).
+A `guided` row is a searching player like ISMCTS: it is costly (its pairings
+use `--search-games`), `verify` is on, and the table counts its searches.
+Adding the kind changed no other player's version hash (a test recomputes them
+with the pre-`guided` formula).
 
 **Information.** Every player decides through `choose_index(env, seat)` on its
 own seat's view, with `reveal=forget`. ISMCTS determinizes what its seat cannot
@@ -153,6 +160,7 @@ Search time is 99.9% of an ISMCTS game, so a pairing costs about
 | `ismcts25` | 30 s | 43-63 s |
 | `ismcts50` | 60 s | 92-121 s |
 | `ismcts100` | 120 s | not run |
+| `guided50_heur` | 25 s (0.5 s per iteration) | about 26 s in #122 Stage 2 |
 
 The estimate is the single-process figure from
 `docs/phase-ismcts-speed-results.md` (about 1.2 s per iteration); the

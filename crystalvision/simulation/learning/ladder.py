@@ -58,6 +58,9 @@ LADDER_SCHEMA = 1
 WEIGHTS = Path(__file__).parent / "weights"
 BD_INIT = "phase0_linear_q_select.json"
 SNAPSHOT = "phase1_cards_random_opus1_select.json"
+DISTILL_NET = "distill_net_seed25.pt"  # #122 Stage 1 network, seed 25
+DISTILL_NET3 = "distill_net_stage3_seed28.pt"  # #122 Stage 3 iteration 1, seed 28
+DISTILL_NET3_IT2 = "distill_net_stage3_seed31.pt"  # Stage 3 iteration 2, seed 31
 
 # Seed spaces. The ladder's lies far above every recorded one: training 0,
 # checkpoint 7,000,000, held-out 9,000,000, the ISMCTS dress rehearsal
@@ -97,9 +100,12 @@ DEFAULT_SEARCH_GAMES = 8
 
 # Measured seconds per game (one seat), docs/phase-ismcts-speed-results.md:
 # ~60 s at 50 iterations with early stop, search time scaling with iterations;
-# linear-Q and RandomPolicy games take a few hundredths of a second.
+# linear-Q and RandomPolicy games take a few hundredths of a second. The
+# network-guided search (#122 Stage 2) took ~26 s per game at 50 iterations.
 SECONDS_PER_GAME_CHEAP = 0.05
 SECONDS_PER_ITERATION = 1.2
+GUIDED_SECONDS_PER_ITERATION = 0.5
+SEARCH_KINDS = ("ismcts", "guided")
 
 
 @dataclass(frozen=True)
@@ -109,9 +115,9 @@ class Player:
     id: str
     kind: str  # key of POLICY_KINDS
     sub_decisions: str = "deterministic"  # key of SUB_DECISION_SPECS
-    weights: str | None = None  # file under learning/weights/
+    weights: str | None = None  # file under learning/weights/ (network: .pt)
     arm: str | None = None  # linear-Q feature arm ("cards" / "base21")
-    iterations: int | None = None  # ISMCTS iterations per decision
+    iterations: int | None = None  # search iterations per decision
     exploration: float = ismcts.EXPLORATION
     max_sim_steps: int = ismcts.MAX_SIM_STEPS
     mirror: bool = False  # also play the player against itself (calibration)
@@ -132,10 +138,16 @@ class Player:
             raise ValueError(f"{self.id}: an ISMCTS player needs iterations")
         if self.kind == "linear_q" and not (self.weights and self.arm):
             raise ValueError(f"{self.id}: a linear-Q player needs weights and arm")
+        if self.kind == "network" and not self.weights:
+            raise ValueError(f"{self.id}: a network player needs a checkpoint (.pt)")
+        if self.kind == "guided" and not (self.weights and self.iterations):
+            raise ValueError(
+                f"{self.id}: a guided-search player needs a checkpoint and iterations"
+            )
 
     @property
     def searching(self) -> bool:
-        return self.kind == "ismcts"
+        return self.kind in SEARCH_KINDS
 
     @property
     def costly(self) -> bool:
@@ -153,8 +165,10 @@ class Player:
             "player": {k: v for k, v in asdict(self).items() if k not in IGNORED},
             "weights_sha256": self.weights_sha256,
         }
-        if self.searching:
+        if self.kind == "ismcts":
             body["search"] = {"verify": True, "early_stop": True, "reveal": "forget"}
+        elif self.kind == "guided":
+            body["search"] = _guided_search_settings()
         raw = json.dumps(body, sort_keys=True).encode()
         return hashlib.sha256(raw).hexdigest()[:12]
 
@@ -167,6 +181,8 @@ class Player:
         """Estimated wall time this player adds to a game (one seat)."""
         if self.seconds is not None:
             return self.seconds
+        if self.kind == "guided":
+            return GUIDED_SECONDS_PER_ITERATION * self.iterations
         if self.searching:
             return SECONDS_PER_ITERATION * (self.iterations or ismcts.ITERATIONS)
         return SECONDS_PER_GAME_CHEAP
@@ -187,6 +203,21 @@ class Player:
 
 # Fields that do not change play (labels, calibration flag).
 IGNORED = ("id", "mirror", "note", "seconds")
+
+
+def _guided_search_settings() -> dict:
+    """The guided search's constants (they enter a guided player's version)."""
+    from . import guided
+
+    return {
+        "verify": True,
+        "reveal": "forget",
+        "root": "gumbel",
+        "c_puct": guided.C_PUCT,
+        "gumbel_m": guided.GUMBEL_M,
+        "c_visit": guided.C_VISIT,
+        "c_scale": guided.C_SCALE,
+    }
 
 
 @lru_cache(maxsize=None)
@@ -243,6 +274,41 @@ def _ismcts_policy(player: Player, seed: int):
         max_sim_steps=player.max_sim_steps,
         verify=True,  # the live game is checked unchanged after every search
         early_stop=True,  # same moves, fewer simulated steps
+    )
+
+
+@lru_cache(maxsize=None)
+def _network_evaluator(name: str):
+    """One CPU evaluator per checkpoint and process (deterministic settings)."""
+    from . import network as net
+
+    net.cpu_inference_mode(1)
+    model, _sidecar = net.load_checkpoint(WEIGHTS / name)
+    return net.NetworkEvaluator(model)
+
+
+@register_kind("network")
+def _network_policy(player: Player, seed: int):
+    """#122 distillation network, raw policy (argmax, no search; needs torch)."""
+    from . import network as net
+
+    return net.NetworkPolicy(None, seed, evaluator=_network_evaluator(player.weights))
+
+
+@register_kind("guided")
+def _guided_policy(player: Player, seed: int):
+    """#122 Stage 2 network-guided SO-ISMCTS (Gumbel root, ``verify=True``;
+    needs torch). ``exploration`` is unused: below the root it is PUCT."""
+    from . import guided
+
+    return guided.GuidedISMCTSPolicy(
+        _network_evaluator(player.weights),
+        iterations=player.iterations,
+        seed=seed,
+        reveal_mode="forget",
+        verify=True,  # the live game is checked unchanged after every search
+        root="gumbel",
+        max_sim_steps=player.max_sim_steps,
     )
 
 
@@ -303,6 +369,38 @@ REGISTRY: dict[str, Player] = _registry(
         sub_decisions="heuristic",
         iterations=50,
         note="SO-ISMCTS, 50 iterations, heuristic sub-decisions",
+    ),
+    Player(
+        "network_heur",
+        "network",
+        sub_decisions="heuristic",
+        weights=DISTILL_NET,
+        note="#122 distilled network (seed 25), raw argmax, heuristic sub-decisions",
+    ),
+    Player(
+        "network3_heur",
+        "network",
+        sub_decisions="heuristic",
+        weights=DISTILL_NET3,
+        note="#122 Stage 3 iteration-1 network (seed 28), raw argmax, heuristic "
+        "sub-decisions",
+    ),
+    Player(
+        "network3_it2_heur",
+        "network",
+        sub_decisions="heuristic",
+        weights=DISTILL_NET3_IT2,
+        note="#122 Stage 3 iteration-2 network (seed 31), raw argmax, heuristic "
+        "sub-decisions",
+    ),
+    Player(
+        "guided50_heur",
+        "guided",
+        sub_decisions="heuristic",
+        weights=DISTILL_NET,
+        iterations=50,
+        note="#122 Stage 2 guided search with network seed 25, 50 iterations, "
+        "heuristic sub-decisions",
     ),
 )
 DEFAULT_PLAYERS = (
@@ -507,7 +605,10 @@ def _record_stats(policy) -> dict | None:
         "rollout_truncations",
         "search_seconds",
     )
-    return {k: stats.get(k, 0) for k in keep}
+    out = {k: stats.get(k, 0) for k in keep}
+    if "network_calls" in stats:  # network and guided-search players
+        out["network_calls"] = stats["network_calls"]
+    return out
 
 
 def play_one(a: Player, b: Player, condition: str, block, index: int) -> dict:

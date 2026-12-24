@@ -1,0 +1,93 @@
+{
+ "track": "search_distillation_stage3",
+ "pilot_blocks": [
+  20,
+  21
+ ],
+ "games_per_kind_per_condition": 16,
+ "data": {
+  "games": 320,
+  "aborted": 0,
+  "engine_crashes": 0,
+  "draws": 0,
+  "truncated": 0,
+  "decisions": 11609,
+  "searches": 11609,
+  "verified_searches": 11609,
+  "contamination": 0,
+  "known_opponent_cards_kept": 0,
+  "network_calls": 801214,
+  "seconds_per_search": 0.9871278009749472,
+  "by_kind": {
+   "dagger_selfplay": {
+    "games": 80,
+    "decisions_per_game": 45.7125,
+    "seconds_per_game": 45.59808459829874
+   },
+   "dagger_vs_snapshot": {
+    "games": 80,
+    "decisions_per_game": 23.525,
+    "seconds_per_game": 24.811169700663232
+   },
+   "exit_selfplay": {
+    "games": 80,
+    "decisions_per_game": 50.2875,
+    "seconds_per_game": 50.74372532037451
+   },
+   "exit_vs_snapshot": {
+    "games": 80,
+    "decisions_per_game": 25.5875,
+    "seconds_per_game": 24.832558554236858
+   }
+  },
+  "dagger_agreement": {
+   "decisions": 5539,
+   "agree": 3473,
+   "rate": 0.6270084852861527
+  }
+ },
+ "dataset": {
+  "sha256": "d58518c6c1e266cd47b30ef548ebcc13391fc470ae67d94d0c300705866e85ab",
+  "decisions": 11609,
+  "games": 320,
+  "record_replays_failed": {}
+ },
+ "outcome_mean": 0.638642430305481,
+ "value_targets": {
+  "root": {
+   "val_outcome_bce": 0.45370224118232727,
+   "val_value_acc": 0.7628398537635803,
+   "val_policy_ce": 0.836518163767466,
+   "val_top1": 0.6238670694864048,
+   "label_outcome_bce": 0.4372473955154419,
+   "label_mean": 0.5622226595878601
+  },
+  "chosen_q": {
+   "val_outcome_bce": 0.4444562494754791,
+   "val_value_acc": 0.7651057243347168,
+   "val_policy_ce": 0.8480731814289381,
+   "val_top1": 0.6231117824773413,
+   "label_outcome_bce": 0.42242759466171265,
+   "label_mean": 0.5951590538024902
+  }
+ },
+ "rule": "lower val outcome BCE; within 0.002 keep root",
+ "value_target": "chosen_q",
+ "replay": {
+  "pythonhashseeds": [
+   "0",
+   "2"
+  ],
+  "files": 2,
+  "all_match": true,
+  "checked": {
+   "eval_games": 0,
+   "search_games": 0,
+   "data_games": 8,
+   "checkpoints": 0
+  },
+  "pass": true
+ },
+ "commit": "4db1c820798fcce14cbbf1e07c03f008f219e5ac",
+ "workers": 12
+}

@@ -9,6 +9,10 @@ one focused extension. It was played on the **development block**
 [held-out rule](benchmark-ladder.md#claims-come-from-the-held-out-block): the
 `heldout` block has not been opened.
 
+> **Update (2026-12-24): the `heldout` block has since been opened** for the
+> #122 Stage 3 re-rating; see [the held-out table](#held-out-table-122-stage-3)
+> at the end. The dev-block record above and below is unchanged.
+
 * **Order:** `ismcts50` > `snapshot_det` > `bd_init` > `random` holds in the
   ratings (+504 > +448 > +363 > 0 Elo; bootstrap P(ordered) 0.993, 1.000,
   1.000).
@@ -242,3 +246,68 @@ players; the main table above carries those checks.
   the snapshot; those are one registry line and one command each.
 * Small samples for the search rows; the pairing extension above shows how much
   a few hundred games change the picture.
+
+## Held-out table (#122 Stage 3)
+
+**The first claim-eligible table:** block `heldout` (id 1), 12 players, 14,300
+games. It was played after the #122 Stage 3 networks were frozen, as
+pre-registered in
+[phase-distill3-protocol.md §7](phase-distill3-protocol.md#7-ladder-re-rating-120-the-first-use-of-its-heldout-block).
+The analysis is in
+[phase-distill3-results.md §6](phase-distill3-results.md#6-ladder-re-rating-120-held-out-block).
+
+* **Run:**
+  * Commit `4ffe43e`, from a clean detached checkout; `PYTHONHASHSEED=0`,
+    12 workers.
+  * 05:32–09:24 PST on 2026-12-24 (3 h 52 min), 44.4 h of summed game time
+    (the `--plan` estimate was 23.2 CPU-h).
+  * The default budget: 100 games per condition without a costly player,
+    8 with one. Seeds 201,000,000 + condition x 20,000 + game // 2.
+  * The command:
+
+    ```bash
+    PYTHONHASHSEED=0 PYTHONPATH=. SDL_VIDEODRIVER=dummy \
+      python -m crystalvision.simulation.learning.ladder --out runs/heldout \
+      --block heldout --workers 12 --players random bd_init snapshot_det \
+      snapshot_heur ismcts10 ismcts25 ismcts50 ismcts50_heur network_heur \
+      network3_heur network3_it2_heur guided50_heur
+    ```
+
+* **Recorded:**
+  [`benchmark-ladder-results/heldout-table.json`](benchmark-ladder-results/heldout-table.json).
+  `LADDER_SCHEMA` is 1 and `table_dirty` is false.
+* **Checks:**
+  * Calibration passes: the mirrors score 0.472–0.512, all within their CIs.
+  * The order `ismcts50` > `snapshot_det` > `bd_init` > `random` passes,
+    with P(ordered) 0.970, 1.000 and 1.000. The direct `ismcts50` v
+    `snapshot_det` score is 21/40, unresolved at 40 games, as on dev.
+  * No significant 3-cycles.
+  * Safety: 0 aborted, 0 truncated, 0 draws; 52,747/52,747 searches
+    verified (10,434 of them by the guided player), 0 contaminated.
+
+| Rank | Player | Rating | CI95 | Games |
+| --- | --- | --- | --- | --- |
+| 1 | `network3_it2_heur` | +910 | [+878, +947] | 3200 |
+| 2 | `guided50_heur` | +880 | [+830, +936] | 440 |
+| 3 | `network3_heur` | +831 | [+800, +868] | 3200 |
+| 4 | `network_heur` | +733 | [+705, +769] | 3200 |
+| 5 | `ismcts50_heur` | +664 | [+622, +711] | 440 |
+| 6 | `snapshot_heur` | +535 | [+508, +568] | 3200 |
+| 7 | `ismcts50` | +485 | [+439, +533] | 440 |
+| 8 | `snapshot_det` | +443 | [+412, +478] | 3200 |
+| 9 | `ismcts25` | +402 | [+353, +452] | 440 |
+| 10 | `bd_init` | +358 | [+327, +390] | 3200 |
+| 11 | `ismcts10` | +346 | [+298, +394] | 440 |
+| 12 | `random` | +0 | [+0, +0] | 3200 |
+
+* **Rows shared with the dev table agree within their CIs** (dev ratings in
+  brackets): `snapshot_heur` +535 [+536], `ismcts50` +485 [+504],
+  `snapshot_det` +443 [+448], `ismcts25` +402 [+428], `bd_init` +358 [+363],
+  `ismcts10` +346 [+305].
+* **Heuristic sub-decisions lift the search too:** `ismcts50_heur` beats
+  `ismcts50` 26/40 = 0.650 [0.495, 0.779] and is rated +179 above it.
+* **The #122 networks are the strongest cheap players.** Each costs about
+  0.3 s per game against 20–30 s for a search row.
+  * `network_heur` beats `snapshot_heur` 0.770 [0.731, 0.805].
+  * Each Stage 3 iteration beats its predecessor head to head: 0.634
+    [0.591, 0.675], then 0.606 [0.563, 0.648].
