@@ -444,6 +444,14 @@ cheaper teacher than ISMCTS50. One Stage 3 round would therefore be the
 natural next experiment, under a new pre-registration with fresh seeds (28
 or later) that discloses this run.
 
+> **Update: Stage 3 has since been run** under its own pre-registration
+> ([phase-distill3-protocol.md](phase-distill3-protocol.md), fresh seeds
+> 28–33, a fresh held-out block). Results:
+> [phase-distill3-results.md](phase-distill3-results.md). There,
+> `network_heur` got its first ladder rating, on the held-out block:
+> +733 Elo [+705, +769], above `ismcts50_heur` (+664) and `snapshot_heur`
+> (+535). The record above is unchanged.
+
 **Recommendation.**
 
 - Use `network_heur` (or the seed-25 checkpoint) as the fast strong baseline

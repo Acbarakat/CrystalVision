@@ -404,7 +404,7 @@ held-out seed block: [benchmark-ladder.md](benchmark-ladder.md).
 
 ### Search distillation: policy/value network (issue #122)
 
-Expert Iteration, Stage 1 and 2. The modules live in
+Expert Iteration, Stages 1–3. The modules live in
 `crystalvision/simulation/learning/`:
 
 - `encoder.py` (numpy only): a seat-safe encoding of one decision. It has
@@ -420,16 +420,25 @@ Expert Iteration, Stage 1 and 2. The modules live in
   thread, deterministic).
 - `distill.py`: teacher games (SO-ISMCTS self-play and against the snapshot,
   heuristic sub-decisions, `GameRecorder` attached), dataset building with
-  replay checks and hashes, and GPU training.
+  replay checks and hashes, and GPU training. Stage 3 adds two opt-in task
+  fields: a guided teacher (the Stage 2 search, its network's hash checked)
+  and a DAgger roll-in (the network plays, the teacher labels the states it
+  reaches; its search is verified to leave the game unchanged), plus a
+  chosen-move Q value target (`chosen_q`).
 - `guided.py`: `GuidedISMCTSPolicy`, SO-ISMCTS with network priors (PUCT), the
   network value at leaves instead of a rollout, and Gumbel sequential halving
   at the root.
-- `phase_distill.py`: the pre-registered runner (data, encode, train,
-  baselines, eval, search, replay, analyze).
+- `phase_distill.py`: the pre-registered Stage 1/2 runner (data, encode,
+  train, baselines, eval, search, replay, analyze).
+- `phase_distill3.py`: the pre-registered Stage 3 runner (iteration / DAgger):
+  the dev-block pilot, ExIt and DAgger data blocks with the guided expert,
+  training on fresh seeds, a fresh held-out block, the guided arms, replays,
+  the analysis and the stop rule (iteration 2 only if iteration 1 passed).
 
 `torch` is optional (Poetry group `torch`). Without it everything imports, the
 encoder works, and the network tests skip. The ladder has a `network` player
-kind for checkpoints in `learning/weights/`.
+kind for checkpoints in `learning/weights/`, and a `guided` kind for the
+guided search with such a checkpoint (`guided50_heur`).
 
 ```bash
 # Raw network against the committed snapshot, heuristic sub-decisions:
@@ -437,8 +446,10 @@ poetry run python -m crystalvision.simulation.learning.ladder --out runs/ladder 
     --players network_heur snapshot_heur
 ```
 
-Protocol: [phase-distill-protocol.md](phase-distill-protocol.md). Results:
-[phase-distill-results.md](phase-distill-results.md).
+Protocols: [phase-distill-protocol.md](phase-distill-protocol.md) (Stages 1
+and 2) and [phase-distill3-protocol.md](phase-distill3-protocol.md) (Stage 3).
+Results: [phase-distill-results.md](phase-distill-results.md) (Stages 1 and 2)
+and [phase-distill3-results.md](phase-distill3-results.md) (Stage 3).
 
 ### Visibility: reveal modes forget / persist / all (issue #19)
 

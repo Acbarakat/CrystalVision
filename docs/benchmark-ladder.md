@@ -44,6 +44,7 @@ weights file or a changed iteration count is a new player.
 | `ismcts10` / `ismcts25` / `ismcts50` | SO-ISMCTS, c 0.7, random rollouts, `reveal=forget`, `verify=True`, `early_stop=True` | deterministic / random | yes |
 | `random_heur`, `bd_init_heur`, `ismcts50_heur`, `ismcts100` | variants for #119 / deeper search | as named | no (register-only) |
 | `network_heur` | #122 distilled policy/value network, seed 25 (`distill_net_seed25.pt` + `.json` sidecar), raw argmax over legal actions, CPU, one thread, deterministic; needs `torch` | heuristic / heuristic | no (register-only) |
+| `network3_heur` / `network3_it2_heur` | #122 Stage 3 networks: iteration 1 seed 28 (`distill_net_stage3_seed28.pt`) and iteration 2 seed 31 (`distill_net_stage3_seed31.pt`), trained on guided-search ExIt + DAgger labels; raw argmax as `network_heur` | heuristic / heuristic | no (register-only) |
 | `guided50_heur` | #122 Stage 2 network-guided SO-ISMCTS (`guided` kind) with the seed-25 network: PUCT priors (c_puct 1.25), network leaf values, Gumbel root (m 16), 50 iterations, `reveal=forget`, `verify=True`; its search constants enter its version hash; needs `torch` | heuristic / heuristic | no (register-only) |
 
 `random`, `bd_init`, `snapshot_det` and `snapshot_heur` also play a **mirror**
