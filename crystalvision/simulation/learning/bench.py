@@ -4,6 +4,7 @@
     python -m crystalvision.simulation.learning.bench time --out runs/bench.json
     python -m crystalvision.simulation.learning.bench loops
     python -m crystalvision.simulation.learning.bench many --counts 1 10 100
+    python -m crystalvision.simulation.learning.bench many --counts 100 --processes 4
     python -m crystalvision.simulation.learning.bench pool --workers 12
     python -m crystalvision.simulation.learning.bench trace --out new.jsonl
     python -m crystalvision.simulation.learning.bench compare base.jsonl new.jsonl
@@ -15,6 +16,7 @@
   and pygame frames.
 * ``many`` keeps N games alive in one process and steps them in turn (the
   hosted-server shape, issue #23): throughput and memory per live game.
+  ``--processes P`` spreads them over P server processes.
 * ``pool`` plays a fixed ladder block with a process pool and reports wall time
   and the peak memory of the whole process tree. The total is the sum of PSS
   (proportional set size), so pages shared between workers count once.
@@ -39,6 +41,7 @@ import resource
 import sys
 import threading
 import time
+import tracemalloc
 from argparse import ArgumentParser
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
@@ -368,45 +371,112 @@ def _uss_mb() -> float:
     return _smaps(os.getpid()).get("uss", 0.0)
 
 
-def many_workload(count: int, steps_per_game: int = 60) -> dict:
-    """``count`` live games in this process, stepped in turn (random moves)."""
+def many_workload(
+    count: int, steps_per_game: int = 60, first: int = 0, traced: bool = False
+) -> dict:
+    """``count`` live games in this process, stepped in turn (random moves).
+
+    ``traced`` measures the Python memory of the live games with tracemalloc
+    instead of the speed, which tracing would distort.
+    """
     warm_up()
+    base = ladder.LADDER_SPACE + BENCH_BLOCK * 1_000_000 + 950_000 + first
+    envs, policies = [], []
+
+    def create() -> None:
+        for i in range(count):
+            decks, pair, _label = ext.game_decks("starter_mix", base + i, i)
+            env = FFTCGAECEnv(
+                [decks[pair[0]], decks[pair[1]]],
+                seed=base + i,
+                action_mode="base",
+                selectors=SeededSelectors(base + i),
+            )
+            env.reset(seed=base + i)
+            envs.append(env)
+            policies.append([RandomPolicy(2 * i), RandomPolicy(2 * i + 1)])
+
+    def play() -> int:
+        steps = 0
+        for _ in range(steps_per_game):
+            for env, pair_ in zip(envs, policies):
+                if env.game.over:
+                    continue
+                seat = env.possible_agents.index(env.agent_selection)
+                env.step(pair_[seat].choose_index(env, seat))
+                steps += 1
+        return steps
+
+    if traced:
+        # A few games first, so caches shared by all games are not counted.
+        create()
+        play()
+        del envs[:], policies[:]
+        gc.collect()
+        tracemalloc.start()
+        before = tracemalloc.get_traced_memory()[0]
+        create()
+        gc.collect()
+        created = tracemalloc.get_traced_memory()[0] - before
+        play()
+        gc.collect()
+        played = tracemalloc.get_traced_memory()[0] - before
+        tracemalloc.stop()
+        return {
+            "new_game_kb": created / 1024 / count,
+            "live_game_kb": played / 1024 / count,
+        }
     gc.collect()
     before = _uss_mb()
-    base = ladder.LADDER_SPACE + BENCH_BLOCK * 1_000_000 + 950_000
     start = time.perf_counter()
-    envs, policies = [], []
-    for i in range(count):
-        decks, pair, _label = ext.game_decks("starter_mix", base + i, i)
-        env = FFTCGAECEnv(
-            [decks[pair[0]], decks[pair[1]]],
-            seed=base + i,
-            action_mode="base",
-            selectors=SeededSelectors(base + i),
-        )
-        env.reset(seed=base + i)
-        envs.append(env)
-        policies.append([RandomPolicy(2 * i), RandomPolicy(2 * i + 1)])
+    create()
     created = time.perf_counter() - start
-    steps = 0
     start = time.perf_counter()
-    for _ in range(steps_per_game):
-        for env, pair_ in zip(envs, policies):
-            if env.game.over:
-                continue
-            seat = env.possible_agents.index(env.agent_selection)
-            env.step(pair_[seat].choose_index(env, seat))
-            steps += 1
+    steps = play()
     seconds = time.perf_counter() - start
     after = _uss_mb()
     return {
         "live_games": count,
         "create_ms_per_game": 1000 * created / count,
         "steps": steps,
+        "seconds": seconds,
         "steps_per_second": steps / seconds,
         "process_uss_mb": after,
         "mb_per_game": (after - before) / count,
         "logs": _sha([_sha(env.game.state.log) for env in envs]),
+    }
+
+
+def _server_pool(workers: int):
+    """The package's own game pool; a plain one in checkouts without it."""
+    try:
+        from crystalvision.simulation.learning.pool import game_pool
+    except ImportError:
+        return ProcessPoolExecutor(workers, initializer=warm_up)
+    return game_pool(workers)
+
+
+def many_processes(count: int, processes: int, steps_per_game: int = 60) -> dict:
+    """``count`` live games spread over ``processes`` server processes."""
+    share = count // processes
+    if share < 1:
+        raise ValueError("need at least one game per process")
+    sampler = MemorySampler(interval=0.1)
+    with _server_pool(processes) as pool:
+        sampler.start()
+        jobs = [
+            pool.submit(many_workload, share, steps_per_game, share * i)
+            for i in range(processes)
+        ]
+        rows = [job.result() for job in jobs]
+        memory = sampler.stop()
+    return {
+        "live_games": share * processes,
+        "processes": processes,
+        "steps": sum(row["steps"] for row in rows),
+        "steps_per_second": sum(row["steps_per_second"] for row in rows),
+        "logs": _sha([row["logs"] for row in rows]),
+        **memory,
     }
 
 
@@ -552,6 +622,7 @@ def build_parser() -> ArgumentParser:
     p = sub.add_parser("many")
     p.add_argument("--counts", type=int, nargs="+", default=[1, 10, 100])
     p.add_argument("--steps", type=int, default=60, help="steps per game")
+    p.add_argument("--processes", type=int, default=1, help="server processes")
     p.add_argument("--out", type=Path, default=None)
     p = sub.add_parser("pool")
     p.add_argument("--players", nargs="+", default=["random", "snapshot_det"])
@@ -585,13 +656,19 @@ def main(argv=None) -> int:
         if args.command == "loops":
             result = loops_workload(args.games)
         else:
-            # A fresh process per count, so the memory of one does not count
-            # for the next.
             result = []
             for count in args.counts:
-                with ProcessPoolExecutor(1) as pool:
-                    job = pool.submit(many_workload, count, args.steps)
-                    result.append(job.result())
+                if args.processes > 1:
+                    result.append(many_processes(count, args.processes, args.steps))
+                    continue
+                # A fresh process per count, so the memory of one does not
+                # count for the next.
+                row = {}
+                for traced in (False, True):
+                    with ProcessPoolExecutor(1) as pool:
+                        job = pool.submit(many_workload, count, args.steps, 0, traced)
+                        row.update(job.result())
+                result.append(row)
         body = json.dumps({args.command: result, "provenance": _provenance()}, indent=1)
         print(body)
         if args.out:

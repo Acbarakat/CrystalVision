@@ -482,6 +482,10 @@ _SIMPLE_COPIERS: dict[type, Any] = {
 _DEPTH = 0
 
 
+def _itself(value: Any, _memo: dict) -> Any:
+    return value
+
+
 @contextmanager
 def _clone_dispatch():
     """Temporarily teach ``copy.deepcopy`` the overrides above."""
@@ -492,7 +496,7 @@ def _clone_dispatch():
     saved = {key: table.get(key) for key in keys} if _DEPTH == 0 else {}
     if _DEPTH == 0:
         table[types.FunctionType] = _copy_function
-        table[Card] = copy._deepcopy_atomic
+        table[Card] = _itself
         # Exact type: a subclass keeps the default path (its own reduce).
         table[random.Random] = _copy_random
         for lua_type in lua_types:
@@ -520,9 +524,6 @@ def clone(obj: Any, memo: dict | None = None) -> Any:
     return _copy(obj, {} if memo is None else memo)
 
 
-# ----------------------------------------------------------------------
-# Fingerprint
-# ----------------------------------------------------------------------
 def discard(game: Any) -> None:
     """Take apart a finished copy of a game, so its memory is freed at once.
 
@@ -539,6 +540,9 @@ def discard(game: Any) -> None:
         part.__dict__.clear()
 
 
+# ----------------------------------------------------------------------
+# Fingerprint
+# ----------------------------------------------------------------------
 _PLAIN = frozenset(_ATOMIC)
 _PERMANENT_FIELDS = tuple(f.name for f in dataclasses.fields(Permanent))
 _permanent_values = attrgetter(*_PERMANENT_FIELDS)
