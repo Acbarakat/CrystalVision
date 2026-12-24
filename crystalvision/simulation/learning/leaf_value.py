@@ -41,7 +41,6 @@ import platform
 import sys
 import time
 from argparse import ArgumentParser
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -49,6 +48,7 @@ import numpy as np
 from . import extended as ext
 from . import ismcts_v2 as v2
 from . import phase2g as g
+from .pool import game_pool
 
 LEAF_SPACE = 520_000_000
 CONDITION_STRIDE = 100_000
@@ -144,11 +144,8 @@ def generate(games: int, snapshot_w, workers: int) -> list[dict]:
         for start in range(0, games, 50):
             ks = list(range(start, min(games, start + 50)))
             tasks.append((condition, ks, list(map(float, snapshot_w))))
-    if workers <= 0:
-        batches = [_play_batch(t) for t in tasks]
-    else:
-        with ProcessPoolExecutor(workers) as pool:
-            batches = list(pool.map(_play_batch, tasks))
+    with game_pool(workers) as pool:
+        batches = list(pool.map(_play_batch, tasks))
     return [game for batch in batches for game in batch]
 
 

@@ -72,7 +72,6 @@ from . import phase2g as g
 from .harness import sub_decisions_record
 from .phase_ismcts import (
     _append,
-    _executor,
     _pooled,
     _stat,
     gate,
@@ -80,6 +79,7 @@ from .phase_ismcts import (
     replay_evidence,
     summarize_games,
 )
+from .pool import game_pool
 
 TRACK = "ismcts_v2"
 ISSUE = 121
@@ -381,7 +381,7 @@ def run_games(args, snapshot_w) -> None:
     total = len(todo)
     print(f"games: {total} to play", flush=True)
     start = time.perf_counter()
-    with _executor(
+    with game_pool(
         args.workers,
         initializer=_init_worker,
         initargs=(snapshot_w.tolist(), TIME_ITERATIONS),
@@ -453,7 +453,7 @@ def replay_picks(args) -> list[dict]:
 
 def run_replay(args, snapshot_w) -> dict:
     picks = replay_picks(args)
-    with _executor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = [
             pool.submit(_replay_one, r, snapshot_w.tolist(), TIME_ITERATIONS)
             for r in picks
@@ -800,7 +800,7 @@ def run_calibration(args, snapshot_w) -> dict:
     out = {"pilot_space": PILOT_SPACE, "games": args.calibration_games}
 
     def play(tasks, time_iterations):
-        with _executor(
+        with game_pool(
             args.workers,
             initializer=_init_worker,
             initargs=(snapshot_w.tolist(), time_iterations),

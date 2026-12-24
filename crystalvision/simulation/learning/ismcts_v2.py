@@ -227,7 +227,7 @@ class EpsilonGreedyLinearPolicy:
         if self.rng.random() < self.epsilon:
             return self.rng.randrange(len(actions))
         feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
-        q = np.stack([feats.phi(a) for a in actions]) @ self.weights
+        q = feats.phis(actions) @ self.weights
         best = np.flatnonzero(q >= q.max() - 1e-12)
         return int(best[self.rng.randrange(len(best))])
 
