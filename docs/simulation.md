@@ -402,6 +402,44 @@ and per-condition splits, mirror calibration and the verified-order check. How
 to run it, add a player, its cost, and the rule that claims come from the
 held-out seed block: [benchmark-ladder.md](benchmark-ladder.md).
 
+### Search distillation: policy/value network (issue #122)
+
+Expert Iteration, Stage 1 and 2. The modules live in
+`crystalvision/simulation/learning/`:
+
+- `encoder.py` (numpy only): a seat-safe encoding of one decision. It has
+  entities (own Hand, both fields, the stack), pooled zones (own remaining
+  deck as a multiset, Break, Damage and Removed zones), scalars, and the legal
+  actions as pointers into the entities. Card features come from the card
+  database (type, cost, power, Elements, keywords, hashed Job and Category,
+  text tags, target polarity), never a card ID. The encoding is invariant to
+  every card the seat cannot see; a test redeals hidden cards to check it.
+- `network.py` (needs `torch`): a small set transformer with an action-scoring
+  head and a P(win) value head, checkpoints (`.pt` state_dict + `.json`
+  sidecar with hashes) and `NetworkPolicy`, the raw argmax policy (CPU, one
+  thread, deterministic).
+- `distill.py`: teacher games (SO-ISMCTS self-play and against the snapshot,
+  heuristic sub-decisions, `GameRecorder` attached), dataset building with
+  replay checks and hashes, and GPU training.
+- `guided.py`: `GuidedISMCTSPolicy`, SO-ISMCTS with network priors (PUCT), the
+  network value at leaves instead of a rollout, and Gumbel sequential halving
+  at the root.
+- `phase_distill.py`: the pre-registered runner (data, encode, train,
+  baselines, eval, search, replay, analyze).
+
+`torch` is optional (Poetry group `torch`). Without it everything imports, the
+encoder works, and the network tests skip. The ladder has a `network` player
+kind for checkpoints in `learning/weights/`.
+
+```bash
+# Raw network against the committed snapshot, heuristic sub-decisions:
+poetry run python -m crystalvision.simulation.learning.ladder --out runs/ladder \
+    --players network_heur snapshot_heur
+```
+
+Protocol: [phase-distill-protocol.md](phase-distill-protocol.md). Results:
+[phase-distill-results.md](phase-distill-results.md).
+
 ### Visibility: reveal modes forget / persist / all (issue #19)
 
 Every board surface draws for one `viewer` (a seat index) in one reveal

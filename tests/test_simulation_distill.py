@@ -483,6 +483,22 @@ def test_ladder_network_player_builds_and_plays(torch_net, tmp_path, monkeypatch
     ladder._network_evaluator.cache_clear()
 
 
+def test_registered_network_player_uses_the_committed_checkpoint(torch_net):
+    net, _model = torch_net
+    player = ladder.REGISTRY["network_heur"]
+    assert player.kind == "network" and player.sub_decisions == "heuristic"
+    assert player.weights == ladder.DISTILL_NET
+    assert player.id not in ladder.DEFAULT_PLAYERS
+    _model, sidecar = net.load_checkpoint(ladder.WEIGHTS / player.weights)
+    assert sidecar["seed"] == 25 and sidecar["sub_decisions"] == "heuristic"
+    assert sidecar["weights_sha256"] == player.weights_sha256
+    ladder._network_evaluator.cache_clear()
+    policy = ladder.make_policy(player, 1)
+    env, seat = _decision("same_FFXIII", TEST_SPACE + 6, 20)
+    assert 0 <= policy.choose_index(env, seat) < len(env.legal_actions)
+    ladder._network_evaluator.cache_clear()
+
+
 def test_training_lowers_the_loss_on_a_tiny_dataset(torch_net, tiny_games):
     net, _model = torch_net
     records, _out = tiny_games

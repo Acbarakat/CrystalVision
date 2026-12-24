@@ -58,6 +58,7 @@ LADDER_SCHEMA = 1
 WEIGHTS = Path(__file__).parent / "weights"
 BD_INIT = "phase0_linear_q_select.json"
 SNAPSHOT = "phase1_cards_random_opus1_select.json"
+DISTILL_NET = "distill_net_seed25.pt"  # #122 Stage 1 network, seed 25
 
 # Seed spaces. The ladder's lies far above every recorded one: training 0,
 # checkpoint 7,000,000, held-out 9,000,000, the ISMCTS dress rehearsal
@@ -323,6 +324,13 @@ REGISTRY: dict[str, Player] = _registry(
         sub_decisions="heuristic",
         iterations=50,
         note="SO-ISMCTS, 50 iterations, heuristic sub-decisions",
+    ),
+    Player(
+        "network_heur",
+        "network",
+        sub_decisions="heuristic",
+        weights=DISTILL_NET,
+        note="#122 distilled network (seed 25), raw argmax, heuristic sub-decisions",
     ),
 )
 DEFAULT_PLAYERS = (

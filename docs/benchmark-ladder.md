@@ -43,6 +43,7 @@ weights file or a changed iteration count is a new player.
 | `snapshot_heur` | the same snapshot | heuristic / heuristic | yes |
 | `ismcts10` / `ismcts25` / `ismcts50` | SO-ISMCTS, c 0.7, random rollouts, `reveal=forget`, `verify=True`, `early_stop=True` | deterministic / random | yes |
 | `random_heur`, `bd_init_heur`, `ismcts50_heur`, `ismcts100` | variants for #119 / deeper search | as named | no (register-only) |
+| `network_heur` | #122 distilled policy/value network, seed 25 (`distill_net_seed25.pt` + `.json` sidecar), raw argmax over legal actions, CPU, one thread, deterministic; needs `torch` | heuristic / heuristic | no (register-only) |
 
 `random`, `bd_init`, `snapshot_det` and `snapshot_heur` also play a **mirror**
 (the player against itself) for calibration; ISMCTS rows do not (too costly).
