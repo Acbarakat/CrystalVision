@@ -35,7 +35,7 @@ import os
 import subprocess
 import time
 from argparse import ArgumentParser
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +52,7 @@ from .phase1_features import (
     phase1_feature_names,
 )
 from .policies import RandomPolicy
+from .pool import game_pool
 from .trajectory import TrajectoryLogger
 
 CONDITIONS = ("same_FFVII", "same_FFXIII", "same_FFX", "starter_mix", "random_opus1")
@@ -133,7 +134,7 @@ class Phase1LinearQAgent(CardTrackingMixin, LinearQAgent):
 
     def q_values(self, env, seat, avg_weights=None):
         feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
-        phis = np.stack([feats.phi(a) for a in env.legal_actions])
+        phis = feats.phis(env.legal_actions)
         weights = avg_weights if avg_weights is not None else self.w
         return phis, phis @ weights
 
@@ -636,7 +637,7 @@ def main(argv=None) -> int:
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     (args.out / "run_meta.json").write_text(json.dumps(meta, indent=1))
-    with ProcessPoolExecutor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = {
             pool.submit(job, cond, arm, seed, phase0_w.tolist(), args_dict): (
                 cond,

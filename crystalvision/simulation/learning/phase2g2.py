@@ -27,7 +27,7 @@ import json
 import os
 import time
 from argparse import ArgumentParser, BooleanOptionalAction
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 
 import numpy as np
@@ -36,6 +36,7 @@ from . import extended as ext
 from . import phase1 as p1
 from . import phase2g as g
 from .harness import sub_decisions_record, wilson
+from .pool import game_pool
 
 CONDITIONS = g.CONDITIONS
 ARMS = g.ARMS
@@ -748,7 +749,7 @@ def main(argv=None) -> int:
             f"pass_gate={diagnostic['pass_gate']}",
             flush=True,
         )
-    with ProcessPoolExecutor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = {
             pool.submit(
                 job,

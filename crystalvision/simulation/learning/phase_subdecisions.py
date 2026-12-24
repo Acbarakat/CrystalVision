@@ -17,12 +17,12 @@ import math
 import os
 import time
 from argparse import ArgumentParser
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from . import extended as ext
 from . import phase2g as g
 from .harness import wilson
+from .pool import game_pool
 
 CONDITIONS = ("starter_mix", "random_opus1", "same_FFVII", "same_FFX", "same_FFXIII")
 POLICIES = ("random", "snapshot")
@@ -131,7 +131,7 @@ def run(
     cells: dict[tuple, dict[int, dict]] = {}
     tasks = list(_tasks(policies, conditions, arms, games, chunk))
     start = time.perf_counter()
-    with ProcessPoolExecutor(workers) as pool:
+    with game_pool(workers) as pool:
         for done, part in enumerate(pool.map(play_cell, tasks), 1):
             cell = cells.setdefault(
                 (part["policy"], part["condition"], part["arm"]), {}

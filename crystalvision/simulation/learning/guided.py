@@ -40,7 +40,7 @@ import time
 import numpy as np
 
 from . import encoder as enc
-from ..engine.clone import fingerprint
+from ..engine.clone import discard, fingerprint
 from .ismcts import ISMCTSPolicy, _get_registry, _unique_keys, action_key
 
 ROOT_MODES = ("gumbel", "puct")
@@ -203,6 +203,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
                     child.visits += 1
                     child.reward += 0.5 if winner is None else float(winner == seat)
                 self.stats["sim_steps"] += steps
+                discard(game)
                 return
             self.stats["rollout_truncations"] += 1
             leaf = (0.5, 0)
@@ -211,6 +212,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
             child.visits += 1
             child.reward += value if seat == leaf_seat else 1.0 - value
         self.stats["sim_steps"] += steps
+        discard(game)
 
     # ------------------------------------------------------------------
     def _search(self, env, seat: int) -> int:

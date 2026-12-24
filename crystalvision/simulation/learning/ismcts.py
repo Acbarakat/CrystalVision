@@ -59,7 +59,8 @@ import time
 
 from ..engine.actions import PlayCard
 from ..engine.agents import RandomAgent
-from ..engine.clone import clone, fingerprint
+from ..engine.clone import clone, discard, fingerprint
+from ..engine.memory import fewer_gc_passes
 from ..envs.pettingzoo import DiscardOne, SeededSelectors
 from .policies import RandomPolicy
 
@@ -237,7 +238,8 @@ class ISMCTSPolicy:
         return None
 
     def choose_index(self, env, seat: int) -> int:
-        index = self._search(env, seat)
+        with fewer_gc_passes():
+            index = self._search(env, seat)
         choice = card_choice(env, env.legal_actions[index])
         if choice is not None:
             counts = self.card_log[choice[0]]
@@ -303,6 +305,8 @@ class ISMCTSPolicy:
     # ------------------------------------------------------------------
     def _simulation_env(self, env, observer: int, rng: random.Random):
         sim = clone(env, {id(env.game.state.log): []})
+        # Every simulated action comes from the copy's own legal actions.
+        sim.trusted = True
         kept = determinize(sim.game, observer, rng, self.reveal_mode)
         self.stats["known_opponent_cards_kept"] += kept
         sim.game.rng = random.Random(rng.getrandbits(64))
@@ -381,3 +385,4 @@ class ISMCTSPolicy:
         for child, seat in path:
             child.visits += 1
             child.reward += 0.5 if winner is None else float(winner == seat)
+        discard(game)

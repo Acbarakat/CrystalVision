@@ -7,7 +7,7 @@ from typing import Sequence
 
 from dataclasses import replace
 
-from .actions import Action, Block, DiscardToHandLimit, PlayCard
+from .actions import Action, Block, DiscardToHandLimit, Payment, PlayCard
 from .abilities import ActivateAbility
 from .state import Phase, Step
 
@@ -79,10 +79,10 @@ class RandomAgent:
 
     def choose_payment(self, game, action: PlayCard | ActivateAbility):
         """Choose one explicit legal source/declaration/payment combination."""
-        options = game.payment_options_for_action(action)
-        if not options:
+        rows = game.payment_rows_for_action(action)
+        if not rows:
             raise ValueError(f"No legal payment available for {action!r}")
-        return replace(action, payment=self.rng.choice(options))
+        return replace(action, payment=Payment(*self.rng.choice(rows)))
 
     def choose_mulligan(self, game, player_index: int) -> bool:
         """Mulligan a hand with no zero-cost play, without seeing another hand."""

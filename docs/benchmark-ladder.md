@@ -169,6 +169,10 @@ player under a loaded machine. An ISMCTS v ISMCTS game costs the sum of both
 seats (`ismcts25` v `ismcts50`: 160 s measured). `--plan` prints the estimate,
 so plan for roughly 1.5-2x on a shared box.
 
+Both columns predate #128. ISMCTS games now take about 0.4 times as long and
+guided games about 0.55 times ([speed.md](speed.md)), so `--plan`, which still
+prints the old figures, overestimates.
+
 Default budget (`--games 100 --search-games 8`, five conditions, seven
 players): 10 cheap pairings x 500 games (about 1 CPU-minute each) and 15
 ISMCTS pairings x 40 games. The estimate is 7.0 CPU-hours, dominated by

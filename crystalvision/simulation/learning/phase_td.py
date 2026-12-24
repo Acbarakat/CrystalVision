@@ -30,7 +30,7 @@ import json
 import os
 import time
 from argparse import ArgumentParser, BooleanOptionalAction
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +41,7 @@ from . import phase2g as g
 from . import phase2g2 as g2
 from ..envs.pettingzoo import SUB_DECISION_SPECS
 from .harness import sub_decisions_record, wilson
+from .pool import game_pool
 
 CONDITIONS = g.CONDITIONS
 ARMS = g.ARMS
@@ -729,7 +730,7 @@ def main(argv=None) -> int:
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     (args.out / "run_meta.json").write_text(json.dumps(meta, indent=1))
-    with ProcessPoolExecutor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = {}
         for cond in args.conditions:
             for arm in args.arms:

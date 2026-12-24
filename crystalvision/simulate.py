@@ -6,7 +6,7 @@ import secrets
 from argparse import ArgumentParser, BooleanOptionalAction
 from datetime import datetime, timezone
 
-from crystalvision.simulation.decks import load_deck
+from crystalvision.simulation.decks import load_deck_codes
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.heuristics import HeuristicPaymentAgent
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
@@ -364,11 +364,11 @@ def main(argv: list[str] | None = None) -> int:
     decks = []
     for name in args.decks if saved is None else ():
         try:
-            deck = load_deck(name)
+            deck = load_deck_codes(name)
         except FileNotFoundError:
             parser.error(f"Unknown deck: {name}")
         try:
-            decks.append(deck_cards(deck["code"].tolist(), database))
+            decks.append(deck_cards(deck, database))
         except KeyError as err:
             parser.error(f"Deck {name} references an unknown card: {err}")
 
