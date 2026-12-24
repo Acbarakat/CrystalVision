@@ -209,12 +209,15 @@ def greedy_eval_g(
     reveal,
     eval_opponent,
     snapshot_weights=None,
+    sub_decisions=None,
 ):
     """Frozen ``learner`` vs ``eval_opponent``, both seat orders.
 
     Same seed derivation as :func:`phase1.greedy_eval` (so schedules are
     paired across opponent kinds), plus per-match reporting and the
-    draws/truncated/length fields Phase 1 omits.
+    draws/truncated/length fields Phase 1 omits. ``sub_decisions`` (opt-in,
+    issue #119/#122) is passed to ``harness.play_game``; ``None`` keeps the
+    defaults every verified result used.
     """
     if reveal != "forget":
         raise ValueError("Option G is registered for reveal=forget only")
@@ -242,6 +245,7 @@ def greedy_eval_g(
                     seed=game_seed,
                     reveal_mode=reveal,
                     label=label,
+                    sub_decisions=sub_decisions,
                 )
                 if result is None:
                     continue
@@ -290,9 +294,11 @@ def run_schedule_g(
     snapshot_weights=None,
     logger=None,
     tag="",
+    sub_decisions=None,
 ):
     """Training schedule mirroring :func:`phase1.run_schedule`, with the
-    opponent chosen by ``train_opponent`` (seeded identically either way)."""
+    opponent chosen by ``train_opponent`` (seeded identically either way).
+    ``sub_decisions`` as in :func:`greedy_eval_g`."""
     if reveal != "forget":
         raise ValueError("Option G is registered for reveal=forget only")
     results = []
@@ -316,6 +322,7 @@ def run_schedule_g(
             logger=logger,
             game_id=f"phase2g-{condition}-{tag}-{seed}-{g}",
             label=label,
+            sub_decisions=sub_decisions,
         )
         row = {
             "went_first": first == learner_seat,
