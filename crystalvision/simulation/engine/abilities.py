@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Sequence, TypeAlias
 
 from .actions import Payment
 from .cards import Card, card_info
@@ -27,6 +27,7 @@ from .state import (
 if TYPE_CHECKING:
     from .rules import CpSources, Game
     from .scripting import LuaActivatedAbility
+    from .state import PlayerState
 
 try:
     from .scripting import get_registry as _get_registry
@@ -4744,6 +4745,15 @@ def _event_handlers(event_type: type) -> frozenset[str]:
     return frozenset(f"@{name}" for name in names)
 
 
+def _any_granted_trigger(player: PlayerState) -> bool:
+    """Whether another card gave one of ``player``'s cards an auto-ability."""
+    for zone in (player.forwards, player.backups, player.monsters):
+        for permanent in zone:
+            if permanent.granted_triggers:
+                return True
+    return False
+
+
 class AbilityResolver:
     """Collect triggers APNAP, push them, and resolve the stack LIFO.
 
@@ -4900,8 +4910,16 @@ class AbilityResolver:
         active = game.state.turn_player
         registry = _lua_registry()
         handlers = _event_handlers(type(event))
+        left_field = isinstance(event, CardLeftField)
         for player_index in (active, 1 - active):
             player = game.state.players[player_index]
+            if (
+                not left_field
+                and not TRIGGERED_ABILITIES
+                and field_index(player, registry).rows.keys().isdisjoint(handlers)
+                and not _any_granted_trigger(player)
+            ):
+                continue  # no card of this player reacts to such an event
             permanents: list[Permanent] = [
                 *player.forwards,
                 *player.backups,
@@ -4911,13 +4929,13 @@ class AbilityResolver:
             # zone-move ability (CR 11.5.4, 11.8.16); it is in the break
             # zone when its trigger is collected
             if (
-                isinstance(event, CardLeftField)
+                left_field
                 and event.source is not None
                 and player_index == event.player
                 and not any(candidate is event.source for candidate in permanents)
             ):
                 permanents = permanents + [event.source]
-            if isinstance(event, CardLeftField):
+            if left_field:
                 # A damage watcher broken in the same rule-process pass still
                 # sees this simultaneous zone move (CR 11.1.3 / 11.11.4).
                 for index, leaver in getattr(game, "rule_process_leavers", ()):
@@ -5217,26 +5235,21 @@ def activated_actions(
         controller = game.state.turn_player
     scopes = WINDOW_ABILITY_SCOPES.get(window, (window,))
     player = game.state.players[controller]
+    registry = _lua_registry()
+    if registry is not None and not ACTIVATED_ABILITIES:
+        # Most windows find no field card with an ability and end here.
+        activated = field_index(player, registry).activated
+        if not _any_granted_ability(player):
+            if not activated or abilities_locked(game, controller):
+                return []
+            return _printed_activations(game, controller, activated, scopes, sources)
     if abilities_locked(game, controller):
         return []
     # Only Python-defined abilities (ACTIVATED_ABILITIES, empty unless a test
     # or extension registers one) use these targets; skip the scan otherwise.
     targets = legal_targets(game, controller) if ACTIVATED_ABILITIES else ()
     actions: list[ActivateAbility] = []
-    registry = _lua_registry()
-    # Only cards whose script has an activated ability, unless a card was
-    # granted one or Python code defines some.
-    field: Iterable[tuple[str, int, Permanent]] = _field_sources(player)
-    if (
-        registry is not None
-        and not ACTIVATED_ABILITIES
-        and not any(source.granted_abilities for _, _, source in field)
-    ):
-        field = [entry[:3] for entry in field_index(player, registry).activated]
-    else:
-        field = _field_sources(player)
-
-    for zone, source_index, source in field:
+    for zone, source_index, source in _field_sources(player):
         if source.abilities_suppressed_turn == game.state.turn:
             continue
         excluded = source_index if zone == "backups" else None
@@ -5286,43 +5299,90 @@ def activated_actions(
             if lua_ability is not None:
                 offered.append((granted.action_id, lua_ability, granted.free))
         for action_id, lua_ability, free in offered:
-            if lua_ability.handler is None:
-                continue
-            if (lua_ability.window or None) not in scopes:
-                continue
-            if lua_ability.turn_only and controller != game.state.turn_player:
-                continue
-            if player.damage < lua_ability.min_controller_damage:
-                continue
-            if (
-                lua_ability.once_per_turn
-                and source.abilities_used_turn == game.state.turn
+            if lua_ability.handler is not None and _ability_usable(
+                game,
+                controller,
+                (zone, source_index, source),
+                lua_ability,
+                scopes,
+                sources,
+                free,
             ):
-                continue
-            if (
-                not free
-                and _character_cost_candidates(game, controller, source, lua_ability)
-                == ()
-            ):
-                continue
-            if (
-                not free
-                and lua_ability.dull_source
-                and (source.dull or not _may_use_dull_ability(game, source, zone))
-            ):
-                continue
-            # Paying is checked before the script's condition, which costs a
-            # call into Lua; both only read the game.
-            if not free and not game.ability_payable(
-                lua_ability, controller, zone, source_index, sources
-            ):
-                continue
-            if lua_ability.condition is not None:
-                condition_ctx = LuaEffectContext(game, controller, source)
-                if not lua_ability.condition(condition_ctx):
-                    continue
-            add_activation(action_id, None, None)
+                add_activation(action_id, None, None)
     return actions
+
+
+def _any_granted_ability(player: PlayerState) -> bool:
+    """Whether another card gave one of ``player``'s cards an ability."""
+    for zone in (player.forwards, player.backups, player.monsters):
+        for permanent in zone:
+            if permanent.granted_abilities:
+                return True
+    return False
+
+
+def _printed_activations(
+    game: Game,
+    controller: int,
+    activated: Sequence[tuple[str, int, Permanent, tuple[LuaActivatedAbility, ...]]],
+    scopes: tuple[str | None, ...],
+    sources: CpSources | None,
+) -> list[ActivateAbility]:
+    """:func:`activated_actions` for the abilities of the cards' own scripts
+    (:attr:`~.state.FieldIndex.activated`), the only ones in nearly every
+    game state."""
+    turn = game.state.turn
+    return [
+        ActivateAbility(
+            ability.id, PermanentRef(controller, zone, position), None, None
+        )
+        for zone, position, source, abilities in activated
+        if source.abilities_suppressed_turn != turn
+        for ability in abilities
+        if _ability_usable(
+            game, controller, (zone, position, source), ability, scopes, sources
+        )
+    ]
+
+
+def _ability_usable(
+    game: Game,
+    controller: int,
+    place: tuple[str, int, Permanent],
+    ability: LuaActivatedAbility,
+    scopes: tuple[str | None, ...],
+    sources: CpSources | None,
+    free: bool = False,
+) -> bool:
+    """Whether the card at ``place`` (zone, position, card) may use
+    ``ability`` now: its window, limits, costs (unless ``free``), condition."""
+    state = game.state
+    zone, position, source = place
+    if (ability.window or None) not in scopes:
+        return False
+    if ability.turn_only and controller != state.turn_player:
+        return False
+    if (
+        ability.min_controller_damage
+        and state.players[controller].damage < ability.min_controller_damage
+    ):
+        return False
+    if ability.once_per_turn and source.abilities_used_turn == state.turn:
+        return False
+    if not free:
+        if ability.dull_source and source.dull:
+            return False
+        if _character_cost_candidates(game, controller, source, ability) == ():
+            return False
+        if ability.dull_source and not _may_use_dull_ability(game, source, zone):
+            return False
+        # Paying is checked before the script's condition, which costs a
+        # call into Lua; both only read the game.
+        if not game.ability_payable(ability, controller, zone, position, sources):
+            return False
+    if ability.condition is not None:
+        return bool(ability.condition(LuaEffectContext(game, controller, source)))
+    return True
 
 
 def extra_cost_spec(

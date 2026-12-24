@@ -28,10 +28,14 @@ class RandomPolicy:
 
     def choose_index(self, env, seat: int) -> int:
         actions = env.legal_actions
-        if env.party_picked is not None and self._party_plan is not None:
+        if self._party_plan is not None and env.party_picked is not None:
             return self._follow_party_plan(env, actions)
-        narrowed = RandomAgent._avoid_lethal_pass(env.game, list(actions))
+        narrowed = RandomAgent._avoid_lethal_pass(env.game, actions)
         parties = len(env.party_options)
+        if narrowed is actions and not parties:
+            # The usual case: the same draw as ``choice(actions)``, which
+            # picks a position, without looking the action up again.
+            return self.rng.choice(range(len(actions)))
         if parties and any(isinstance(a, PartyStart) for a in narrowed):
             # The env bundles the engine's one-PartyAttack-per-party list
             # into one PartyStart; weight it by the parties it stands for

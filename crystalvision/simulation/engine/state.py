@@ -313,6 +313,8 @@ class HiddenZone(list):
         return self._known.get(viewer, {}).get(id(card)) is card
 
     def _forget(self, cards) -> None:
+        if not self._known:
+            return  # nobody has seen a card here
         for card in cards:
             if self._holds(card):
                 continue  # still here (the instance is listed twice)
@@ -424,7 +426,10 @@ class FieldIndex:
 
 def field_index(player: PlayerState, registry: Any) -> FieldIndex:
     """``player``'s up-to-date :class:`FieldIndex` for ``registry``."""
-    index = player.field_index
+    try:
+        index = player._field_index
+    except AttributeError:
+        index = player.field_index  # creates it
     if index.registry is not registry or index.epoch != _field_epoch:
         index.build(player, registry)
     return index

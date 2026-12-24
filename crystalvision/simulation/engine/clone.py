@@ -368,8 +368,13 @@ def _copy_field_index(_value: FieldIndex, _memo: dict) -> FieldIndex:
 
 
 def _object_copier(cls: type, slots: tuple[str, ...], has_dict: bool):
-    """A copier for instances whose whole state is attributes."""
+    """A copier for instances whose whole state is attributes.
+
+    ``cls.CLONE_SHARED`` may name attributes that hold only immutable values
+    (nested tuples of strings, say); the copy refers to the same ones.
+    """
     make = cls.__new__
+    immutable = getattr(cls, "CLONE_SHARED", frozenset())
     set_attribute = object.__setattr__
 
     def copy_dict_object(value, memo):
@@ -378,7 +383,9 @@ def _object_copier(cls: type, slots: tuple[str, ...], has_dict: bool):
         shared = _SHARED
         attributes = new.__dict__
         for name, v in value.__dict__.items():
-            attributes[name] = v if type(v) in shared else _copy(v, memo)
+            attributes[name] = (
+                v if type(v) in shared or name in immutable else _copy(v, memo)
+            )
         return new
 
     if not slots:

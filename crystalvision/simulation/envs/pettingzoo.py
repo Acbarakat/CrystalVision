@@ -547,6 +547,11 @@ class FFTCGAECEnv(AECEnv):
         # ``Game.legal_actions()`` as ``Game.apply`` settled it, taken right
         # after ``apply`` returns and used by the next ``_decision_actions``.
         self._settled: list | None = None
+        # Skip the engine's check that a chosen action is legal. Only for an
+        # env that picks from its own ``legal_actions`` and payments and does
+        # nothing else to the game (a search's simulations): they are legal
+        # by construction. See ``Game.apply``.
+        self.trusted = False
         self.decks = decks
         self.rules = rules
         self.seed = seed
@@ -774,9 +779,10 @@ class FFTCGAECEnv(AECEnv):
     def _bundle_parties(self, legal: list) -> list:
         """Replace every PartyAttack with one PartyStart at the first's slot."""
         parties = [a for a in legal if isinstance(a, PartyAttack)]
-        self._party_options = [tuple(sorted(a.forward_indices)) for a in parties]
         if not parties:
+            self._party_options = []
             return legal
+        self._party_options = [tuple(sorted(a.forward_indices)) for a in parties]
         out = []
         for action in legal:
             if not isinstance(action, PartyAttack):
@@ -839,7 +845,10 @@ class FFTCGAECEnv(AECEnv):
             self._picked_discards = []
         elif isinstance(chosen, (PlayCard, ActivateAbility)) and chosen.payment is None:
             chosen = self.payment_agent.choose_payment(self.game, chosen)
-        self.game.apply(chosen, player_index=player_index)
+        if self.trusted:
+            self.game.apply(chosen, player_index, trusted=True)
+        else:
+            self.game.apply(chosen, player_index=player_index)
 
         if self.game.over:
             rewards = {agent: 0 for agent in self.agents}

@@ -83,6 +83,7 @@ from .abilities import (
     static_keyword_grants,
     temporary_keyword_active,
     _card_name_matches,
+    card_names,
     share_card_name,
     extra_cost_spec,
     lua_ability_for_action,
@@ -141,6 +142,13 @@ ANY_CP_ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
 FIELD_COST_KEYS = frozenset(
     ("play_cost_reduction", "character_cost_reduction", "summon_cost_reduction")
 )
+# Enum members as module globals: the priority loop compares them constantly.
+_MAIN_1 = Phase.MAIN_1
+_MAIN_2 = Phase.MAIN_2
+_ATTACK = Phase.ATTACK
+_ATTACK_DECLARATION = Step.ATTACK_DECLARATION
+_BLOCKER_DECLARATION = Step.BLOCKER_DECLARATION
+
 RESPONSE_STEPS = (Step.ATTACK_RESPONSE, Step.BLOCK_RESPONSE, Step.DAMAGE_RESOLUTION)
 RESPONSE_WINDOWS = {
     Step.ATTACK_RESPONSE: "attack_declaration",
@@ -544,6 +552,9 @@ def _distinct_cards(deck) -> list[Card]:
 class Game:
     """A two-player basic FFTCG game."""
 
+    # Set once at construction, immutable all the way down (engine/clone.py).
+    CLONE_SHARED = frozenset({"names", "deck_codes", "rules", "initial_rules"})
+
     def __init__(
         self,
         decks: Sequence[Sequence[Card]],
@@ -763,7 +774,8 @@ class Game:
     # ------------------------------------------------------------------
     @property
     def over(self) -> bool:
-        return self.state.winner is not None or self.state.draw
+        state = self.state
+        return state.winner is not None or state.draw
 
     def active_player(self) -> PlayerState:
         return self.state.players[self.state.turn_player]
@@ -774,13 +786,17 @@ class Game:
     @property
     def decision_player(self) -> int:
         """Seat that makes the current decision (defender during block step)."""
-        if self.state.step is Step.BLOCKER_DECLARATION:
-            return 1 - self.state.turn_player
-        if self.state.step is Step.ATTACK_DECLARATION:
-            return self.state.turn_player
-        if self._has_priority_point() and self.state.response_player is not None:
-            return self.state.response_player
-        return self.state.turn_player
+        state = self.state
+        step = state.step
+        if step is _BLOCKER_DECLARATION:
+            return 1 - state.turn_player
+        if (
+            step is not _ATTACK_DECLARATION
+            and state.response_player is not None
+            and self._has_priority_point()
+        ):
+            return state.response_player
+        return state.turn_player
 
     def _has_priority_point(self) -> bool:
         """Whether a player currently holds priority (CR 9.3, 10.1, 11.1).
@@ -790,11 +806,12 @@ class Game:
         End Phase (no Summons/abilities, 9.5.1.1) are not modelled as windows.
         """
         state = self.state
-        if self.over:
+        if state.winner is not None or state.draw:
             return False
-        if state.phase in (Phase.MAIN_1, Phase.MAIN_2):
+        phase = state.phase
+        if phase is _MAIN_1 or phase is _MAIN_2:
             return state.step is None
-        if state.phase is Phase.ATTACK:
+        if phase is _ATTACK:
             return state.step is None or state.step in RESPONSE_STEPS
         return False
 
@@ -940,9 +957,11 @@ class Game:
 
     def _block_attackers(self, attacker: Permanent) -> list[Permanent]:
         """The attacking Forwards a block on ``attacker`` blocks (a party)."""
-        party = [member for member in self.state.party if self._is_on_field(member)]
-        if any(member is attacker for member in party):
-            return party
+        party = self.state.party
+        if party:
+            party = [member for member in party if self._is_on_field(member)]
+            if _holds(party, attacker):
+                return party
         return [attacker]
 
     def _own_flag(self, permanent: Permanent, flag: str) -> bool:
@@ -1669,6 +1688,16 @@ class Game:
                 return index
         return self.state.players.index(player)
 
+    def _is_among(self, player: PlayerState, permanent: Permanent) -> bool:
+        """``permanent in`` ``player``'s field cards. It nearly always is one
+        of them, which identity settles without comparing any fields."""
+        return (
+            _holds(player.forwards, permanent)
+            or _holds(player.backups, permanent)
+            or _holds(player.monsters, permanent)
+            or permanent in self._all_permanents(player)
+        )
+
     def _all_permanents(self, player: PlayerState) -> Iterable[Permanent]:
         yield from player.forwards
         yield from player.backups
@@ -1755,6 +1784,8 @@ class Game:
         by_backup = isinstance(source, Permanent) and source.is_backup and not by_summon
         player = self.state.players[holder]
         table_key = "unselectable_by" if effect == "choose" else "effect_protection"
+        if table_key not in self._field_rows(player):
+            return False
         for protector in self._all_permanents(player):
             if protector.abilities_suppressed_turn == turn:
                 continue
@@ -2948,88 +2979,72 @@ class Game:
                 for indices in itertools.combinations(range(len(hand)), excess)
             ]
         seat = self.decision_player
-        is_turn = seat == state.turn_player
-        stack_empty = not state.stack
-        actions: list[GameAction] = []
+        phase = state.phase
+        step = state.step
 
-        def add_hand_and_abilities(
-            summons_only: bool, attacks: bool, window: str | None = None
-        ) -> None:
-            """Cards from hand, then attacks, then activated abilities. What
-            the seat can pay with is worked out once for all of them."""
-            wants_abilities = kind is None or kind is ActivateAbility
-            sources = CpSources(self, state.players[seat])
-            if kind is None or kind is PlayCard:
-                actions.extend(
-                    self._hand_play_actions(
-                        seat,
-                        summons_only=summons_only,
-                        hand_index=hand_index,
-                        sources=sources,
-                    )
-                )
-            if attacks:
-                if kind is None or kind is Attack:
-                    actions.extend(self._attack_actions())
-                if kind is None or kind is PartyAttack:
-                    actions.extend(self._party_attack_actions())
-            if wants_abilities:
-                actions.extend(
-                    activated_actions(self, seat, window=window, sources=sources)
-                )
-
-        if state.phase in (Phase.MAIN_1, Phase.MAIN_2) and state.step is None:
+        if step is None and (phase is _MAIN_1 or phase is _MAIN_2):
             # CR 9.3.1.5: only the turn player, with an empty stack, deploys
             # Characters (and declares the shortcuts below). Either player may
             # cast Summons / use abilities while holding priority (9.3.1.6-7).
-            deploys = is_turn and stack_empty
+            deploys = seat == state.turn_player and not state.stack
             closing: GameAction = EndTurn() if deploys else Pass()
+            actions: list[GameAction] = []
             if kind is None or kind is not type(closing):
-                add_hand_and_abilities(
+                actions = self._priority_actions(
+                    seat,
+                    kind,
+                    hand_index,
                     summons_only=not deploys,
-                    attacks=state.phase is Phase.MAIN_1 and deploys,
+                    attacks=deploys and phase is _MAIN_1,
                 )
             if kind is None or kind is type(closing):
                 actions.append(closing)
             return actions
 
-        if state.phase is Phase.ATTACK and state.step is None:
+        if step is None and phase is _ATTACK:
             # Attack Preparation Step (10.1.1.2): either player may cast a
             # Summon or use an ability; the turn player's Attack is a shortcut
             # for passing until the Attack Declaration Step.
+            actions = []
             if kind is not Pass:
-                add_hand_and_abilities(
-                    summons_only=True, attacks=is_turn and stack_empty
+                actions = self._priority_actions(
+                    seat,
+                    kind,
+                    hand_index,
+                    summons_only=True,
+                    attacks=seat == state.turn_player and not state.stack,
                 )
             if kind is None or kind is Pass:
                 actions.append(Pass())
             return actions
 
-        if state.step is Step.ATTACK_DECLARATION:
+        if step is _ATTACK_DECLARATION:
             # 10.1.4.6 -> 10.1.2: declare another attack or none (no priority).
-            if kind is None or kind is Attack:
-                actions.extend(self._attack_actions())
-            if kind is None or kind is PartyAttack:
-                actions.extend(self._party_attack_actions())
+            actions = self._attacks_of_kind(kind)
             # 10.1.2.1.3: the phase cannot end while a Forward that must
             # attack (2-072C Reddas) can still attack and has not attacked.
             if (kind is None or kind is Pass) and not self._compulsory_attackers():
                 actions.append(Pass())
             return actions
 
-        if state.step in RESPONSE_STEPS:
+        if step in RESPONSE_STEPS:
             # Summons and abilities usable in a response step.
+            actions = []
             if kind is not Pass:
-                add_hand_and_abilities(
+                actions = self._priority_actions(
+                    seat,
+                    kind,
+                    hand_index,
                     summons_only=True,
                     attacks=False,
-                    window=RESPONSE_WINDOWS[state.step],
+                    window=RESPONSE_WINDOWS[step],
                 )
             if kind is None or kind is Pass:
                 actions.append(Pass())
             return actions
 
-        if state.step is Step.BLOCKER_DECLARATION:
+        if step is _BLOCKER_DECLARATION:
+            actions = []
             attacker = state.attacker
             if attacker is None:
                 return [Pass()] if kind is None or kind is Pass else []
@@ -3085,6 +3100,43 @@ class Game:
 
         return []
 
+    def _priority_actions(
+        self,
+        seat: int,
+        kind: type | None,
+        hand_index: int | None,
+        *,
+        summons_only: bool,
+        attacks: bool,
+        window: str | None = None,
+    ) -> list[GameAction]:
+        """Cards from hand, then attacks, then activated abilities: what the
+        priority holder can do besides passing. What they can pay with is
+        worked out once for all of it, and only if something asks."""
+        sources = CpSources(self, self.state.players[seat])
+        actions: list[GameAction] = []
+        if kind is None or kind is PlayCard:
+            actions += self._hand_play_actions(
+                seat,
+                summons_only=summons_only,
+                hand_index=hand_index,
+                sources=sources,
+            )
+        if attacks:
+            actions += self._attacks_of_kind(kind)
+        if kind is None or kind is ActivateAbility:
+            actions += activated_actions(self, seat, window=window, sources=sources)
+        return actions
+
+    def _attacks_of_kind(self, kind: type | None) -> list[GameAction]:
+        """The attacks and party attacks to list for ``kind`` (None: all)."""
+        actions: list[GameAction] = []
+        if kind is None or kind is Attack:
+            actions += self._attack_actions()
+        if kind is None or kind is PartyAttack:
+            actions += self._party_attack_actions()
+        return actions
+
     def _compulsory_attackers(self) -> list[Permanent]:
         """Turn player's Forwards that must attack and still can (10.1.2.1.3).
 
@@ -3119,6 +3171,13 @@ class Game:
         player = self.state.players[player_index]
         rules = self.rules
         registry = _get_registry() if _get_registry is not None else None
+        if summons_only:
+            # Most response windows find no Summon in hand and end here.
+            for card in player.hand:
+                if card.card_type == "Summon" or card_info(card, registry).back_attack:
+                    break
+            else:
+                return []
         # CR 7.7.4 + official FAQ: normal Backup play cannot place
         # a sixth Backup when five are already controlled. The
         # controller must first reduce Backups. Effects/simultaneous
@@ -3127,9 +3186,11 @@ class Game:
             rules.enforce_field_limits and len(player.backups) >= rules.max_backups
         )
         # Without cost changes on the field, a card's cost depends only on it.
-        changed_costs = not FIELD_COST_KEYS.isdisjoint(self._field_rows(player)) or any(
-            "summon_cost_increase" in self._field_rows(side)
-            for side in self.state.players
+        first, second = self.state.players
+        changed_costs = (
+            not self._field_rows(player).keys().isdisjoint(FIELD_COST_KEYS)
+            or "summon_cost_increase" in self._field_rows(first)
+            or "summon_cost_increase" in self._field_rows(second)
         )
         if sources is None:
             sources = CpSources(self, player)
@@ -3241,6 +3302,22 @@ class Game:
                     **extra_cost_spec(ability, PermanentRef(controller, zone, index)),
                 )
             )
+        if sources is None:
+            sources = CpSources(self, player)
+        # The CP cost by itself; most abilities have no other cost to pay
+        # with cards, and those that do cannot be paid if this cannot.
+        if not sources.can_pay(
+            len(ability.cp_cost),
+            *need,
+            self.rules.cp_per_discard,
+            capped=not ability.x_cost,
+            without_backups=(excluded_backup,),
+        ):
+            return False
+        if not (
+            ability.special_discard or ability.sacrifice_backup or ability.discard_cost
+        ):
+            return True
         # One candidate for each cost that is not CP; None: no such cost.
         specials: Sequence[int | None] = (None,)
         if ability.special_discard:
@@ -3270,8 +3347,6 @@ class Game:
             ]
         if not (specials and sacrifices and discards):
             return False
-        if sources is None:
-            sources = CpSources(self, player)
         return any(
             sources.can_pay(
                 len(ability.cp_cost),
@@ -3335,7 +3410,10 @@ class Game:
     ) -> bool:
         if self.state.phase is Phase.ATTACK:
             return False
-        source_members = [*self.active_player().forwards, *party]
+        forwards = self.active_player().forwards
+        if "@attack_phase_start" not in self._field_rows(self.active_player()):
+            forwards = ()
+        source_members = [*forwards, *party]
         for member in source_members:
             if member.abilities_suppressed_turn == self.state.turn:
                 continue
@@ -3386,20 +3464,54 @@ class Game:
 
     def _party_attack_actions(self) -> list[PartyAttack]:
         """Every party (2+ eligible Forwards) the turn player may declare."""
+        forwards = self.active_player().forwards
         eligible = [
             index
-            for index, forward in enumerate(self.active_player().forwards)
+            for index, forward in enumerate(forwards)
             if forward.is_forward
             and self._can_attack(forward)
             and not self._cannot_party(forward)
         ]
+        if len(eligible) < 2:
+            return []
+        # What :meth:`_party_element_requirement_met` reads, once for all the
+        # parties: whether any party at all is allowed, else each Forward's
+        # own exception, Elements and the "<Job/Category> ... of any Element"
+        # scopes in play.
+        any_party = self._field_script_flag(
+            "party_any_element", controller=self.state.turn_player
+        ) or any(_printed_party_any_element(forward) for forward in forwards)
+        joins_any = {}
+        elements = {}
+        scopes = []
+        if not any_party:
+            for index in eligible:
+                forward = forwards[index]
+                joins_any[index] = self._script_flag(forward, "party_any_element")
+                elements[index] = frozenset(self.elements_of(forward))
+            scopes = [
+                scope
+                for forward in forwards
+                if (scope := _printed_party_restricted_any_element(forward)) is not None
+            ]
+        may_change = not any_party and self._attack_phase_start_can_change_elements(())
         actions: list[PartyAttack] = []
-        forwards = self.active_player().forwards
         for size in range(2, len(eligible) + 1):
             for combination in itertools.combinations(eligible, size):
-                party = [forwards[index] for index in combination]
-                if self._party_may_match_after_attack_phase_start(party):
-                    actions.append(PartyAttack(combination))
+                if not (
+                    any_party
+                    or any(joins_any[index] for index in combination)
+                    or frozenset.intersection(
+                        *(elements[index] for index in combination)
+                    )
+                ):
+                    # Neither an exception of its own nor a shared Element.
+                    if not scopes and not may_change:
+                        continue
+                    party = [forwards[index] for index in combination]
+                    if not self._party_may_match_after_attack_phase_start(party):
+                        continue
+                actions.append(PartyAttack(combination))
         return actions
 
     # ------------------------------------------------------------------
@@ -3973,20 +4085,18 @@ class Game:
         turn) is pending and the stack is empty.
         """
         settled = False
+        state = self.state
         for _guard in range(100000):
-            if self.over:
+            if state.winner is not None or state.draw:
                 return
             if not settled:
                 self._settle_triggers()
-                if self.over:
-                    return
             if not self._has_priority_point():
                 return
-            state = self.state
-            if state.response_player is None:
-                state.response_player = state.turn_player
             seat = state.response_player
-            if not (seat == state.turn_player and state.intent and not state.stack):
+            if seat is None:
+                seat = state.response_player = state.turn_player
+            if not (state.intent and not state.stack and seat == state.turn_player):
                 actions = self.legal_actions()
                 # Same test as ``actions == [Pass()]`` (dataclass equality needs
                 # the exact class), without building a Pass for each check.
@@ -4132,7 +4242,7 @@ class Game:
                 for forward in field_player.forwards:
                     if forward is not permanent:
                         forward.dull = True
-        if permanent in self._all_permanents(player):
+        if self._is_among(player, permanent):
             self.ability_resolver.collect(
                 self,
                 CardEnteredField(
@@ -4186,7 +4296,7 @@ class Game:
                     if forward is not permanent:
                         forward.dull = True
         self.state.record(f"{card.code} is put onto the field")
-        if permanent in self._all_permanents(player):
+        if self._is_among(player, permanent):
             self.ability_resolver.collect(
                 self,
                 CardEnteredField(
@@ -5096,8 +5206,11 @@ class Game:
     def _script_rows(self, key: str, controller: int):
         """``(holder, row)`` for each row of list ``key`` on ``controller``'s
         field cards with their abilities."""
+        player = self.state.players[controller]
+        if key not in self._field_rows(player):
+            return
         turn = self.state.turn
-        for holder in self._all_permanents(self.state.players[controller]):
+        for holder in self._all_permanents(player):
             if holder.abilities_suppressed_turn == turn:
                 continue
             script = self._script_for(holder)
@@ -5292,21 +5405,28 @@ class Game:
             for permanent in all_permanents
             if permanent.card.card_type != "Summon" and not permanent.card.generic
         ]
-        duplicates = [
-            permanent
-            for permanent in named
-            if any(
-                other is not permanent and share_card_name(other.card, permanent.card)
-                for other in named
-            )
-        ]
+        names = [card_names(permanent.card) for permanent in named]
+        duplicates = (
+            [
+                permanent
+                for permanent in named
+                if any(
+                    other is not permanent
+                    and share_card_name(other.card, permanent.card)
+                    for other in named
+                )
+            ]
+            # As many different names as the cards have: none is shared.
+            if len(frozenset().union(*names)) != sum(map(len, names))
+            else ()
+        )
         for permanent in duplicates:
             self._break(player, permanent)
 
         light_dark = [
             permanent
             for permanent in self._all_permanents(player)
-            if set(permanent.card.elements) & LIGHT_DARK
+            if not LIGHT_DARK.isdisjoint(permanent.card.elements)
             and not (self._script_flag(permanent, "light_dark_limit_exception"))
         ]
         if len(light_dark) > 1:
@@ -5732,7 +5852,10 @@ class Game:
                         ):
                             batch.append((index, permanent))
             if not batch:
-                if self._damage_zone_checks():
+                if (
+                    "break_zone_at_damage" in self._field_rows(players[0])
+                    or "break_zone_at_damage" in self._field_rows(players[1])
+                ) and self._damage_zone_checks():
                     continue
                 break
             previous = self.rule_process_leavers
