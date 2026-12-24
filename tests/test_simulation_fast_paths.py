@@ -550,9 +550,19 @@ def test_traces_repeat_and_compare_finds_a_difference(tmp_path):
     assert not bench.compare(paths[0], paths[2])["ok"]
 
 
-def test_many_games_play_the_same_side_by_side():
-    alone = bench.many_workload(3, steps_per_game=20)
+def test_games_stepped_side_by_side_play_as_they_do_alone():
+    seeds = [TEST_SPACE + 90 + i for i in range(4)]
+    alone = [replay.state_digest(_play(*_env(seed))) for seed in seeds]
+    games = [_env(seed) for seed in seeds]
+    while any(not env.game.over for env, _policies in games):
+        for env, policies in games:
+            _play(env, policies, limit=1)
+    assert [replay.state_digest(env.game) for env, _policies in games] == alone
+
+
+def test_many_games_benchmark():
+    first = bench.many_workload(3, steps_per_game=20)
     again = bench.many_workload(3, steps_per_game=20)
-    assert alone["steps"] == 60 and alone["logs"] == again["logs"]
+    assert first["steps"] == 60 and first["logs"] == again["logs"]
     traced = bench.many_workload(2, steps_per_game=20, traced=True)
     assert traced["live_game_kb"] > traced["new_game_kb"] > 0
