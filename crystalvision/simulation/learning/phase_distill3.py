@@ -107,8 +107,9 @@ PROTOCOL = {
     "search_games_per_order": 10,
     "eval_chunk": 25,
 }
-# Chosen by the pilot (docs/phase-distill3-protocol.md); None until then.
-VALUE_TARGET: str | None = None
+# Chosen by the registered pilot rule (docs/phase-distill3-protocol.md §10):
+# validation outcome BCE 0.4445 against 0.4537 for the Stage 1 "root".
+VALUE_TARGET: str | None = "chosen_q"
 SEARCH_SEED = 28  # search RNG of both guided arms: they differ only in network
 MIRROR_SEED = 28
 

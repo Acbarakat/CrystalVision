@@ -120,12 +120,9 @@ def test_cli_defaults_are_the_registered_stage3_protocol():
     assert args.opponent_seeds == 5 and args.games_per_order == 50
     assert args.search_games_per_order == 10
     assert args.stages == list(p3.STAGES)
-    assert p3.VALUE_TARGET in (None, *p3.PILOT_VALUE_TARGETS)
-    if p3.VALUE_TARGET is not None:
-        assert p3.training_settings() == {
-            **pd.TRAINING,
-            "value_target": p3.VALUE_TARGET,
-        }
+    assert p3.VALUE_TARGET == "chosen_q"  # the registered pilot rule's choice
+    assert p3.training_settings() == {**pd.TRAINING, "value_target": "chosen_q"}
+    assert p3.PILOT_TIE == 0.002 and p3.PILOT_VALUE_TARGETS == ("root", "chosen_q")
 
 
 def test_gates_stop_rule_and_ladder_gain(tmp_path):
