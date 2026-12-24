@@ -367,6 +367,35 @@ def test_guided_kind_leaves_every_other_players_version_unchanged():
         ladder.Player("g", "guided", iterations=5)
 
 
+@pytest.mark.parametrize(
+    "player_id, weights, seed, iteration",
+    [
+        ("network3_heur", "DISTILL_NET3", 28, 1),
+        ("network3_it2_heur", "DISTILL_NET3_IT2", 31, 2),
+    ],
+)
+def test_registered_stage3_networks_are_the_committed_checkpoints(
+    player_id, weights, seed, iteration
+):
+    net = pytest.importorskip("crystalvision.simulation.learning.network")
+    pytest.importorskip("torch")
+    player = ladder.REGISTRY[player_id]
+    assert player.kind == "network" and player.sub_decisions == "heuristic"
+    assert player.weights == getattr(ladder, weights)
+    assert player.id not in ladder.DEFAULT_PLAYERS
+    _model, sidecar = net.load_checkpoint(ladder.WEIGHTS / player.weights)
+    assert sidecar["seed"] == seed and sidecar["iteration"] == iteration
+    assert sidecar["track"] == p3.TRACK
+    assert sidecar["training"]["settings"]["value_target"] == "chosen_q"
+    assert sidecar["weights_sha256"] == player.weights_sha256
+    results = REPO / "docs" / "phase-distill3-results"
+    analysis = json.loads((results / f"analysis-iter{iteration}.json").read_text())
+    side = analysis["networks"][str(seed)]
+    assert side["weights_sha256"] == player.weights_sha256
+    assert side["dataset_sha256"] == sidecar["dataset"]["sha256"]
+    assert analysis["dataset"]["sha256"] == sidecar["dataset"]["sha256"]
+
+
 def test_guided_ladder_player_plays_verified_and_reproducible(tiny_nets, monkeypatch):
     nets_dir, _shas = tiny_nets
     monkeypatch.setattr(ladder, "WEIGHTS", nets_dir)

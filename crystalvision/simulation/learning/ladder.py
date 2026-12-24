@@ -59,6 +59,8 @@ WEIGHTS = Path(__file__).parent / "weights"
 BD_INIT = "phase0_linear_q_select.json"
 SNAPSHOT = "phase1_cards_random_opus1_select.json"
 DISTILL_NET = "distill_net_seed25.pt"  # #122 Stage 1 network, seed 25
+DISTILL_NET3 = "distill_net_stage3_seed28.pt"  # #122 Stage 3 iteration 1, seed 28
+DISTILL_NET3_IT2 = "distill_net_stage3_seed31.pt"  # Stage 3 iteration 2, seed 31
 
 # Seed spaces. The ladder's lies far above every recorded one: training 0,
 # checkpoint 7,000,000, held-out 9,000,000, the ISMCTS dress rehearsal
@@ -374,6 +376,22 @@ REGISTRY: dict[str, Player] = _registry(
         sub_decisions="heuristic",
         weights=DISTILL_NET,
         note="#122 distilled network (seed 25), raw argmax, heuristic sub-decisions",
+    ),
+    Player(
+        "network3_heur",
+        "network",
+        sub_decisions="heuristic",
+        weights=DISTILL_NET3,
+        note="#122 Stage 3 iteration-1 network (seed 28), raw argmax, heuristic "
+        "sub-decisions",
+    ),
+    Player(
+        "network3_it2_heur",
+        "network",
+        sub_decisions="heuristic",
+        weights=DISTILL_NET3_IT2,
+        note="#122 Stage 3 iteration-2 network (seed 31), raw argmax, heuristic "
+        "sub-decisions",
     ),
     Player(
         "guided50_heur",
