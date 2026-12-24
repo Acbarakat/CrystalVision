@@ -547,6 +547,11 @@ class FFTCGAECEnv(AECEnv):
         # ``Game.legal_actions()`` as ``Game.apply`` settled it, taken right
         # after ``apply`` returns and used by the next ``_decision_actions``.
         self._settled: list | None = None
+        # Skip the engine's check that a chosen action is legal. Only for an
+        # env that picks from its own ``legal_actions`` and payments and does
+        # nothing else to the game (a search's simulations): they are legal
+        # by construction. See ``Game.apply``.
+        self.trusted = False
         self.decks = decks
         self.rules = rules
         self.seed = seed
@@ -563,27 +568,9 @@ class FFTCGAECEnv(AECEnv):
 
         self.possible_agents = list(PLAYERS)
         self.agents = list(PLAYERS)
-        self.action_spaces = {
-            agent: spaces.Discrete(MAX_ACTIONS) for agent in self.possible_agents
-        }
-        self.observation_spaces = {
-            agent: spaces.Dict(
-                {
-                    "observation": spaces.Box(
-                        low=-1e6,
-                        high=1e6,
-                        shape=(
-                            INFO_SET_SIZE if observation == "info_set" else OBS_SIZE,
-                        ),
-                        dtype=np.float32,
-                    ),
-                    "action_mask": spaces.Box(
-                        low=0, high=1, shape=(MAX_ACTIONS,), dtype=np.int8
-                    ),
-                }
-            )
-            for agent in self.possible_agents
-        }
+        # Built on first use: self-play and search never read them.
+        self._action_spaces: dict | None = None
+        self._observation_spaces: dict | None = None
 
         self.game: Game | None = None
         self._actions = []
@@ -597,6 +584,43 @@ class FFTCGAECEnv(AECEnv):
         self.renderer = None
 
     # ------------------------------------------------------------------
+    @property
+    def action_spaces(self) -> dict:
+        """Action space of every agent."""
+        if self._action_spaces is None:
+            self._action_spaces = {
+                agent: spaces.Discrete(MAX_ACTIONS) for agent in self.possible_agents
+            }
+        return self._action_spaces
+
+    @action_spaces.setter
+    def action_spaces(self, value: dict) -> None:
+        self._action_spaces = value
+
+    @property
+    def observation_spaces(self) -> dict:
+        """Observation space of every agent."""
+        if self._observation_spaces is None:
+            size = INFO_SET_SIZE if self.observation_type == "info_set" else OBS_SIZE
+            self._observation_spaces = {
+                agent: spaces.Dict(
+                    {
+                        "observation": spaces.Box(
+                            low=-1e6, high=1e6, shape=(size,), dtype=np.float32
+                        ),
+                        "action_mask": spaces.Box(
+                            low=0, high=1, shape=(MAX_ACTIONS,), dtype=np.int8
+                        ),
+                    }
+                )
+                for agent in self.possible_agents
+            }
+        return self._observation_spaces
+
+    @observation_spaces.setter
+    def observation_spaces(self, value: dict) -> None:
+        self._observation_spaces = value
+
     def observation_space(self, agent):
         return self.observation_spaces[agent]
 
@@ -755,9 +779,10 @@ class FFTCGAECEnv(AECEnv):
     def _bundle_parties(self, legal: list) -> list:
         """Replace every PartyAttack with one PartyStart at the first's slot."""
         parties = [a for a in legal if isinstance(a, PartyAttack)]
-        self._party_options = [tuple(sorted(a.forward_indices)) for a in parties]
         if not parties:
+            self._party_options = []
             return legal
+        self._party_options = [tuple(sorted(a.forward_indices)) for a in parties]
         out = []
         for action in legal:
             if not isinstance(action, PartyAttack):
@@ -820,7 +845,10 @@ class FFTCGAECEnv(AECEnv):
             self._picked_discards = []
         elif isinstance(chosen, (PlayCard, ActivateAbility)) and chosen.payment is None:
             chosen = self.payment_agent.choose_payment(self.game, chosen)
-        self.game.apply(chosen, player_index=player_index)
+        if self.trusted:
+            self.game.apply(chosen, player_index, trusted=True)
+        else:
+            self.game.apply(chosen, player_index=player_index)
 
         if self.game.over:
             rewards = {agent: 0 for agent in self.agents}

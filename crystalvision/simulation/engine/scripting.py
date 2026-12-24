@@ -38,7 +38,9 @@ from typing import Any, NamedTuple
 # GH#293 fix: GH#294's a3bda96 alone is not enough.
 from lupa import lua54 as lupa
 
+from .cards import invalidate_card_info
 from .reprints import ReprintIndex, load_reprint_index
+from .state import invalidate_field_indexes
 
 log = logging.getLogger(__name__)
 
@@ -478,6 +480,9 @@ class LuaCardRegistry:
                 abilities_by_id.setdefault(ability.id, ability)
         self._scripts = scripts
         self._abilities_by_id = abilities_by_id
+        # Facts and field indexes worked out from the old scripts are stale.
+        invalidate_card_info()
+        invalidate_field_indexes()
         # Lua function -> its script calls ``choose_*`` (see may_choose_targets).
         handler_choice: dict[Any, bool] = {}
         for script in scripts.values():

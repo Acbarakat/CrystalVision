@@ -5,10 +5,11 @@ from __future__ import annotations
 import csv
 import json
 import re
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterable, Iterator, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from .reprints import (
     ReprintIndex,
@@ -46,6 +47,20 @@ ELEMENT_MAP = {
 }
 
 
+LIGHT_DARK = frozenset(("Light", "Dark"))
+
+
+@lru_cache(maxsize=8192)
+def printed_keywords(text: str) -> frozenset[str]:
+    """Lower-cased printed keywords of a card text (``Card.has_keyword``)."""
+    found: set[str] = set()
+    for paragraph in _PARAGRAPH_BREAK.split(text):
+        names = KEYWORD_LINE.match(_HTML_TAG.sub("", paragraph))
+        if names:
+            found.update(name.lower() for name in KEYWORD_NAME.findall(names.group(0)))
+    return frozenset(found)
+
+
 def parse_elements(raw: object) -> tuple[str, ...]:
     """Normalize a card's element field to a tuple of English names."""
     if raw is None:
@@ -63,7 +78,7 @@ def parse_elements(raw: object) -> tuple[str, ...]:
         element = ELEMENT_MAP.get(part, part)
         if element not in elements:
             elements.append(element)
-    return tuple(elements)
+    return tuple(map(sys.intern, elements))
 
 
 def _as_int(value: object, default: int = 0) -> int:
@@ -87,7 +102,7 @@ def _categories(*values: object) -> tuple[str, ...]:
     for value in values:
         text = str(value or "").strip()
         if text and text.lower() not in ("none", "nan") and text not in result:
-            result.append(text)
+            result.append(sys.intern(text))
     return tuple(result)
 
 
@@ -165,14 +180,19 @@ class Card:
         the end of the turn") is not a printed keyword. Inline HTML
         (``<p>Haste<br />``) is ignored.
         """
-        wanted = keyword.lower()
-        for paragraph in _PARAGRAPH_BREAK.split(self.text):
-            names = KEYWORD_LINE.match(_HTML_TAG.sub("", paragraph))
-            if names and wanted in {
-                name.lower() for name in KEYWORD_NAME.findall(names.group(0))
-            }:
-                return True
-        return False
+        return keyword.lower() in printed_keywords(self.text)
+
+    def __copy__(self) -> Card:
+        """Another physical copy of the card. It shares the cached extras
+        (``_info``, ``_features``), which depend only on the fields."""
+        new = object.__new__(Card)
+        new.__dict__.update(self.__dict__)
+        return new
+
+    def __getstate__(self) -> dict:
+        # Only the fields: cached extras are worked out again when needed, and
+        # a CardInfo's Lua values cannot be pickled.
+        return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
 
     @property
     def is_forward(self) -> bool:
@@ -185,6 +205,133 @@ class Card:
     @property
     def is_summon(self) -> bool:
         return self.card_type == "Summon"
+
+
+# Script keys that change what a card itself costs to play or cast.
+_COST_KEYS = frozenset(
+    (
+        "cost_reduction",
+        "cost_reduction_per_damage",
+        "cost_reduction_per_break_zone",
+        "cost_reduction_per_category",
+        "pay_only_element",
+        "cast_cp_from",
+    )
+)
+
+# Counts script reloads: a CardInfo made before the last one is stale.
+_info_epoch = 0
+
+
+def invalidate_card_info() -> None:
+    """Make every :class:`CardInfo` rebuild on its next use."""
+    global _info_epoch
+    _info_epoch += 1
+    _infos.clear()
+
+
+class CardInfo:
+    """Facts that depend only on a card and its script, worked out once.
+
+    The rules read these for every card on every decision. All copies of a
+    card share one ``CardInfo`` per script registry (see :func:`card_info`).
+    """
+
+    __slots__ = (
+        "registry",
+        "epoch",
+        "script",
+        "keys",
+        "names",
+        "activations",
+        "elements",
+        "light_dark",
+        "cp_elements",
+        "any_element_cp",
+        "base_cost",
+        "requirements",
+        "own_cost_rules",
+        "back_attack",
+    )
+
+    def __init__(self, card: Card, registry: Any) -> None:
+        script = registry.get(card.code) if registry is not None else None
+        self.registry = registry
+        self.epoch = _info_epoch
+        self.script = script
+        # Script keys with a value (not nil or false), and "@<event>" for each
+        # handler. The raw ``on_...`` handler keys are left out.
+        keys: set[str] = set()
+        data = getattr(script, "data", None)
+        if data is not None:
+            keys.update(
+                str(key)
+                for key, value in data.items()
+                if value is not None
+                and value is not False
+                and not str(key).startswith("on_")
+            )
+        keys.update(f"@{event}" for event in getattr(script, "handlers", None) or ())
+        self.keys = frozenset(keys)
+        # Every Card Name (see abilities.card_names).
+        names = {card.name.strip().lower()}
+        names.update(part.strip().lower() for part in card.name.split("/"))
+        if script is not None:
+            names.update(name.lower() for name in script.also_named)
+        self.names = frozenset(names)
+        # Activated abilities that do something, in printed order.
+        self.activations = (
+            tuple(
+                ability
+                for ability in registry.activations(card.code)
+                if ability.handler is not None
+            )
+            if script is not None
+            else ()
+        )
+        # Elements on the field without temporary effects; None when they
+        # depend on the opponent's Characters ("opponent_elements").
+        if script is None:
+            self.elements = card.elements
+        elif "opponent_elements" in keys:
+            self.elements = None
+        else:
+            self.elements = tuple(
+                dict.fromkeys((*card.elements, *script.gained_elements))
+            )
+        self.light_dark = next(
+            (element for element in card.elements if element in LIGHT_DARK), None
+        )
+        # Elements it can be discarded for (CR 11.2: never Light or Dark).
+        self.cp_elements = () if self.light_dark is not None else card.elements
+        self.any_element_cp = "backup_any_element" in keys
+        self.base_cost = 0 if card.cost == 0 else max(card.cost, len(card.elements))
+        self.requirements = (
+            () if self.base_cost == 0 or self.light_dark is not None else card.elements
+        )
+        self.own_cost_rules = not _COST_KEYS.isdisjoint(keys)
+        self.back_attack = card.has_keyword("Back Attack")
+
+
+# (Card by value) -> CardInfo, for the registry they were last built with.
+_infos: dict[Card, CardInfo] = {}
+_INFO_LIMIT = 20000  # printings in the database: about 5000
+
+Card._info = None  # type: ignore[attr-defined]  # not a dataclass field
+
+
+def card_info(card: Card, registry: Any) -> CardInfo:
+    """The shared :class:`CardInfo` of ``card`` for ``registry`` (or None)."""
+    info = card._info  # type: ignore[attr-defined]
+    if info is not None and info.registry is registry and info.epoch == _info_epoch:
+        return info
+    info = _infos.get(card)
+    if info is None or info.registry is not registry or info.epoch != _info_epoch:
+        if len(_infos) >= _INFO_LIMIT:
+            _infos.clear()
+        info = _infos[card] = CardInfo(card, registry)
+    object.__setattr__(card, "_info", info)
+    return info
 
 
 class CardDatabase:
@@ -234,15 +381,10 @@ class CardDatabase:
         return self.reprints.printings(self.canonical_code(code))
 
 
-# Gameplay fields of a Card: they follow the canonical printing. The printing
-# fields (code, rarity, set_name) follow the listed code.
-_PRINTING_FIELDS = ("code", "rarity", "set_name", "canonical_code", "card_numbers")
-
-
 def _build_database(
-    records: Iterable[tuple[str, dict]], alias_table: Path | str | None = None
+    records: Iterable[tuple[str, Card]], alias_table: Path | str | None = None
 ) -> CardDatabase:
-    """Assemble a :class:`CardDatabase` from ``(code field, Card kwargs)``.
+    """Assemble a :class:`CardDatabase` from ``(code field, card)`` records.
 
     The first record of a code field wins. A slash field ``A/B`` yields the
     printings ``A`` and ``B`` (``B``, the original, is canonical): ``A`` keeps
@@ -253,59 +395,65 @@ def _build_database(
     pair's record. Both printings of a slash field bear both numbers
     (``card_numbers``), as the physical card does.
     """
-    standalone: dict[str, dict] = {}
-    paired: dict[str, dict] = {}
+    standalone: dict[str, Card] = {}
+    paired: dict[str, Card] = {}
     lookup: dict[str, str] = {}
     fields: dict[str, None] = {}  # insertion-ordered set
-    for code_field, kwargs in records:
+    for code_field, card in records:
         parts = split_code_field(code_field)
         if not parts or code_field in fields:
             continue
         fields[code_field] = None
         if len(parts) == 1:
-            standalone.setdefault(parts[0], kwargs)
+            standalone.setdefault(parts[0], card)
             continue
         lookup.setdefault(code_field, parts[0])
         for index, code in enumerate(parts):
-            printing = dict(kwargs, code=code, card_numbers=parts)
-            printing["rarity"] = printed_rarity(code, kwargs.get("rarity", ""))
-            if index == len(parts) - 1 and code.startswith("PR-"):
-                printing["set_name"] = "Promo"
+            promo = index == len(parts) - 1 and code.startswith("PR-")
+            printing = replace(
+                card,
+                code=code,
+                rarity=printed_rarity(code, card.rarity),
+                set_name="Promo" if promo else card.set_name,
+                card_numbers=parts,
+            )
             paired.setdefault(code, printing)
 
     reprints = build_index(field_pairs(fields) + table_pairs(alias_table))
     # Standalone records first (in data order), then printings that only
     # exist inside a slash field.
-    printing_rows = dict(standalone)
-    for code, row in paired.items():
-        printing_rows.setdefault(code, row)
+    printings = dict(standalone)
+    for code, card in paired.items():
+        printings.setdefault(code, card)
     cards: list[Card] = []
-    for code, row in printing_rows.items():
+    for code, card in printings.items():
         original = reprints.canonical_code(code)
-        canonical_row = printing_rows.get(original)
-        if original == code or canonical_row is None:
-            cards.append(Card(**dict(row, code=code)))
+        canonical = printings.get(original)
+        if original == code or canonical is None:
+            cards.append(card if card.code == code else replace(card, code=code))
             continue
-        merged = {k: v for k, v in canonical_row.items() if k not in _PRINTING_FIELDS}
-        merged.update(
-            {k: row[k] for k in ("rarity", "set_name", "card_numbers") if k in row}
+        # Gameplay fields follow the canonical printing; the printing fields
+        # follow the listed code.
+        cards.append(
+            replace(
+                canonical,
+                code=code,
+                rarity=card.rarity,
+                set_name=card.set_name,
+                canonical_code=original,
+                # A table alias with its own record still bears both numbers.
+                card_numbers=card.card_numbers or (code, original),
+            )
         )
-        # A table alias with its own record still bears both numbers.
-        merged.setdefault("card_numbers", (code, original))
-        cards.append(Card(**merged, code=code, canonical_code=original))
     # Table aliases with no record of their own: a printing the data lacks.
     for printing, original in reprints.canonical.items():
-        if printing not in printing_rows and original in printing_rows:
-            merged = {
-                k: v
-                for k, v in printing_rows[original].items()
-                if k not in _PRINTING_FIELDS
-            }
+        if printing not in printings and original in printings:
             cards.append(
-                Card(
-                    **merged,
+                replace(
+                    printings[original],
                     code=printing,
                     rarity=printed_rarity(printing),
+                    set_name="",
                     canonical_code=original,
                     card_numbers=(printing, original),
                 )
@@ -313,11 +461,10 @@ def _build_database(
     return CardDatabase(cards, lookup=lookup, reprints=reprints)
 
 
-def load_cards_from_csv(
-    path: Path | str, alias_table: Path | str | None = None
-) -> CardDatabase:
-    """Load English card definitions from ``fftcg_data.csv``."""
-    records: list[tuple[str, dict]] = []
+# Both loaders make each Card as its record is read: a dict per record, all
+# alive until the database is built, left the heap full of holes (7 MB). The
+# few hundred distinct jobs, sets, ... are stored once (``sys.intern``).
+def _csv_records(path: Path | str) -> Iterator[tuple[str, Card]]:
     with open(path, newline="", encoding="utf-8") as fp:
         for row in csv.DictReader(fp):
             if row.get("language") not in (None, "", "eg"):
@@ -328,76 +475,78 @@ def load_cards_from_csv(
             if not code or card_type not in CARD_TYPES:
                 continue
 
-            records.append(
-                (
-                    code,
-                    dict(
-                        code=code,
-                        name=(row.get("name") or code).strip(),
-                        elements=parse_elements(row.get("element")),
-                        cost=_as_int(row.get("cost")),
-                        power=_as_int(row.get("power")),
-                        card_type=card_type,
-                        text=(row.get("text") or "").strip(),
-                        job=(row.get("job") or "").strip(),
-                        categories=_categories(
-                            row.get("category_1"), row.get("category_2")
-                        ),
-                        rarity=(row.get("rarity") or "").strip(),
-                        set_name=(row.get("set") or "").strip(),
-                        ex_burst=_as_bool(row.get("ex_burst")),
-                        multicard=_as_bool(row.get("multicard")),
-                        limit_break=_as_bool(row.get("limit_break")),
-                        sability=_as_bool(row.get("sability"))
-                        or "《S》" in (row.get("text") or ""),
-                        crystal_effect=_as_bool(row.get("crystal_effect"))
-                        or "《C》" in (row.get("text") or ""),
+            text = (row.get("text") or "").strip()
+            yield (
+                code,
+                Card(
+                    code=code,
+                    name=(row.get("name") or code).strip(),
+                    elements=parse_elements(row.get("element")),
+                    cost=_as_int(row.get("cost")),
+                    power=_as_int(row.get("power")),
+                    card_type=sys.intern(card_type),
+                    text=text,
+                    job=sys.intern((row.get("job") or "").strip()),
+                    categories=_categories(
+                        row.get("category_1"), row.get("category_2")
                     ),
-                )
+                    rarity=sys.intern((row.get("rarity") or "").strip()),
+                    set_name=sys.intern((row.get("set") or "").strip()),
+                    ex_burst=_as_bool(row.get("ex_burst")),
+                    multicard=_as_bool(row.get("multicard")),
+                    limit_break=_as_bool(row.get("limit_break")),
+                    sability=_as_bool(row.get("sability")) or "《S》" in text,
+                    crystal_effect=_as_bool(row.get("crystal_effect"))
+                    or "《C》" in text,
+                ),
             )
-    return _build_database(records, alias_table)
+
+
+def load_cards_from_csv(
+    path: Path | str, alias_table: Path | str | None = None
+) -> CardDatabase:
+    """Load English card definitions from ``fftcg_data.csv``."""
+    return _build_database(_csv_records(path), alias_table)
+
+
+def _json_records(path: Path | str) -> Iterator[tuple[str, Card]]:
+    with open(path, encoding="utf-8") as fp:
+        data = json.load(fp)
+    for record in data.get("cards", data) if isinstance(data, dict) else data:
+        code = str(record.get("code") or "").strip()
+        card_type = str(record.get("type_en") or record.get("type") or "").strip()
+        if not code or card_type not in CARD_TYPES:
+            continue
+        yield (
+            code,
+            Card(
+                code=code,
+                name=str(record.get("name_en") or record.get("name") or code),
+                elements=parse_elements(record.get("element")),
+                cost=_as_int(record.get("cost")),
+                power=_as_int(record.get("power")),
+                card_type=sys.intern(card_type),
+                text=str(record.get("text_en") or record.get("text") or ""),
+                job=sys.intern(str(record.get("job_en") or record.get("job") or "")),
+                categories=_categories(
+                    record.get("category_1"), record.get("category_2")
+                ),
+                rarity=sys.intern(str(record.get("rarity") or "")),
+                set_name=sys.intern(str(record.get("set") or "")),
+                ex_burst=_as_bool(record.get("ex_burst")),
+                multicard=_as_bool(record.get("multicard")),
+                limit_break=_as_bool(record.get("limit_break")),
+                sability="《S》" in str(record.get("text_en") or ""),
+                crystal_effect="《C》" in str(record.get("text_en") or ""),
+            ),
+        )
 
 
 def load_cards_from_json(
     path: Path | str, alias_table: Path | str | None = None
 ) -> CardDatabase:
     """Load card definitions from the card API JSON (``data/cards.json``)."""
-    with open(path, encoding="utf-8") as fp:
-        data = json.load(fp)
-    records_in = data.get("cards", data) if isinstance(data, dict) else data
-
-    records: list[tuple[str, dict]] = []
-    for record in records_in:
-        code = str(record.get("code") or "").strip()
-        card_type = str(record.get("type_en") or record.get("type") or "").strip()
-        if not code or card_type not in CARD_TYPES:
-            continue
-        records.append(
-            (
-                code,
-                dict(
-                    code=code,
-                    name=str(record.get("name_en") or record.get("name") or code),
-                    elements=parse_elements(record.get("element")),
-                    cost=_as_int(record.get("cost")),
-                    power=_as_int(record.get("power")),
-                    card_type=card_type,
-                    text=str(record.get("text_en") or record.get("text") or ""),
-                    job=str(record.get("job_en") or record.get("job") or ""),
-                    categories=_categories(
-                        record.get("category_1"), record.get("category_2")
-                    ),
-                    rarity=str(record.get("rarity") or ""),
-                    set_name=str(record.get("set") or ""),
-                    ex_burst=_as_bool(record.get("ex_burst")),
-                    multicard=_as_bool(record.get("multicard")),
-                    limit_break=_as_bool(record.get("limit_break")),
-                    sability="《S》" in str(record.get("text_en") or ""),
-                    crystal_effect="《C》" in str(record.get("text_en") or ""),
-                ),
-            )
-        )
-    return _build_database(records, alias_table)
+    return _build_database(_json_records(path), alias_table)
 
 
 def default_card_source() -> Path:

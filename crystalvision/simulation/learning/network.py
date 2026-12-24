@@ -273,6 +273,83 @@ if TORCH_AVAILABLE:
             value = self.value_head(state).squeeze(-1)
             return logits, value
 
+    def _single_forward(model: DistillNet):
+        """``model(batch, card_table)`` for one unpadded decision, faster.
+
+        The same torch operations on tensors of the same shapes in the same
+        order, so the outputs are equal bit for bit. Left out is what does
+        nothing for a batch of one in eval mode: the module calls around each
+        operation, dropout, and masking with an all-false mask.
+        """
+        config = model.config
+        d, heads = config.d_model, config.heads
+        dh = d // heads
+        scale = math.sqrt(dh)
+        shape = (d,)
+        linear, gelu, layer_norm = F.linear, F.gelu, torch.layer_norm
+
+        def of(module) -> tuple:
+            return module.weight.detach(), module.bias.detach()
+
+        card_proj, dyn_proj = of(model.card_proj), of(model.dyn_proj)
+        pool_proj, scalar_proj = of(model.pool_proj), of(model.scalar_proj)
+        zone_emb = model.zone_emb.weight.detach()
+        pool_emb = model.pool_emb.detach()
+        act_emb = model.act_type_emb.weight.detach()
+        act_proj = of(model.act_proj)
+        blocks = [
+            (
+                (*of(block.ln1), block.ln1.eps),
+                of(block.qkv),
+                of(block.out),
+                (*of(block.ln2), block.ln2.eps),
+                of(block.ff[0]),
+                of(block.ff[2]),
+            )
+            for block in model.blocks
+        ]
+        last = (*of(model.ln), model.ln.eps)
+        act_in, act_mid, act_out = (of(model.act_head[i]) for i in (0, 2, 4))
+        value_in, value_out = (of(model.value_head[i]) for i in (0, 2))
+        no_entity = torch.zeros(1, 1, d)
+
+        def forward(batch: dict, card_table):
+            ent = (
+                linear(card_table[batch["rows"]], *card_proj)
+                + zone_emb[batch["zones"]]
+                + linear(batch["dyn"], *dyn_proj)
+            )
+            pools = linear(batch["pools"], *pool_proj) + pool_emb
+            glob = linear(batch["scalars"], *scalar_proj)[:, None, :]
+            x = torch.cat([glob, pools, ent], dim=1)
+            head = 1 + pools.shape[1]
+            t = x.shape[1]
+            for ln1, qkv, out, ln2, wide, narrow in blocks:
+                q, k, v = linear(layer_norm(x, shape, *ln1), *qkv).chunk(3, dim=-1)
+                q = q.view(1, t, heads, dh).transpose(1, 2)
+                k = k.view(1, t, heads, dh).transpose(1, 2)
+                v = v.view(1, t, heads, dh).transpose(1, 2)
+                attn = torch.softmax(q @ k.transpose(-1, -2) / scale, dim=-1)
+                x = x + linear((attn @ v).transpose(1, 2).reshape(1, t, d), *out)
+                x = x + linear(gelu(linear(layer_norm(x, shape, *ln2), *wide)), *narrow)
+            x = layer_norm(x, shape, *last)
+            state = x[:, 0]
+            none = t - head  # index of the zero row
+            ents = torch.cat([x[:, head:], no_entity], dim=1)[0]
+            src, tgt = batch["act_src"][0], batch["act_tgt"][0]
+            src = ents[torch.where(src < 0, none, src)][None]
+            tgt = ents[torch.where(tgt < 0, none, tgt)][None]
+            act = act_emb[batch["act_type"]] + linear(batch["act_feats"], *act_proj)
+            y = torch.cat(
+                [state[:, None, :].expand(-1, act.shape[1], -1), act, src, tgt],
+                dim=-1,
+            )
+            y = linear(gelu(linear(gelu(linear(y, *act_in)), *act_mid)), *act_out)
+            value = linear(gelu(linear(state, *value_in)), *value_out)
+            return y.squeeze(-1), value.squeeze(-1)
+
+        return forward
+
 else:  # pragma: no cover - torch absent
 
     class DistillNet:  # type: ignore[no-redef]
@@ -376,6 +453,8 @@ class NetworkEvaluator:
     def __init__(self, model) -> None:
         require_torch()
         self.model = model.to("cpu").eval()
+        # Only for the plain model: a subclass or stand-in keeps its own call.
+        self._single = _single_forward(model) if type(model) is DistillNet else None
         self.table = enc.CardTable()
         self._table_tensor = None
         self._table_rows = -1
@@ -392,11 +471,13 @@ class NetworkEvaluator:
         """``(logits [A] float32, P(win) for the deciding seat)``."""
         start = time.perf_counter()
         batch = to_tensors(collate([encoding], self.table))
+        n = len(encoding["act_type"])
+        padded = not n or not len(encoding["codes"])
+        forward = self.model if padded or self._single is None else self._single
         with torch.inference_mode():
-            logits, value = self.model(batch, self._card_tensor())
+            logits, value = forward(batch, self._card_tensor())
         self.calls += 1
         self.seconds += time.perf_counter() - start
-        n = len(encoding["act_type"])
         return logits[0, :n].numpy().copy(), float(torch.sigmoid(value[0]))
 
 

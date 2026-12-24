@@ -102,14 +102,21 @@ class Phase1Featurizer:
         self.base = state_features(game, seat)
 
     def phi(self, action) -> np.ndarray:
-        out = np.empty(PHASE1_FEATURE_SIZE, dtype=np.float64)
-        out[:HAND_START] = action_features(self.game, self.seat, action, self.base)
-        out[HAND_START:DECK_START] = self.hand_counts
-        if isinstance(action, (PlayCard, DiscardOne)):
-            slot = self.hand_slots[action.hand_index]
-            if slot is not None:
-                out[HAND_START + slot] -= 1.0 / 3.0
-        out[DECK_START:] = self.deck
-        if isinstance(action, ATTACK_ACTIONS):
-            out[DECK_START + 2] = self.summons
+        return self.phis((action,))[0]
+
+    def phis(self, actions) -> np.ndarray:
+        """phi(s, a) of every action, one per row."""
+        out = np.empty((len(actions), PHASE1_FEATURE_SIZE), dtype=np.float64)
+        out[:, HAND_START:DECK_START] = self.hand_counts
+        out[:, DECK_START:] = self.deck
+        for row, action in enumerate(actions):
+            out[row, :HAND_START] = action_features(
+                self.game, self.seat, action, self.base
+            )
+            if isinstance(action, (PlayCard, DiscardOne)):
+                slot = self.hand_slots[action.hand_index]
+                if slot is not None:
+                    out[row, HAND_START + slot] -= 1.0 / 3.0
+            elif isinstance(action, ATTACK_ACTIONS):
+                out[row, DECK_START + 2] = self.summons
         return out

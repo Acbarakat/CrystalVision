@@ -55,8 +55,7 @@ import sys
 import time
 from argparse import ArgumentParser
 from collections import Counter
-from concurrent.futures import Future, ProcessPoolExecutor, as_completed
-from contextlib import contextmanager
+from concurrent.futures import as_completed
 from pathlib import Path
 
 import numpy as np
@@ -67,6 +66,7 @@ from . import ismcts
 from . import phase2g as g
 from .harness import sub_decisions_record, wilson
 from .policies import RandomPolicy
+from .pool import game_pool
 
 TRACK = "search_distillation"
 STAGES = ("data", "encode", "train", "baselines", "eval", "search", "replay", "analyze")
@@ -111,29 +111,6 @@ def _init_worker(snapshot_w, extra=None) -> None:
     _WORKER.update(extra or {})
 
 
-class _InlineExecutor:
-    def submit(self, fn, *args, **kwargs) -> Future:
-        future: Future = Future()
-        try:
-            future.set_result(fn(*args, **kwargs))
-        except Exception as error:  # noqa: BLE001 - surfaced by result()
-            future.set_exception(error)
-        return future
-
-
-@contextmanager
-def _executor(workers: int, initializer=None, initargs=()):
-    if workers <= 0:
-        if initializer is not None:
-            initializer(*initargs)
-        yield _InlineExecutor()
-        return
-    with ProcessPoolExecutor(
-        workers, initializer=initializer, initargs=initargs
-    ) as pool:
-        yield pool
-
-
 def _run_tasks(tasks, fn, path_for, workers, snapshot_w, label, extra=None):
     """Run ``fn(task)`` for every task whose id is not yet recorded; append
     each result to ``path_for(task)`` as it finishes."""
@@ -150,7 +127,7 @@ def _run_tasks(tasks, fn, path_for, workers, snapshot_w, label, extra=None):
         return 0
     start = time.perf_counter()
     last = 0.0
-    with _executor(workers, _init_worker, (snapshot_w, extra)) as pool:
+    with game_pool(workers, _init_worker, (snapshot_w, extra)) as pool:
         futures = {pool.submit(fn, task): task for task in todo}
         for count, future in enumerate(as_completed(futures), 1):
             record = future.result()
@@ -268,7 +245,7 @@ def run_encode(args) -> dict:
     games_dir = str(args.out / "data" / "records")
     start = time.perf_counter()
     usable = [r for r in records if not r["aborted"]]
-    with _executor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = [pool.submit(_verify_record, (r, games_dir)) for r in usable]
         checks = dict(f.result() for f in futures)
     failed = {k: v for k, v in checks.items() if v is not True}
@@ -903,7 +880,7 @@ def run_replay(args, snapshot_w) -> dict:
             key=lambda r: (r["condition"], r["k"]),
         )
         data_picks.extend(records[: args.replay_data_per_block])
-    with _executor(args.workers, _init_worker, (snapshot_w, None)) as pool:
+    with game_pool(args.workers, _init_worker, (snapshot_w, None)) as pool:
         game_futures = [
             (kind, pool.submit(_replay_eval_game, (task, record)))
             for kind, task, record in picks
