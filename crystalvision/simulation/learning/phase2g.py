@@ -28,7 +28,7 @@ import math
 import os
 import time
 from argparse import ArgumentParser, BooleanOptionalAction
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +37,7 @@ from . import extended as ext
 from . import phase1 as p1
 from .harness import sub_decisions_record, wilson
 from .policies import RandomPolicy
+from .pool import game_pool
 
 CONDITIONS = p1.CONDITIONS
 ARMS = p1.ARMS
@@ -981,7 +982,7 @@ def main(argv=None) -> int:
         "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     (args.out / "run_meta.json").write_text(json.dumps(meta, indent=1))
-    with ProcessPoolExecutor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = {
             pool.submit(
                 job,

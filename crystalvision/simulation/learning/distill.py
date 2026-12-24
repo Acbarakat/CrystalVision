@@ -457,9 +457,9 @@ def build_dataset(records: list[dict], workers: int = 0) -> dict:
     usable = [r for r in records if not r["aborted"] and r["decisions"]]
     usable.sort(key=lambda r: r["id"])
     if workers > 0:
-        from concurrent.futures import ProcessPoolExecutor
+        from .pool import game_pool
 
-        with ProcessPoolExecutor(workers) as pool:
+        with game_pool(workers) as pool:
             encoded = list(pool.map(replay_encode, usable, chunksize=4))
     else:
         encoded = [replay_encode(r) for r in usable]

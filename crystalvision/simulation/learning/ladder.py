@@ -36,10 +36,9 @@ import os
 import platform
 import time
 from argparse import ArgumentParser
-from concurrent.futures import Future, ProcessPoolExecutor, as_completed
-from contextlib import contextmanager
+from concurrent.futures import as_completed
 from dataclasses import asdict, dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +49,7 @@ from . import ismcts
 from . import ladder_ratings as lr
 from . import phase2g as g
 from .policies import RandomPolicy
+from .pool import game_pool
 
 # Bump when a change makes cached games no longer comparable (a rules or
 # engine change, a new schedule): every cached game is then ignored.
@@ -689,25 +689,15 @@ def play_chunk(task: dict) -> dict:
     return {**task, "rows": rows}
 
 
-class _InlineExecutor:
-    """``--workers 0``: run each task in this process when submitted."""
-
-    def submit(self, fn, *args, **kwargs) -> Future:
-        future: Future = Future()
-        try:
-            future.set_result(fn(*args, **kwargs))
-        except Exception as error:  # noqa: BLE001 - surfaced by result()
-            future.set_exception(error)
-        return future
-
-
-@contextmanager
-def _executor(workers: int):
-    if workers <= 0:
-        yield _InlineExecutor()
-        return
-    with ProcessPoolExecutor(workers) as pool:
-        yield pool
+def _preloads(tasks) -> list:
+    """Loaders for the networks these tasks play with (shared by the pool)."""
+    names = {
+        player.weights
+        for task in tasks
+        for player in (task["a"], task["b"])
+        if player.kind in ("network", "guided")
+    }
+    return [partial(_network_evaluator, name) for name in sorted(names)]
 
 
 def tasks_for(cells) -> list[dict]:
@@ -748,7 +738,7 @@ def run(
     played = 0
     last = 0.0
     start = time.perf_counter()
-    with _executor(workers) as pool:
+    with game_pool(workers, preload=_preloads(tasks)) as pool:
         futures = [pool.submit(play_chunk, t) for t in tasks]
         for fut in as_completed(futures):
             done = fut.result()

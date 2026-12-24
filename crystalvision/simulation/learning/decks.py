@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import random
 
-from ..decks import load_deck
+from ..decks import load_deck_codes
 from ..engine.cards import Card, deck_cards, load_card_database
 
 OPUS_PREFIX = "1-"
@@ -34,7 +34,7 @@ def opus1_pool(database=None) -> list[Card]:
 def starter_decks(database=None) -> dict[str, list[Card]]:
     database = database or load_card_database()
     return {
-        name: deck_cards(load_deck(name)["code"].tolist(), database)
+        name: deck_cards(load_deck_codes(name), database)
         for name in STARTER_DECKS
     }
 

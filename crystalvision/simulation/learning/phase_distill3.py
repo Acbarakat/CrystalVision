@@ -50,6 +50,7 @@ from . import distill as d
 from . import phase2g as g
 from . import phase_distill as pd
 from .harness import sub_decisions_record
+from .pool import game_pool
 
 TRACK = "search_distillation_stage3"
 STAGES = ("data", "encode", "train", "eval", "search", "replay", "analyze")
@@ -257,7 +258,7 @@ def run_encode(args) -> dict:
     games_dir = str(args.out / "data" / "records")
     start = time.perf_counter()
     usable = [r for r in records if not r["aborted"]]
-    with pd._executor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = [pool.submit(pd._verify_record, (r, games_dir)) for r in usable]
         checks = dict(f.result() for f in futures)
     failed = {k: v for k, v in checks.items() if v is not True}
@@ -514,7 +515,7 @@ def run_replay(args, snapshot_w) -> dict:
                     )[:1]
                 )
     eval_checks, search_checks = [], []
-    with pd._executor(args.workers, pd._init_worker, (snapshot_w, None)) as pool:
+    with game_pool(args.workers, pd._init_worker, (snapshot_w, None)) as pool:
         futures = [
             (kind, pool.submit(pd._replay_eval_game, (task, record)))
             for kind, task, record in picks

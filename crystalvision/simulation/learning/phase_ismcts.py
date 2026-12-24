@@ -52,8 +52,7 @@ import sys
 import time
 from argparse import ArgumentParser
 from collections import Counter
-from concurrent.futures import Future, ProcessPoolExecutor, as_completed
-from contextlib import contextmanager
+from concurrent.futures import as_completed
 from pathlib import Path
 
 import numpy as np
@@ -65,6 +64,7 @@ from . import phase2g as g
 from . import phase_td as td
 from .harness import sub_decisions_record, wilson
 from .policies import RandomPolicy
+from .pool import game_pool
 
 TRACK = "separate_ismcts"
 ALGORITHM = "so_ismcts"
@@ -157,31 +157,6 @@ _WORKER: dict = {}
 def _init_worker(snapshot_w, settings) -> None:
     _WORKER["snapshot_w"] = np.asarray(snapshot_w, dtype=np.float64)
     _WORKER["settings"] = dict(settings)
-
-
-class _InlineExecutor:
-    """``--workers 0``: run each task in this process when submitted."""
-
-    def submit(self, fn, *args, **kwargs) -> Future:
-        future: Future = Future()
-        try:
-            future.set_result(fn(*args, **kwargs))
-        except Exception as error:  # noqa: BLE001 - surfaced by result()
-            future.set_exception(error)
-        return future
-
-
-@contextmanager
-def _executor(workers: int, initializer=None, initargs=()):
-    if workers <= 0:
-        if initializer is not None:
-            initializer(*initargs)
-        yield _InlineExecutor()
-        return
-    with ProcessPoolExecutor(
-        workers, initializer=initializer, initargs=initargs
-    ) as pool:
-        yield pool
 
 
 def play_ismcts_game(task, snapshot_w=None, settings=None) -> dict:
@@ -397,7 +372,7 @@ def run_frozen(args, init_w, snapshot_w) -> None:
     out = args.out / "frozen"
     out.mkdir(parents=True, exist_ok=True)
     sizes = _sizes(args)
-    with _executor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = {}
         for name in FROZEN_POLICIES:
             for cond in args.conditions:
@@ -517,7 +492,7 @@ def run_ismcts(args, snapshot_w) -> None:
     total = len(todo)
     print(f"ismcts: {total} games to play", flush=True)
     start = time.perf_counter()
-    with _executor(
+    with game_pool(
         args.workers,
         initializer=_init_worker,
         initargs=(snapshot_w.tolist(), _settings(args)),
@@ -578,7 +553,7 @@ def run_replay(args, snapshot_w) -> dict:
             records.sort(key=lambda r: (r["opp"], r["order"] != "first", r["g"]))
             picks.extend(records[: args.replay_per_job])
     baselines = load_baselines(args.out)
-    with _executor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         ismcts_futures = [
             pool.submit(_replay_one, r, snapshot_w.tolist(), settings) for r in picks
         ]
@@ -789,7 +764,7 @@ def analyze(args, snapshot_w) -> dict:
 
     missing = [res for res in baselines if subset_name(res) not in subsets]
     if missing:
-        with _executor(args.workers) as pool:
+        with game_pool(args.workers) as pool:
             futures = {
                 pool.submit(
                     subset_random_eval, res, sizes, snapshot_w.tolist()

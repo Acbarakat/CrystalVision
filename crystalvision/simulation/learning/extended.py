@@ -32,7 +32,7 @@ import subprocess
 import time
 import traceback
 from argparse import ArgumentParser, BooleanOptionalAction
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +43,7 @@ from .harness import deck_pairs, sub_decisions_record, wilson
 from .harness import play_game as _play_game
 from .linear_q import LinearQAgent
 from .policies import RandomPolicy
+from .pool import game_pool
 from .trajectory import TrajectoryLogger
 
 CONDITIONS = (
@@ -801,7 +802,7 @@ def main(argv=None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     opp_seeds = tuple(range(args.opponent_seeds))
     results = []
-    with ProcessPoolExecutor(args.workers) as pool:
+    with game_pool(args.workers) as pool:
         futures = {
             pool.submit(
                 job,
