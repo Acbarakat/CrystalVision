@@ -370,6 +370,22 @@ class ISMCTSPolicy:
             steps += 1
             path.append((child, seat))
             node = child
+        steps, outcome = self._rollout(sim, rng, steps)
+        self.stats["sim_steps"] += steps
+        for child, seat in path:
+            child.visits += 1
+            child.reward += outcome if seat == 0 else 1.0 - outcome
+        discard(game)
+
+    def _rollout(self, sim, rng: random.Random, steps: int) -> tuple[int, float]:
+        """Play the simulation out; ``(steps, reward of seat 0)``.
+
+        The reward is 1 for a seat-0 win, 0 for a seat-1 win and 0.5 for a
+        draw or a rollout capped at ``max_sim_steps`` (so seat 1 gets
+        ``1 - reward``). Subclasses replace the rollout policy or cut the
+        rollout short with a leaf evaluator (``ismcts_v2``, issue #121).
+        """
+        game = sim.game
         rollout = (
             RandomPolicy(rng.getrandbits(64)),
             RandomPolicy(rng.getrandbits(64)),
@@ -381,8 +397,4 @@ class ISMCTSPolicy:
         if not game.over:
             self.stats["rollout_truncations"] += 1
         winner = game.state.winner
-        self.stats["sim_steps"] += steps
-        for child, seat in path:
-            child.visits += 1
-            child.reward += 0.5 if winner is None else float(winner == seat)
-        discard(game)
+        return steps, 0.5 if winner is None else float(winner == 0)
