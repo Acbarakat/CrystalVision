@@ -354,7 +354,7 @@ def test_registered_protocol_constants():
     assert pv2.GAMES_PER_ORDER == 50 and pv2.SUBSET_PER_ORDER == 10
     assert pv2.OPPONENT_SEEDS == 5 and pv2.TIME_TOLERANCE == 1.10
     assert pv2.PRIMARY == (("A1", "A0"), ("A2", "A1"), ("A3", "A1"))
-    assert all(isinstance(n, int) and n > 0 for n in pv2.TIME_ITERATIONS.values())
+    assert pv2.TIME_ITERATIONS == {"A2_time": 73, "A3_time": 159}  # §11.3
     assert (
         pv2.SNAPSHOT_SHA256 == phase2g.load_snapshot(pv2.DEFAULT_SNAPSHOT)[1]["sha256"]
     )

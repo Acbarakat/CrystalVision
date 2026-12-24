@@ -107,7 +107,8 @@ EPSILON = 0.1
 HORIZON = 20
 GAMES_PER_ORDER = 50  # per opponent seed and seat order: 500 per job
 SUBSET_PER_ORDER = 10  # A4 subset: the first 10 games of each block
-TIME_ITERATIONS = {"A2_time": None, "A3_time": None}  # set by calibration
+# Equal-time iteration counts, fixed by the calibration of protocol §11.3.
+TIME_ITERATIONS = {"A2_time": 73, "A3_time": 159}
 TIME_TOLERANCE = 1.10
 # SHA-256 of the committed leaf evaluator (learning/weights/ismcts_v2_leaf_value.json)
 LEAF_SHA256 = "43ba2e735f74525986adaf5d9f0e0f4677c3f8f637b432f93667e450d430b797"
