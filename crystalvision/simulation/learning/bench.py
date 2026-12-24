@@ -1,0 +1,642 @@
+"""Reproducible speed / memory benchmark and exactness traces for experiments.
+
+    export PYTHONHASHSEED=0 SDL_VIDEODRIVER=dummy PYTHONPATH=.
+    python -m crystalvision.simulation.learning.bench time --out runs/bench.json
+    python -m crystalvision.simulation.learning.bench loops
+    python -m crystalvision.simulation.learning.bench many --counts 1 10 100
+    python -m crystalvision.simulation.learning.bench pool --workers 12
+    python -m crystalvision.simulation.learning.bench trace --out new.jsonl
+    python -m crystalvision.simulation.learning.bench compare base.jsonl new.jsonl
+
+* ``time`` plays fixed games of each workload in one process and reports
+  seconds per game and the process's peak RSS.
+* ``loops`` times the loops around the engine that are not experiments: the CLI
+  loop (``Game`` + ``RandomAgent``), the same game recorded, a verified replay
+  and pygame frames.
+* ``many`` keeps N games alive in one process and steps them in turn (the
+  hosted-server shape, issue #23): throughput and memory per live game.
+* ``pool`` plays a fixed ladder block with a process pool and reports wall time
+  and the peak memory of the whole process tree. The total is the sum of PSS
+  (proportional set size), so pages shared between workers count once.
+* ``trace`` plays the same games and writes one line per game with every live
+  decision (the legal actions, the chosen action, a digest of the full state
+  and the search's root statistics) and the final state, log and search
+  counters. ``compare`` checks two traces field by field, timings aside: two
+  checkouts that agree play every game, and every search in it, identically.
+
+The file uses absolute imports and only long-standing interfaces, so it can
+measure another checkout: ``PYTHONPATH=<checkout> python -P <this file> ...``.
+See ``docs/speed.md``.
+"""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import json
+import os
+import resource
+import sys
+import threading
+import time
+from argparse import ArgumentParser
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+from crystalvision.simulation.engine.agents import RandomAgent
+from crystalvision.simulation.engine.replay import GameRecorder, Replay, StateHasher
+from crystalvision.simulation.engine.rules import Game
+from crystalvision.simulation.envs.pettingzoo import FFTCGAECEnv, SeededSelectors
+from crystalvision.simulation.learning import extended as ext
+from crystalvision.simulation.learning import ladder
+from crystalvision.simulation.learning.policies import RandomPolicy
+
+# A ladder block of its own: no recorded, dev or held-out game uses its seeds.
+BENCH_BLOCK = 10
+
+#: name -> (player a, player b, sub-decision-compatible note)
+WORKLOADS: dict[str, tuple[str, str]] = {
+    "random": ("random", "random"),
+    "random_heur": ("random_heur", "random_heur"),
+    "snapshot": ("snapshot_det", "snapshot_det"),
+    "snapshot_heur": ("snapshot_heur", "snapshot_heur"),
+    "network": ("network_heur", "snapshot_heur"),
+    "ismcts10": ("ismcts10", "snapshot_det"),
+    "ismcts50": ("ismcts50", "snapshot_det"),
+    "ismcts50_heur": ("ismcts50_heur", "snapshot_heur"),
+    "guided50": ("guided50_heur", "snapshot_heur"),
+}
+#: games per condition for ``time`` (a multiple of the 5 conditions overall)
+TIME_GAMES = {
+    "random": 60,
+    "random_heur": 60,
+    "snapshot": 40,
+    "snapshot_heur": 40,
+    "network": 8,
+    "ismcts10": 2,
+    "ismcts50": 2,
+    "ismcts50_heur": 2,
+    "guided50": 2,
+}
+#: timings and provenance: everything else must match between checkouts
+VOLATILE = {"seconds", "search_seconds", "commit", "pythonhashseed"}
+
+
+def _sha(value) -> str:
+    return hashlib.sha256(repr(value).encode()).hexdigest()[:16]
+
+
+def tasks_for(workload: str, games: int, first: int = 0) -> list[tuple]:
+    """``(workload, condition, index)`` of the first ``games`` per condition."""
+    return [
+        (workload, condition, index)
+        for index in range(first, first + games)
+        for condition in ladder.CONDITIONS
+    ]
+
+
+def play(task) -> dict:
+    """Play one benchmark game through the ladder's own runner."""
+    workload, condition, index = task
+    a, b = (ladder.REGISTRY[name] for name in WORKLOADS[workload])
+    return ladder.play_one(a, b, condition, BENCH_BLOCK, index)
+
+
+# ----------------------------------------------------------------------
+# Exactness traces
+# ----------------------------------------------------------------------
+class _TracePolicy:
+    """Delegates to ``inner`` and records every live decision."""
+
+    def __init__(self, inner, rows: list, holder: dict) -> None:
+        self.inner = inner
+        self.rows = rows
+        self.holder = holder
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    def choose_index(self, env, seat: int) -> int:
+        game = self.holder["game"] = env.game
+        hasher = self.holder.setdefault("hasher", StateHasher())
+        actions = env.legal_actions
+        state = hasher.digest(game)[:16]
+        index = self.inner.choose_index(env, seat)
+        root = getattr(self.inner, "last_root", None)
+        self.rows.append(
+            [
+                seat,
+                repr(actions[index]),
+                len(actions),
+                _sha([repr(a) for a in actions]),
+                state,
+                _sha(root) if root is not None else None,
+            ]
+        )
+        return index
+
+
+def trace(task) -> dict:
+    """The benchmark game ``task`` with its full decision trace."""
+    rows: list = []
+    holder: dict = {}
+    inner_policies = []
+    make = ladder.make_policy
+
+    def traced(player, seed):
+        policy = make(player, seed)
+        inner_policies.append(policy)
+        return _TracePolicy(policy, rows, holder)
+
+    ladder.make_policy = traced
+    try:
+        record = play(task)
+    finally:
+        ladder.make_policy = make
+    game = holder["game"]
+    policies = []
+    for policy in inner_policies:
+        rng = getattr(policy, "rng", None)
+        policies.append(
+            {
+                "stats": {
+                    k: v
+                    for k, v in (getattr(policy, "stats", None) or {}).items()
+                    if k not in VOLATILE
+                },
+                "card_log": getattr(policy, "card_log", None),
+                "rng": _sha(rng.getstate()) if rng is not None else None,
+            }
+        )
+    return {
+        "task": list(task),
+        "record": record,
+        "decisions": rows,
+        "final_state": holder["hasher"].digest(game),
+        "log": _sha(game.state.log),
+        "log_lines": len(game.state.log),
+        "policies": policies,
+    }
+
+
+def _strip(value):
+    if isinstance(value, dict):
+        return {k: _strip(v) for k, v in value.items() if k not in VOLATILE}
+    if isinstance(value, list):
+        return [_strip(v) for v in value]
+    return value
+
+
+def compare(base_path, new_path) -> dict:
+    """Field-by-field comparison of two trace files (timings aside)."""
+
+    def load(path):
+        rows = {}
+        for line in Path(path).read_text().splitlines():
+            row = json.loads(line)
+            rows[tuple(row["task"])] = row
+        return rows
+
+    base, new = load(base_path), load(new_path)
+    out = {
+        "games": 0,
+        "identical": 0,
+        "decisions": 0,
+        "searches": 0,
+        "missing": sorted(map(list, set(base) ^ set(new))),
+        "mismatches": [],
+    }
+    for task in base:
+        if task not in new:
+            continue
+        a, b = _strip(base[task]), _strip(new[task])
+        out["games"] += 1
+        out["decisions"] += len(a["decisions"])
+        out["searches"] += sum(1 for d in a["decisions"] if d[5] is not None)
+        if a == b:
+            out["identical"] += 1
+            continue
+        where = [key for key in a if a[key] != b.get(key)]
+        first = next(
+            (
+                i
+                for i, (x, y) in enumerate(zip(a["decisions"], b["decisions"]))
+                if x != y
+            ),
+            None,
+        )
+        out["mismatches"].append(
+            {
+                "task": list(task),
+                "fields": where,
+                "first_decision": first,
+                "base": None if first is None else a["decisions"][first],
+                "new": None if first is None else b["decisions"][first],
+            }
+        )
+    out["ok"] = (
+        out["games"] > 0 and out["identical"] == out["games"] and not out["missing"]
+    )
+    return out
+
+
+# ----------------------------------------------------------------------
+# Timing and memory
+# ----------------------------------------------------------------------
+def peak_rss_mb() -> float:
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+
+
+def warm_up() -> None:
+    """Load the card database, the scripts and lazy imports, untimed."""
+    ext._setup()
+    ladder.play_one(
+        ladder.REGISTRY["random"],
+        ladder.REGISTRY["snapshot_heur"],
+        ladder.CONDITIONS[0],
+        BENCH_BLOCK,
+        ladder.PAIRING_GAMES,
+    )
+
+
+def _timed(task) -> dict:
+    """One game and the peak RSS of the process that played it."""
+    return {**play(task), "peak_rss_mb": peak_rss_mb()}
+
+
+def time_workload(workload: str, games: int, first: int = 0, workers: int = 1) -> dict:
+    """Seconds per game over the workload's fixed games.
+
+    With ``workers`` > 1 the games run in that many processes at once; the
+    reported seconds are still each game's own.
+    """
+    tasks = tasks_for(workload, games, first)
+    warm_up()
+    start = time.perf_counter()
+    if workers > 1:
+        with ProcessPoolExecutor(workers, initializer=warm_up) as pool:
+            rows = list(pool.map(_timed, tasks))
+    else:
+        rows = [_timed(task) for task in tasks]
+    wall = time.perf_counter() - start
+    seconds = sum(row["seconds"] for row in rows)
+    searches = [r[f"{s}_search"] for r in rows for s in "ab" if f"{s}_search" in r]
+    out = {
+        "workload": workload,
+        "games": len(rows),
+        "workers": workers,
+        "wall_seconds": wall,
+        "seconds_per_game": seconds / len(rows),
+        "game_seconds": [r["seconds"] for r in rows],
+        "steps": sum(r.get("steps", 0) for r in rows),
+        "sim_steps": sum(s["sim_steps"] for s in searches),
+        "iterations": sum(s["iterations"] for s in searches),
+        "searches": sum(s["searches"] for s in searches),
+        "aborted": sum(r["aborted"] for r in rows),
+        "peak_rss_mb": max(r["peak_rss_mb"] for r in rows),
+    }
+    return out
+
+
+# ----------------------------------------------------------------------
+# Loops around the engine: CLI, recording, replay, rendering, many games
+# ----------------------------------------------------------------------
+def _cli_game(seed: int, record: bool = False, frame=None):
+    """The headless ``simulate.py`` loop: two ``RandomAgent`` seats."""
+    decks, pair, _label = ext.game_decks("starter_mix", seed, seed)
+    agents = [RandomAgent(seed), RandomAgent(seed + 1)]
+    game = Game([decks[pair[0]], decks[pair[1]]], names=pair, seed=seed)
+    recorder = GameRecorder.attach(game) if record else None
+    steps = 0
+    while not game.over and steps < 5000:
+        seat = game.decision_player
+        game.apply(agents[seat].choose(game, game.legal_actions()), player_index=seat)
+        steps += 1
+        if frame is not None:
+            frame(game)
+    return game, steps, recorder
+
+
+def loops_workload(games: int = 40, frames_games: int = 1) -> dict:
+    """Seconds per game (or per frame) of the non-experiment loops."""
+    warm_up()
+    seeds = [
+        ladder.LADDER_SPACE + BENCH_BLOCK * 1_000_000 + 900_000 + i
+        for i in range(games)
+    ]
+    out: dict = {"games": games}
+
+    def clock(fn):
+        start = time.perf_counter()
+        value = fn()
+        return time.perf_counter() - start, value
+
+    seconds, played = clock(lambda: [_cli_game(seed) for seed in seeds])
+    out["cli_seconds_per_game"] = seconds / games
+    out["cli_steps"] = sum(steps for _game, steps, _recorder in played)
+    out["cli_logs"] = _sha([_sha(game.state.log) for game, _s, _r in played])
+    seconds, played = clock(lambda: [_cli_game(seed, record=True) for seed in seeds])
+    out["recorded_seconds_per_game"] = seconds / games
+    records = [recorder.record() for _game, _steps, recorder in played]
+    out["records_digest"] = _sha([record.dumps() for record in records])
+    seconds, _ = clock(lambda: [Replay(record).run() for record in records])
+    out["replay_seconds_per_game"] = seconds / games
+    try:
+        from crystalvision.simulation.engine.render import PygameRenderer
+    except ImportError:
+        return out
+    frames = [0, 0.0]
+    renderer: list = []
+
+    def frame(game):
+        if not renderer or renderer[0].game is not game:
+            renderer[:] = [PygameRenderer(game, render_mode="rgb_array", viewer=0)]
+        start = time.perf_counter()
+        renderer[0].render()
+        frames[0] += 1
+        frames[1] += time.perf_counter() - start
+
+    for seed in seeds[:frames_games]:
+        _cli_game(seed, frame=frame)
+    out["frames"] = frames[0]
+    out["frame_ms"] = 1000 * frames[1] / max(1, frames[0])
+    return out
+
+
+def _uss_mb() -> float:
+    return _smaps(os.getpid()).get("uss", 0.0)
+
+
+def many_workload(count: int, steps_per_game: int = 60) -> dict:
+    """``count`` live games in this process, stepped in turn (random moves)."""
+    warm_up()
+    gc.collect()
+    before = _uss_mb()
+    base = ladder.LADDER_SPACE + BENCH_BLOCK * 1_000_000 + 950_000
+    start = time.perf_counter()
+    envs, policies = [], []
+    for i in range(count):
+        decks, pair, _label = ext.game_decks("starter_mix", base + i, i)
+        env = FFTCGAECEnv(
+            [decks[pair[0]], decks[pair[1]]],
+            seed=base + i,
+            action_mode="base",
+            selectors=SeededSelectors(base + i),
+        )
+        env.reset(seed=base + i)
+        envs.append(env)
+        policies.append([RandomPolicy(2 * i), RandomPolicy(2 * i + 1)])
+    created = time.perf_counter() - start
+    steps = 0
+    start = time.perf_counter()
+    for _ in range(steps_per_game):
+        for env, pair_ in zip(envs, policies):
+            if env.game.over:
+                continue
+            seat = env.possible_agents.index(env.agent_selection)
+            env.step(pair_[seat].choose_index(env, seat))
+            steps += 1
+    seconds = time.perf_counter() - start
+    after = _uss_mb()
+    return {
+        "live_games": count,
+        "create_ms_per_game": 1000 * created / count,
+        "steps": steps,
+        "steps_per_second": steps / seconds,
+        "process_uss_mb": after,
+        "mb_per_game": (after - before) / count,
+        "logs": _sha([_sha(env.game.state.log) for env in envs]),
+    }
+
+
+def _tree(pid: int) -> list[int]:
+    """``pid`` and its live descendants."""
+    pids, stack = [], [pid]
+    while stack:
+        current = stack.pop()
+        pids.append(current)
+        try:
+            for task in os.listdir(f"/proc/{current}/task"):
+                with open(f"/proc/{current}/task/{task}/children") as handle:
+                    stack.extend(int(child) for child in handle.read().split())
+        except OSError:
+            continue
+    return pids
+
+
+def _smaps(pid: int) -> dict[str, float]:
+    """RSS / PSS / private MB of one process (``smaps_rollup``)."""
+    fields = {}
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) == 3 and parts[2] == "kB":
+                    fields[parts[0][:-1]] = int(parts[1]) / 1024.0
+    except OSError:
+        return {}
+    return {
+        "rss": fields.get("Rss", 0.0),
+        "pss": fields.get("Pss", 0.0),
+        "uss": fields.get("Private_Clean", 0.0) + fields.get("Private_Dirty", 0.0),
+    }
+
+
+class MemorySampler(threading.Thread):
+    """Samples the memory of this process and its children while it runs."""
+
+    def __init__(self, interval: float = 0.5) -> None:
+        super().__init__(daemon=True)
+        self.interval = interval
+        self.peak_total_pss = 0.0
+        self.peak_total_rss = 0.0
+        self.peak_worker_rss = 0.0
+        self.peak_worker_uss = 0.0
+        self.peak_worker_pss = 0.0
+        self.samples = 0
+        self._done = threading.Event()
+
+    def sample(self) -> None:
+        me = os.getpid()
+        rows = {pid: _smaps(pid) for pid in _tree(me)}
+        rows = {pid: row for pid, row in rows.items() if row}
+        self.peak_total_pss = max(
+            self.peak_total_pss, sum(r["pss"] for r in rows.values())
+        )
+        self.peak_total_rss = max(
+            self.peak_total_rss, sum(r["rss"] for r in rows.values())
+        )
+        for pid, row in rows.items():
+            if pid != me:
+                self.peak_worker_rss = max(self.peak_worker_rss, row["rss"])
+                self.peak_worker_uss = max(self.peak_worker_uss, row["uss"])
+                self.peak_worker_pss = max(self.peak_worker_pss, row["pss"])
+        self.samples += 1
+
+    def run(self) -> None:
+        while not self._done.wait(self.interval):
+            self.sample()
+
+    def stop(self) -> dict:
+        self.sample()
+        self._done.set()
+        self.join()
+        return {
+            "peak_total_pss_mb": self.peak_total_pss,
+            "peak_total_rss_mb": self.peak_total_rss,
+            "peak_worker_rss_mb": self.peak_worker_rss,
+            "peak_worker_uss_mb": self.peak_worker_uss,
+            "peak_worker_pss_mb": self.peak_worker_pss,
+            "samples": self.samples,
+        }
+
+
+def pool_workload(
+    out_dir, players, workers: int, games: int, search_games: int
+) -> dict:
+    """A small ladder run (fresh cache) through the ladder's own pool."""
+    cache = ladder.Cache(Path(out_dir))
+    cells = ladder.plan(
+        [ladder.REGISTRY[name] for name in players],
+        cache,
+        block=BENCH_BLOCK,
+        games=games,
+        search_games=search_games,
+    )
+    sampler = MemorySampler()
+    sampler.start()
+    start = time.perf_counter()
+    played = ladder.run(cells, cache, workers=workers, progress=None)
+    seconds = time.perf_counter() - start
+    memory = sampler.stop()
+    rows = []
+    for cell in cells:
+        rows += [
+            [cell.a.id, cell.b.id, cell.condition, r["index"], _sha(_strip(r))]
+            for r in cache.load(cell.a, cell.b, cell.condition, BENCH_BLOCK).values()
+        ]
+    return {
+        "players": list(players),
+        "workers": workers,
+        "games": played,
+        "seconds": seconds,
+        "games_digest": _sha(sorted(rows)),
+        **memory,
+    }
+
+
+def _provenance() -> dict:
+    return {
+        **ext._git_commit(),
+        "package": str(Path(ladder.__file__).resolve().parents[3]),
+        "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
+        "python": sys.version.split()[0],
+        "load": os.getloadavg(),
+    }
+
+
+def build_parser() -> ArgumentParser:
+    parser = ArgumentParser(prog="bench", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("time", "trace"):
+        p = sub.add_parser(name)
+        p.add_argument("--workloads", nargs="+", default=None, choices=WORKLOADS)
+        p.add_argument("--games", type=int, default=None, help="games per condition")
+        p.add_argument("--first", type=int, default=0, help="first game index")
+        p.add_argument("--out", type=Path, default=None)
+        p.add_argument("--workers", type=int, default=1)
+    p = sub.add_parser("loops")
+    p.add_argument("--games", type=int, default=40)
+    p.add_argument("--out", type=Path, default=None)
+    p = sub.add_parser("many")
+    p.add_argument("--counts", type=int, nargs="+", default=[1, 10, 100])
+    p.add_argument("--steps", type=int, default=60, help="steps per game")
+    p.add_argument("--out", type=Path, default=None)
+    p = sub.add_parser("pool")
+    p.add_argument("--players", nargs="+", default=["random", "snapshot_det"])
+    p.add_argument("--workers", type=int, default=12)
+    p.add_argument("--games", type=int, default=40)
+    p.add_argument("--search-games", type=int, default=4)
+    p.add_argument("--cache", type=Path, required=True, help="empty directory")
+    p.add_argument("--out", type=Path, default=None)
+    p = sub.add_parser("compare")
+    p.add_argument("base", type=Path)
+    p.add_argument("new", type=Path)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "compare":
+        report = compare(args.base, args.new)
+        print(json.dumps(report, indent=1))
+        return 0 if report["ok"] else 1
+    if args.command == "pool":
+        result = pool_workload(
+            args.cache, args.players, args.workers, args.games, args.search_games
+        )
+        body = json.dumps({"pool": result, "provenance": _provenance()}, indent=1)
+        print(body)
+        if args.out:
+            args.out.write_text(body + "\n")
+        return 0
+    if args.command in ("loops", "many"):
+        if args.command == "loops":
+            result = loops_workload(args.games)
+        else:
+            # A fresh process per count, so the memory of one does not count
+            # for the next.
+            result = []
+            for count in args.counts:
+                with ProcessPoolExecutor(1) as pool:
+                    job = pool.submit(many_workload, count, args.steps)
+                    result.append(job.result())
+        body = json.dumps({args.command: result, "provenance": _provenance()}, indent=1)
+        print(body)
+        if args.out:
+            args.out.write_text(body + "\n")
+        return 0
+    names = args.workloads or list(WORKLOADS)
+    if args.command == "time":
+        results = []
+        for name in names:
+            games = args.games if args.games is not None else TIME_GAMES[name]
+            result = time_workload(name, games, args.first, args.workers)
+            results.append(result)
+            print(
+                f"{name}: {result['games']} games, "
+                f"{result['seconds_per_game']:.4f} s/game, "
+                f"peak RSS {result['peak_rss_mb']:.0f} MB",
+                flush=True,
+            )
+        if args.out:
+            body = {"time": results, "provenance": _provenance()}
+            args.out.write_text(json.dumps(body, indent=1) + "\n")
+        return 0
+    tasks = [
+        task
+        for name in names
+        for task in tasks_for(
+            name, args.games if args.games is not None else TIME_GAMES[name], args.first
+        )
+    ]
+    with args.out.open("w") as handle:
+        if args.workers <= 1:
+            for task in tasks:
+                handle.write(json.dumps(trace(task)) + "\n")
+        else:
+            with ProcessPoolExecutor(args.workers) as pool:
+                for row in pool.map(trace, tasks):
+                    handle.write(json.dumps(row) + "\n")
+                    handle.flush()
+    print(f"{len(tasks)} games traced to {args.out}")
+    return 0
+
+
+# ``replace`` is re-exported for ad-hoc variants (``replace(player, ...)``).
+__all__ = ["WORKLOADS", "compare", "play", "replace", "time_workload", "trace"]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

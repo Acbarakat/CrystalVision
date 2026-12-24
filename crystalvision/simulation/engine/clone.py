@@ -35,13 +35,15 @@ identities, every permanent field, stack, pending triggers, delayed effects,
 RNG state, hidden-zone knowledge), so a caller can check that a search left
 the original unchanged.
 
-The engine is single-threaded; ``clone`` temporarily extends the ``copy``
-module's dispatch table and must not run concurrently in one process.
+``clone`` copies the usual state (containers, dataclasses, plain objects) with
+its own code. For a type with its own copy protocol it calls ``copy.deepcopy``
+and extends the ``copy`` module's dispatch table during that call.
 """
 
 from __future__ import annotations
 
 import copy
+import copyreg
 import dataclasses
 import hashlib
 import random
@@ -108,8 +110,10 @@ def _python_upvalue(value: Any) -> bool:
 
 def _copy_lua(value: Any, memo: dict) -> Any:
     """Share a Lua value; rebuild Lua closures that capture Python objects."""
-    _types, helpers = _lua_support()
-    if helpers is None or type(value).__name__ != "_LuaFunction":
+    if type(value).__name__ != "_LuaFunction":
+        return value
+    helpers = _lua_support()[1]
+    if helpers is None:
         return value
     what, nups = helpers["info"](value)
     if what == "C" or not nups:
@@ -120,7 +124,7 @@ def _copy_lua(value: Any, memo: dict) -> Any:
     rebuilt = helpers["rebuild"](value)
     for index, upvalue in enumerate(upvalues, start=1):
         if _python_upvalue(upvalue):
-            upvalue = copy.deepcopy(upvalue, memo)
+            upvalue = _copy(upvalue, memo)
         helpers["setupvalue"](rebuilt, index, upvalue)
     return rebuilt
 
@@ -140,21 +144,22 @@ def _copy_function(fn: types.FunctionType, memo: dict) -> types.FunctionType:
                 except ValueError:  # an empty cell (variable not yet bound)
                     new = types.CellType()
                 else:
-                    new = types.CellType(copy.deepcopy(contents, memo))
+                    new = types.CellType(_copy(contents, memo))
                 memo[id(cell)] = new
-                memo.setdefault(id(memo), []).append(cell)  # keep ids valid
+                _keep_alive(cell, memo)  # keep ids valid
             rebuilt_cells.append(new)
         cells = tuple(rebuilt_cells)
     new_fn = types.FunctionType(
         fn.__code__,
         fn.__globals__,
         fn.__name__,
-        copy.deepcopy(fn.__defaults__, memo),
+        _copy(fn.__defaults__, memo),
         cells,
     )
-    new_fn.__kwdefaults__ = copy.deepcopy(fn.__kwdefaults__, memo)
+    new_fn.__kwdefaults__ = _copy(fn.__kwdefaults__, memo)
     new_fn.__qualname__ = fn.__qualname__
-    new_fn.__dict__.update(fn.__dict__)
+    if fn.__dict__:
+        new_fn.__dict__.update(fn.__dict__)
     return new_fn
 
 
@@ -165,12 +170,232 @@ def _copy_random(rng: random.Random, memo: dict) -> random.Random:
     ``deepcopy`` calls ``Random()`` and then ``setstate`` with a deep copy of
     the state. The state holds only integers, which deep-copy to themselves,
     so passing the state unchanged builds the same object without visiting
-    each integer.
+    each integer. ``Random.__new__`` alone skips seeding from the operating
+    system's entropy, which ``setstate`` would overwrite at once.
     """
-    new = random.Random()
+    new = random.Random.__new__(random.Random)
     new.setstate(rng.getstate())
     return new
 
+
+# ----------------------------------------------------------------------
+# The copier
+# ----------------------------------------------------------------------
+# ``copy.deepcopy`` spends most of its time on generic machinery (reduce
+# tuples, one memo entry per value). The copier below gives the same result
+# with one small function per exact type, chosen once per type by ``_plan``:
+#
+# * values that deepcopy returns unchanged, and cards, are in ``_SHARED``;
+# * lists, dicts, tuples, sets, plain objects and slotted objects are rebuilt
+#   in the same order as deepcopy rebuilds them;
+# * anything with its own copy protocol goes through ``copy.deepcopy`` itself
+#   or its reduce value, with the same memo.
+_SHARED: set[type] = {
+    type(None),
+    type(Ellipsis),
+    type(NotImplemented),
+    bool,
+    int,
+    float,
+    complex,
+    str,
+    bytes,
+    type,
+    range,
+    types.CodeType,
+    types.BuiltinFunctionType,
+    types.ModuleType,
+    property,
+    Card,
+}
+_COPIERS: dict[type, Any] = {}
+_MISSING = object()
+
+
+def _keep_alive(value: Any, memo: dict) -> None:
+    """Keep ``value`` alive while ``memo`` (keyed by id) is in use."""
+    memo.setdefault(id(memo), []).append(value)
+
+
+def _copy(value: Any, memo: dict) -> Any:
+    """``copy.deepcopy(value, memo)`` with the overrides of this module."""
+    cls = type(value)
+    if cls in _SHARED:
+        return value
+    known = memo.get(id(value), _MISSING)
+    if known is not _MISSING:
+        return known
+    copier = _COPIERS.get(cls)
+    if copier is None:
+        copier = _plan(cls)
+        if copier is None:
+            _SHARED.add(cls)
+            return value
+        _COPIERS[cls] = copier
+    new = copier(value, memo)
+    if new is not value:
+        memo[id(value)] = new
+    return new
+
+
+def _copy_list(value: list, memo: dict) -> list:
+    new: list = []
+    memo[id(value)] = new
+    shared = _SHARED
+    new += [v if type(v) in shared else _copy(v, memo) for v in value]
+    return new
+
+
+def _copy_dict(value: dict, memo: dict) -> dict:
+    new: dict = {}
+    memo[id(value)] = new
+    shared = _SHARED
+    for k, v in value.items():
+        new[k if type(k) in shared else _copy(k, memo)] = (
+            v if type(v) in shared else _copy(v, memo)
+        )
+    return new
+
+
+def _copy_tuple(value: tuple, memo: dict) -> tuple:
+    shared = _SHARED
+    changed = False
+    items = []
+    for v in value:
+        if type(v) not in shared:
+            new = _copy(v, memo)
+            if new is not v:
+                changed = True
+            v = new
+        items.append(v)
+    # A tuple that contains itself was copied while its items were.
+    known = memo.get(id(value))
+    if known is not None:
+        return known
+    return tuple(items) if changed else value
+
+
+def _copy_set(value, memo: dict):
+    # Built from a list in iteration order, as set.__reduce__ does, so the
+    # copy iterates in the same order as deepcopy's.
+    shared = _SHARED
+    return type(value)([v if type(v) in shared else _copy(v, memo) for v in value])
+
+
+def _copy_method(value: types.MethodType, memo: dict) -> types.MethodType:
+    return types.MethodType(value.__func__, _copy(value.__self__, memo))
+
+
+def _copy_hidden_zone(value: HiddenZone, memo: dict) -> HiddenZone:
+    new = HiddenZone.__new__(HiddenZone)
+    memo[id(value)] = new
+    shared = _SHARED
+    list.extend(new, [v if type(v) in shared else _copy(v, memo) for v in value])
+    known = value._known
+    new._known = _copy(known, memo) if known else {}
+    return new
+
+
+def _object_copier(cls: type, slots: tuple[str, ...], has_dict: bool):
+    """A copier for instances whose whole state is attributes."""
+    make = cls.__new__
+    set_attribute = object.__setattr__
+
+    def copy_dict_object(value, memo):
+        new = make(cls)
+        memo[id(value)] = new
+        shared = _SHARED
+        attributes = new.__dict__
+        for name, v in value.__dict__.items():
+            attributes[name] = v if type(v) in shared else _copy(v, memo)
+        return new
+
+    if not slots:
+        return copy_dict_object
+
+    def copy_slotted_object(value, memo):
+        new = copy_dict_object(value, memo) if has_dict else make(cls)
+        memo[id(value)] = new
+        shared = _SHARED
+        for name in slots:
+            try:
+                v = getattr(value, name)
+            except AttributeError:  # an unset slot stays unset
+                continue
+            set_attribute(new, name, v if type(v) in shared else _copy(v, memo))
+        return new
+
+    return copy_slotted_object
+
+
+def _frozen_copier(copier, names: tuple[str, ...]):
+    """Copier for a frozen dataclass: when every field copies to itself the
+    instance is as immutable as its fields, so it is shared (as deepcopy
+    shares such tuples)."""
+
+    def copy_frozen(value, memo):
+        shared = _SHARED
+        for name in names:
+            if type(getattr(value, name)) not in shared:
+                break
+        else:
+            return value
+        return copier(value, memo)
+
+    return copy_frozen
+
+
+def _copy_by_protocol(value: Any, memo: dict) -> Any:
+    """``copy.deepcopy`` for a type with its own copy or pickle protocol."""
+    with _clone_dispatch():
+        # The memo has no entry for ``value`` (``_copy`` looked).
+        return copy.deepcopy(value, memo)
+
+
+def _plan(cls: type):
+    """The copier of ``cls``, or None when its instances are shared."""
+    if issubclass(cls, (Enum, type)):
+        return None
+    if cls.__module__.startswith("lupa"):
+        return _copy_lua
+    simple = _SIMPLE_COPIERS.get(cls)
+    if simple is not None:
+        return simple
+    if (
+        hasattr(cls, "__deepcopy__")
+        or cls in copyreg.dispatch_table
+        or cls in copy._deepcopy_dispatch
+        or cls.__reduce_ex__ is not object.__reduce_ex__
+        or cls.__reduce__ is not object.__reduce__
+        or cls.__getstate__ is not object.__getstate__
+        or hasattr(cls, "__setstate__")
+        or hasattr(cls, "__getnewargs__")
+        or hasattr(cls, "__getnewargs_ex__")
+        # Instances that hold more than attributes (list, int, C types...).
+        or cls.__new__ is not object.__new__
+        or issubclass(cls, (list, dict, set, frozenset, tuple))
+    ):
+        return _copy_by_protocol
+    slots = tuple(copyreg._slotnames(cls))
+    copier = _object_copier(cls, slots, cls.__dictoffset__ != 0)
+    params = getattr(cls, "__dataclass_params__", None)
+    if params is not None and params.frozen:
+        names = tuple(f.name for f in dataclasses.fields(cls))
+        return _frozen_copier(copier, names)
+    return copier
+
+
+_SIMPLE_COPIERS: dict[type, Any] = {
+    list: _copy_list,
+    dict: _copy_dict,
+    tuple: _copy_tuple,
+    set: _copy_set,
+    frozenset: _copy_set,
+    HiddenZone: _copy_hidden_zone,
+    random.Random: _copy_random,
+    types.FunctionType: _copy_function,
+    types.MethodType: _copy_method,
+}
 
 _DEPTH = 0
 
@@ -210,9 +435,7 @@ def clone(obj: Any, memo: dict | None = None) -> Any:
     example ``{id(game.state.log): []}`` to start the copy with an empty log;
     the caller keeps the originals alive for the duration of the call.
     """
-    memo = {} if memo is None else memo
-    with _clone_dispatch():
-        return copy.deepcopy(obj, memo)
+    return _copy(obj, {} if memo is None else memo)
 
 
 # ----------------------------------------------------------------------
