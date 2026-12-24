@@ -97,8 +97,20 @@ def refs_of(game, permanent):
 
 def test_every_pr_code_in_the_dataset_is_covered_here():
     """Re-triage guard: a new PR-* row in fftcg_data.csv must be reviewed."""
-    codes = sorted(code for code in CARDS.cards if code.startswith("PR-"))
+    codes = sorted(
+        code
+        for code, card in CARDS.cards.items()
+        if code.startswith("PR-") and card.numbers == (code,)
+    )
     assert codes == [SEPHIROTH, VINCENT, LIGHTNING]
+    # Promos that exist only as one half of a dual-number pair (#68): the
+    # card bears both numbers; its effects belong to the paired card's issue.
+    paired = sorted(
+        code
+        for code, card in CARDS.cards.items()
+        if code.startswith("PR-") and card.numbers != (code,)
+    )
+    assert paired == ["PR-051", "PR-055", "PR-108"]
 
 
 @pytest.mark.parametrize(

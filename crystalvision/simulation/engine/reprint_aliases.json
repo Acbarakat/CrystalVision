@@ -1,0 +1,4 @@
+{
+  "_comment": "Reprint pairs the card data does not encode as a slash code (issue #68). Map a printing code to the canonical code of the card it reprints. Slash pairs in fftcg_data.csv are read automatically; do not repeat them here. See docs/card-scripting.md, 'Reprints'.",
+  "aliases": {}
+}
