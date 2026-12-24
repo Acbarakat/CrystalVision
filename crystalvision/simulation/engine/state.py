@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
-from .cards import Card
+from .cards import Card, card_info
 
 # Sentinel expiry turn for temporary effects that are never removed
 # automatically (re-exported by ``abilities``).
@@ -126,9 +127,9 @@ class GrantedAbility:
 GRANTED_PREFIX = "granted:"
 
 
-@dataclass
-class Permanent:
-    """A card on the field."""
+@dataclass(slots=True)
+class _PermanentFields:
+    """The state of a :class:`Permanent`."""
 
     card: Card
     dull: bool = False
@@ -242,6 +243,36 @@ class Permanent:
         return f"<{self.card.code} {self.card.name} ({state})>"
 
 
+class PlainPermanent(_PermanentFields):
+    """A :class:`Permanent` being built: attributes are set directly."""
+
+    __slots__ = ()
+
+
+_set_attribute = object.__setattr__
+
+
+class Permanent(_PermanentFields):
+    """A card on the field."""
+
+    __slots__ = ()
+
+    def __init__(self, *args, **fields) -> None:
+        # Setting ~45 attributes through __setattr__ below would cost more
+        # than the rest of putting a card onto the field.
+        _set_attribute(self, "__class__", PlainPermanent)
+        _PermanentFields.__init__(self, *args, **fields)
+        self.__class__ = Permanent
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        # The field index lists permanents by what their card's script says,
+        # so changing a permanent's card makes every index stale. The engine
+        # never does this; tests and tools may.
+        if name == "card":
+            invalidate_field_indexes()
+        _set_attribute(self, name, value)
+
+
 class HiddenZone(list):
     """A hidden Zone (Hand or Main Deck) that remembers who saw which cards.
 
@@ -327,7 +358,148 @@ class HiddenZone(list):
         self._known = state.get("_known", {})
 
 
+# Counts changes that make every :class:`FieldIndex` stale at once: a script
+# reload, or a new card on an existing permanent.
+_field_epoch = 0
+
+
+def invalidate_field_indexes() -> None:
+    """Make every field index rebuild on its next use."""
+    global _field_epoch
+    _field_epoch += 1
+
+
+class FieldIndex:
+    """What the scripts of one player's field cards declare, by script key.
+
+    Most rules questions are about a script key that no card on the field
+    has ("does anything here change the cost of a Summon?"). ``rows`` answers
+    them with one dictionary lookup: script key -> the field permanents whose
+    script has it, in field order (Forwards, Backups, Monsters). Handlers are
+    listed under ``"@<event name>"``. A key that is missing has no cards.
+
+    The index depends only on which cards are on the field, so it is rebuilt
+    after a :class:`FieldZone` changes and never after a permanent's own state
+    does: readers still check ``abilities_suppressed_turn`` and the like.
+    """
+
+    __slots__ = ("registry", "epoch", "rows", "activated", "names")
+
+    def __init__(self) -> None:
+        self.registry: Any = None  # the registry it was built with; None: stale
+        self.epoch = -1
+        self.rows: dict[str, list[Permanent]] = {}
+        # (zone name, position, permanent, activated abilities with a handler)
+        self.activated: list[tuple[str, int, Permanent, tuple]] = []
+        # Card Names no further non-generic Character may have (CR 7.7.3).
+        self.names: set[str] = set()
+
+    def __reduce__(self):
+        return (FieldIndex, ())  # a copy starts stale and rebuilds itself
+
+    def build(self, player: PlayerState, registry: Any) -> None:
+        rows: dict[str, list[Permanent]] = {}
+        activated = []
+        names: set[str] = set()
+        for zone in _FIELD_ZONES:
+            for position, permanent in enumerate(getattr(player, zone)):
+                card = permanent.card
+                info = card_info(card, registry)
+                for key in info.keys:
+                    found = rows.get(key)
+                    if found is None:
+                        rows[key] = [permanent]
+                    else:
+                        found.append(permanent)
+                if info.activations:
+                    activated.append((zone, position, permanent, info.activations))
+                if not card.multicard and card.card_type != "Summon":
+                    names |= info.names
+        self.rows = rows
+        self.activated = activated
+        self.names = names
+        self.registry = registry
+        self.epoch = _field_epoch
+
+
+def field_index(player: PlayerState, registry: Any) -> FieldIndex:
+    """``player``'s up-to-date :class:`FieldIndex` for ``registry``."""
+    index = player.field_index
+    if index.registry is not registry or index.epoch != _field_epoch:
+        index.build(player, registry)
+    return index
+
+
+class FieldZone(list):
+    """Forwards, Backups or Monsters: a list that tells its player's
+    :class:`FieldIndex` when its cards change."""
+
+    __slots__ = ("field_index",)
+
+    def __init__(self, iterable=(), index: FieldIndex | None = None) -> None:
+        super().__init__(iterable)
+        self.field_index = index if index is not None else FieldIndex()
+        self.field_index.registry = None
+
+    def append(self, value) -> None:
+        list.append(self, value)
+        self.field_index.registry = None
+
+    def extend(self, values) -> None:
+        list.extend(self, values)
+        self.field_index.registry = None
+
+    def insert(self, position, value) -> None:
+        list.insert(self, position, value)
+        self.field_index.registry = None
+
+    def pop(self, position=-1):
+        self.field_index.registry = None
+        return list.pop(self, position)
+
+    def remove(self, value) -> None:
+        self.field_index.registry = None
+        list.remove(self, value)
+
+    def clear(self) -> None:
+        self.field_index.registry = None
+        list.clear(self)
+
+    def sort(self, **options) -> None:
+        self.field_index.registry = None
+        list.sort(self, **options)
+
+    def reverse(self) -> None:
+        self.field_index.registry = None
+        list.reverse(self)
+
+    def __setitem__(self, position, value) -> None:
+        self.field_index.registry = None
+        list.__setitem__(self, position, value)
+
+    def __delitem__(self, position) -> None:
+        self.field_index.registry = None
+        list.__delitem__(self, position)
+
+    def __iadd__(self, values):
+        self.extend(values)
+        return self
+
+    def __imul__(self, count):
+        self.field_index.registry = None
+        return list.__imul__(self, count)
+
+    def __reduce_ex__(self, protocol):
+        # Zones of one player share its index, in a copy too.
+        return (type(self), (list(self),), {"field_index": self.field_index})
+
+    def __setstate__(self, state) -> None:
+        self.field_index = state["field_index"]
+        self.field_index.registry = None
+
+
 _HIDDEN_ZONES = ("deck", "hand")
+_FIELD_ZONES = ("forwards", "backups", "monsters")
 
 
 @dataclass
@@ -344,9 +516,24 @@ class PlayerState:
 
     def __setattr__(self, name, value) -> None:
         # Hand and deck always track per-viewer knowledge (issue #19).
-        if name in _HIDDEN_ZONES and not isinstance(value, HiddenZone):
-            value = HiddenZone(value)
+        if name in _HIDDEN_ZONES:
+            if not isinstance(value, HiddenZone):
+                value = HiddenZone(value)
+        elif name in _FIELD_ZONES:
+            index = self.field_index
+            if type(value) is not FieldZone or value.field_index is not index:
+                value = FieldZone(value, index)
+            index.registry = None
         super().__setattr__(name, value)
+
+    @property
+    def field_index(self) -> FieldIndex:
+        """This player's index; read it through :func:`field_index`."""
+        try:
+            return self.__dict__["_field_index"]
+        except KeyError:
+            index = self.__dict__["_field_index"] = FieldIndex()
+            return index
 
     def reveal(self, zone: str, viewers, cards=None) -> None:
         """Seats ``viewers`` legally see ``cards`` (default: all) in ``zone``."""

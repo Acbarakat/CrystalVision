@@ -53,7 +53,7 @@ from enum import Enum
 from typing import Any
 
 from .cards import Card
-from .state import HiddenZone, Permanent
+from .state import FieldIndex, FieldZone, HiddenZone, Permanent, PlainPermanent
 
 try:
     from .scripting import get_registry as _get_registry
@@ -296,6 +296,77 @@ def _copy_hidden_zone(value: HiddenZone, memo: dict) -> HiddenZone:
     return new
 
 
+# How each field of a Permanent is copied. A field that is in neither list
+# holds an immutable value (number, flag, name or card) and is shared.
+_PERMANENT_REFERENCES = (
+    "forward_restore_zone",
+    "must_block_attacker",
+    "power_double_sources",
+)
+_PERMANENT_CONTAINERS = {
+    "temporary_keywords": "{}",
+    "once_per_turn_used": "{}",
+    "granted_uses_left": "{}",
+    "lost_keywords": "{}",
+    "unselectable_elements": "{}",
+    "temporary_elements": "{}",
+    "temporary_jobs": "{}",
+    "damage_multipliers": "[]",
+    "damaged_by": "[]",
+    "granted_triggers": "[]",
+    "granted_abilities": "[]",
+    "next_damage_reduction": "[]",
+    "effect_records": "[]",
+}
+
+
+def _permanent_copier():
+    """A copier with one assignment per field: a game has up to a few dozen
+    permanents of about 45 fields each, most of its state by far."""
+    lines = [
+        "def copy_permanent(value, memo):",
+        "    new = make(Plain)",
+        "    memo[id(value)] = new",
+    ]
+    for field in dataclasses.fields(Permanent):
+        name = field.name
+        if name in _PERMANENT_REFERENCES:
+            lines += [
+                f"    v = value.{name}",
+                f"    new.{name} = None if v is None else copy(v, memo)",
+            ]
+        elif name in _PERMANENT_CONTAINERS:
+            empty = _PERMANENT_CONTAINERS[name]
+            lines += [
+                f"    v = value.{name}",
+                f"    new.{name} = copy(v, memo) if v else {empty}",
+            ]
+        else:
+            lines.append(f"    new.{name} = value.{name}")
+    lines += ["    new.__class__ = Permanent", "    return new"]
+    scope = {
+        "make": object.__new__,
+        "copy": _copy,
+        "Plain": PlainPermanent,
+        "Permanent": Permanent,
+    }
+    exec("\n".join(lines), scope)  # noqa: S102 - source is built above
+    return scope["copy_permanent"]
+
+
+def _copy_field_zone(value: FieldZone, memo: dict) -> FieldZone:
+    new = FieldZone.__new__(FieldZone)
+    memo[id(value)] = new
+    new.field_index = _copy(value.field_index, memo)
+    shared = _SHARED
+    list.extend(new, [v if type(v) in shared else _copy(v, memo) for v in value])
+    return new
+
+
+def _copy_field_index(_value: FieldIndex, _memo: dict) -> FieldIndex:
+    return FieldIndex()  # rebuilt from the copied zones on first use
+
+
 def _object_copier(cls: type, slots: tuple[str, ...], has_dict: bool):
     """A copier for instances whose whole state is attributes."""
     make = cls.__new__
@@ -392,6 +463,9 @@ _SIMPLE_COPIERS: dict[type, Any] = {
     set: _copy_set,
     frozenset: _copy_set,
     HiddenZone: _copy_hidden_zone,
+    FieldZone: _copy_field_zone,
+    Permanent: _permanent_copier(),
+    FieldIndex: _copy_field_index,
     random.Random: _copy_random,
     types.FunctionType: _copy_function,
     types.MethodType: _copy_method,

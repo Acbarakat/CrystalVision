@@ -563,27 +563,9 @@ class FFTCGAECEnv(AECEnv):
 
         self.possible_agents = list(PLAYERS)
         self.agents = list(PLAYERS)
-        self.action_spaces = {
-            agent: spaces.Discrete(MAX_ACTIONS) for agent in self.possible_agents
-        }
-        self.observation_spaces = {
-            agent: spaces.Dict(
-                {
-                    "observation": spaces.Box(
-                        low=-1e6,
-                        high=1e6,
-                        shape=(
-                            INFO_SET_SIZE if observation == "info_set" else OBS_SIZE,
-                        ),
-                        dtype=np.float32,
-                    ),
-                    "action_mask": spaces.Box(
-                        low=0, high=1, shape=(MAX_ACTIONS,), dtype=np.int8
-                    ),
-                }
-            )
-            for agent in self.possible_agents
-        }
+        # Built on first use: self-play and search never read them.
+        self._action_spaces: dict | None = None
+        self._observation_spaces: dict | None = None
 
         self.game: Game | None = None
         self._actions = []
@@ -597,6 +579,43 @@ class FFTCGAECEnv(AECEnv):
         self.renderer = None
 
     # ------------------------------------------------------------------
+    @property
+    def action_spaces(self) -> dict:
+        """Action space of every agent."""
+        if self._action_spaces is None:
+            self._action_spaces = {
+                agent: spaces.Discrete(MAX_ACTIONS) for agent in self.possible_agents
+            }
+        return self._action_spaces
+
+    @action_spaces.setter
+    def action_spaces(self, value: dict) -> None:
+        self._action_spaces = value
+
+    @property
+    def observation_spaces(self) -> dict:
+        """Observation space of every agent."""
+        if self._observation_spaces is None:
+            size = INFO_SET_SIZE if self.observation_type == "info_set" else OBS_SIZE
+            self._observation_spaces = {
+                agent: spaces.Dict(
+                    {
+                        "observation": spaces.Box(
+                            low=-1e6, high=1e6, shape=(size,), dtype=np.float32
+                        ),
+                        "action_mask": spaces.Box(
+                            low=0, high=1, shape=(MAX_ACTIONS,), dtype=np.int8
+                        ),
+                    }
+                )
+                for agent in self.possible_agents
+            }
+        return self._observation_spaces
+
+    @observation_spaces.setter
+    def observation_spaces(self, value: dict) -> None:
+        self._observation_spaces = value
+
     def observation_space(self, agent):
         return self.observation_spaces[agent]
 

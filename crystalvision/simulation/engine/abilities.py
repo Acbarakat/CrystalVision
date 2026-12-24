@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, TypeAlias
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple, TypeAlias
 
 from .actions import Payment
-from .cards import Card
+from .cards import Card, card_info
 from .state import (
     GRANTED_PREFIX,
     NO_EXPIRY,
@@ -20,10 +21,11 @@ from .state import (
     GrantedAbility,
     Permanent,
     expiry_duration,
+    field_index,
 )
 
 if TYPE_CHECKING:
-    from .rules import Game
+    from .rules import CpSources, Game
     from .scripting import LuaActivatedAbility
 
 try:
@@ -316,15 +318,9 @@ def card_names(card: Card) -> frozenset[str]:
     script declares in ``also_named``: printed "<X> is also [Card Name (Y)]
     in all situations" (3-034H Genesis Avatar). The one name query behind
     searches, "if you control", "other than", one-per-name and Special
-    discards.
+    discards. Worked out once per card (:class:`~.cards.CardInfo`).
     """
-    names = {card.name.strip().lower()}
-    names.update(part.strip().lower() for part in card.name.split("/"))
-    if _get_registry is not None:
-        script = _get_registry().get(card.code)
-        if script is not None:
-            names.update(name.lower() for name in script.also_named)
-    return frozenset(names)
+    return card_info(card, _lua_registry()).names
 
 
 def _card_name_matches(card: Card, wanted: str) -> bool:
@@ -333,7 +329,7 @@ def _card_name_matches(card: Card, wanted: str) -> bool:
 
 def share_card_name(card: Card, other: Card) -> bool:
     """Whether two cards have a Card Name in common (aliases included)."""
-    return bool(card_names(card) & card_names(other))
+    return not card_names(card).isdisjoint(card_names(other))
 
 
 _ZONES_FOR_KIND = {
@@ -3390,7 +3386,7 @@ class LuaEffectContext:
         """Start a game-level "this turn" effect (``Game.add_turn_effect``)."""
         values = {}
         if data is not None:
-            for key, value in (data.items() if hasattr(data, "items") else ()):
+            for key, value in data.items() if hasattr(data, "items") else ():
                 values[str(key)] = value
         self.game.add_turn_effect(self.controller, kind, values, self.source_card)
         self.game.state.record(
@@ -4542,13 +4538,10 @@ def static_keyword_grants(
         return
     registry = _get_registry()
     player = game.state.players[owner]
-    for source in (*player.forwards, *player.backups, *player.monsters):
+    for source in field_index(player, registry).rows.get("static_grants", ()):
         if source.abilities_suppressed_turn == turn:
             continue
-        script = registry.get(source.card.code)
-        if script is None:
-            continue
-        for grant in script.static_grants:
+        for grant in registry.get(source.card.code).static_grants:
             if grant.kind == "Forward" and not permanent.is_forward:
                 continue
             if grant.exclude_self and permanent is source:
@@ -4643,7 +4636,7 @@ def has_keyword(
     # "It loses Haste and First Strike until the end of the turn" (2-040C):
     # every earlier grant and the printed keyword are lost; a later grant
     # of the same keyword clears the mark (LuaTarget.grant_keyword).
-    if permanent.lost_keywords.get(keyword) == turn:
+    if permanent.lost_keywords and permanent.lost_keywords.get(keyword) == turn:
         return False
     if (
         game is not None
@@ -4651,7 +4644,9 @@ def has_keyword(
         and keyword in _forward_keyword_losses(game, turn)
     ):
         return False
-    if temporary_keyword_active(permanent, keyword, turn):
+    if permanent.temporary_keywords and temporary_keyword_active(
+        permanent, keyword, turn
+    ):
         return True
 
     # Without lupa (simulation group) there are no scripts: card text only.
@@ -4660,35 +4655,25 @@ def has_keyword(
         if registry.has_keyword(permanent.card.code, keyword):
             return True
         if game is not None:
-            owner = next(
-                (
-                    index
-                    for index, player in enumerate(game.state.players)
-                    if any(
-                        candidate is permanent
-                        for candidate in (
-                            *player.forwards,
-                            *player.backups,
-                            *player.monsters,
-                        )
-                    )
-                ),
-                None,
-            )
-            if owner is not None:
-                player = game.state.players[owner]
-                own_script = registry.get(permanent.card.code)
-                if own_script is not None:
-                    for entry in _script_entries(own_script, "conditional_keywords"):
+            info = card_info(permanent.card, registry)
+            conditional = "conditional_keywords" in info.keys
+            if conditional or any(
+                "static_grants" in field_index(player, registry).rows
+                for player in game.state.players
+            ):
+                owner = game._owner_index(permanent)
+                if owner is not None and conditional:
+                    player = game.state.players[owner]
+                    for entry in _script_entries(info.script, "conditional_keywords"):
                         if str(entry["keyword"]) != keyword:
                             continue
                         if _conditional_keyword_met(game, player, entry, permanent):
                             return True
-            for granted, _source, _controller in static_keyword_grants(
-                game, permanent, turn, owner
-            ):
-                if granted == keyword:
-                    return True
+                for granted, _source, _controller in static_keyword_grants(
+                    game, permanent, turn, owner
+                ):
+                    if granted == keyword:
+                        return True
             if registry.party_keyword_grants and _party_grants_keyword(
                 game, registry, permanent, keyword, turn
             ):
@@ -4703,15 +4688,14 @@ def has_keyword(
 
 def _forward_keyword_losses(game: Game, turn: int) -> frozenset[str]:
     """Keywords every Forward loses (and cannot gain) right now (2-031C)."""
-    if _get_registry is None:
-        return frozenset()
-    losses = _get_registry().forward_keyword_losses
-    if not losses:
+    registry = _lua_registry()
+    if registry is None:
         return frozenset()
     lost: set[str] = set()
     for player in game.state.players:
-        for source in (*player.forwards, *player.backups, *player.monsters):
-            keywords = losses.get(source.card.code)
+        rows = field_index(player, registry).rows
+        for source in rows.get("forwards_lose_keywords", ()):
+            keywords = registry.forward_keyword_losses.get(source.card.code)
             if keywords and source.abilities_suppressed_turn != turn:
                 lost |= keywords
     return frozenset(lost)
@@ -4742,6 +4726,22 @@ def legal_targets(game: Game, controller: int) -> tuple[PermanentRef, ...]:
             for index, _ in enumerate(game.state.players[player_index].forwards)
         )
     return game.filter_target_refs(controller, tuple(refs), None)
+
+
+@lru_cache(maxsize=None)
+def _event_handlers(event_type: type) -> frozenset[str]:
+    """Field index keys of every handler ``event_type`` can trigger."""
+    names = {EVENT_NAMES.get(event_type, "")}
+    if event_type is CardLeftField:
+        names |= {"broken", "backup_broken", "damaged_forward_break_zone"}
+    elif event_type is CardBlocked:
+        names.add("blocked")
+    elif event_type is CardEnteredField:
+        names.add("character_enter")
+    elif event_type is PlayerReceivedDamage:
+        names.add("opponent_receive_damage")
+    names |= {f"{name}_2" for name in names & SECOND_TRIGGER_KEYS}
+    return frozenset(f"@{name}" for name in names)
 
 
 class AbilityResolver:
@@ -4898,9 +4898,15 @@ class AbilityResolver:
     def collect(self, game: Game, event: GameEvent) -> None:
         """Queue matching triggers in turn-player-first (APNAP) order."""
         active = game.state.turn_player
+        registry = _lua_registry()
+        handlers = _event_handlers(type(event))
         for player_index in (active, 1 - active):
             player = game.state.players[player_index]
-            permanents = [*player.forwards, *player.backups, *player.monsters]
+            permanents: list[Permanent] = [
+                *player.forwards,
+                *player.backups,
+                *player.monsters,
+            ]
             # a permanent that just left the field can still trigger its own
             # zone-move ability (CR 11.5.4, 11.8.16); it is in the break
             # zone when its trigger is collected
@@ -4924,6 +4930,14 @@ class AbilityResolver:
                         self._collect_damaged_forward_trigger(
                             game, player_index, leaver, event
                         )
+            if not TRIGGERED_ABILITIES:
+                # The rest can have no trigger for this event.
+                permanents = [
+                    permanent
+                    for permanent in permanents
+                    if permanent.granted_triggers
+                    or not handlers.isdisjoint(card_info(permanent.card, registry).keys)
+                ]
             for permanent in permanents:
                 if (
                     permanent.abilities_suppressed_turn == game.state.turn
@@ -5184,6 +5198,7 @@ def activated_actions(
     game: Game,
     controller: int | None = None,
     window: str | None = None,
+    sources: CpSources | None = None,
 ) -> list[ActivateAbility]:
     """Build actions for affordable activations and their valid targets.
 
@@ -5195,7 +5210,8 @@ def activated_actions(
     the Damage Resolution Step. ``WINDOW_ABILITY_SCOPES``
     lists which script windows each one exposes. Abilities flagged
     ``turn_only`` ("You can only use this ability during your turn") are
-    never offered to the non-turn player.
+    never offered to the non-turn player. ``sources`` is what the controller
+    can pay with, when the caller already worked it out.
     """
     if controller is None:
         controller = game.state.turn_player
@@ -5208,8 +5224,19 @@ def activated_actions(
     targets = legal_targets(game, controller) if ACTIVATED_ABILITIES else ()
     actions: list[ActivateAbility] = []
     registry = _lua_registry()
+    # Only cards whose script has an activated ability, unless a card was
+    # granted one or Python code defines some.
+    field: Iterable[tuple[str, int, Permanent]] = _field_sources(player)
+    if (
+        registry is not None
+        and not ACTIVATED_ABILITIES
+        and not any(source.granted_abilities for _, _, source in field)
+    ):
+        field = [entry[:3] for entry in field_index(player, registry).activated]
+    else:
+        field = _field_sources(player)
 
-    for zone, source_index, source in _field_sources(player):
+    for zone, source_index, source in field:
         if source.abilities_suppressed_turn == game.state.turn:
             continue
         excluded = source_index if zone == "backups" else None
@@ -5284,35 +5311,17 @@ def activated_actions(
                 and (source.dull or not _may_use_dull_ability(game, source, zone))
             ):
                 continue
+            # Paying is checked before the script's condition, which costs a
+            # call into Lua; both only read the game.
+            if not free and not game.ability_payable(
+                lua_ability, controller, zone, source_index, sources
+            ):
+                continue
             if lua_ability.condition is not None:
                 condition_ctx = LuaEffectContext(game, controller, source)
                 if not lua_ability.condition(condition_ctx):
                     continue
-            if free:
-                add_activation(action_id, None, None)
-                continue
-            payments = game.ability_payments(
-                lua_ability.cp_cost,
-                excluded_backup=excluded,
-                special_discard_name=(
-                    source.card.name if lua_ability.special_discard else None
-                ),
-                special_discard_alt=(
-                    lua_ability.special_discard_alt
-                    if lua_ability.special_discard
-                    else None
-                ),
-                sacrifice_backup=lua_ability.sacrifice_backup,
-                player_index=controller,
-                discard_cost=lua_ability.discard_cost,
-                x_cost=lua_ability.x_cost,
-                limit=1,  # only checking whether any legal payment exists
-                **extra_cost_spec(
-                    lua_ability, PermanentRef(controller, zone, source_index)
-                ),
-            )
-            if payments:
-                add_activation(action_id, None, None)
+            add_activation(action_id, None, None)
     return actions
 
 
@@ -5523,7 +5532,7 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
             raise ValueError("The ability target is no longer legal")
     excluded = action.source.index if action.source.zone == "backups" else None
     payment = action.payment or Payment()
-    if not game.can_pay_ability(
+    if not game._trusted and not game.can_pay_ability(
         cp_cost,
         payment,
         excluded_backup=excluded,

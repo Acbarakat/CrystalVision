@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterable, Iterator, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from .reprints import (
     ReprintIndex,
@@ -44,6 +44,20 @@ ELEMENT_MAP = {
     "光": "Light",
     "闇": "Dark",
 }
+
+
+LIGHT_DARK = frozenset(("Light", "Dark"))
+
+
+@lru_cache(maxsize=8192)
+def printed_keywords(text: str) -> frozenset[str]:
+    """Lower-cased printed keywords of a card text (``Card.has_keyword``)."""
+    found: set[str] = set()
+    for paragraph in _PARAGRAPH_BREAK.split(text):
+        names = KEYWORD_LINE.match(_HTML_TAG.sub("", paragraph))
+        if names:
+            found.update(name.lower() for name in KEYWORD_NAME.findall(names.group(0)))
+    return frozenset(found)
 
 
 def parse_elements(raw: object) -> tuple[str, ...]:
@@ -165,14 +179,13 @@ class Card:
         the end of the turn") is not a printed keyword. Inline HTML
         (``<p>Haste<br />``) is ignored.
         """
-        wanted = keyword.lower()
-        for paragraph in _PARAGRAPH_BREAK.split(self.text):
-            names = KEYWORD_LINE.match(_HTML_TAG.sub("", paragraph))
-            if names and wanted in {
-                name.lower() for name in KEYWORD_NAME.findall(names.group(0))
-            }:
-                return True
-        return False
+        return keyword.lower() in printed_keywords(self.text)
+
+    def __getstate__(self) -> dict:
+        # The cached CardInfo holds Lua values, which cannot be pickled.
+        state = dict(self.__dict__)
+        state.pop("_info", None)
+        return state
 
     @property
     def is_forward(self) -> bool:
@@ -185,6 +198,133 @@ class Card:
     @property
     def is_summon(self) -> bool:
         return self.card_type == "Summon"
+
+
+# Script keys that change what a card itself costs to play or cast.
+_COST_KEYS = frozenset(
+    (
+        "cost_reduction",
+        "cost_reduction_per_damage",
+        "cost_reduction_per_break_zone",
+        "cost_reduction_per_category",
+        "pay_only_element",
+        "cast_cp_from",
+    )
+)
+
+# Counts script reloads: a CardInfo made before the last one is stale.
+_info_epoch = 0
+
+
+def invalidate_card_info() -> None:
+    """Make every :class:`CardInfo` rebuild on its next use."""
+    global _info_epoch
+    _info_epoch += 1
+    _infos.clear()
+
+
+class CardInfo:
+    """Facts that depend only on a card and its script, worked out once.
+
+    The rules read these for every card on every decision. All copies of a
+    card share one ``CardInfo`` per script registry (see :func:`card_info`).
+    """
+
+    __slots__ = (
+        "registry",
+        "epoch",
+        "script",
+        "keys",
+        "names",
+        "activations",
+        "elements",
+        "light_dark",
+        "cp_elements",
+        "any_element_cp",
+        "base_cost",
+        "requirements",
+        "own_cost_rules",
+        "back_attack",
+    )
+
+    def __init__(self, card: Card, registry: Any) -> None:
+        script = registry.get(card.code) if registry is not None else None
+        self.registry = registry
+        self.epoch = _info_epoch
+        self.script = script
+        # Script keys with a value (not nil or false), and "@<event>" for each
+        # handler. The raw ``on_...`` handler keys are left out.
+        keys: set[str] = set()
+        data = getattr(script, "data", None)
+        if data is not None:
+            keys.update(
+                str(key)
+                for key, value in data.items()
+                if value is not None
+                and value is not False
+                and not str(key).startswith("on_")
+            )
+        keys.update(f"@{event}" for event in getattr(script, "handlers", None) or ())
+        self.keys = frozenset(keys)
+        # Every Card Name (see abilities.card_names).
+        names = {card.name.strip().lower()}
+        names.update(part.strip().lower() for part in card.name.split("/"))
+        if script is not None:
+            names.update(name.lower() for name in script.also_named)
+        self.names = frozenset(names)
+        # Activated abilities that do something, in printed order.
+        self.activations = (
+            tuple(
+                ability
+                for ability in registry.activations(card.code)
+                if ability.handler is not None
+            )
+            if script is not None
+            else ()
+        )
+        # Elements on the field without temporary effects; None when they
+        # depend on the opponent's Characters ("opponent_elements").
+        if script is None:
+            self.elements = card.elements
+        elif "opponent_elements" in keys:
+            self.elements = None
+        else:
+            self.elements = tuple(
+                dict.fromkeys((*card.elements, *script.gained_elements))
+            )
+        self.light_dark = next(
+            (element for element in card.elements if element in LIGHT_DARK), None
+        )
+        # Elements it can be discarded for (CR 11.2: never Light or Dark).
+        self.cp_elements = () if self.light_dark is not None else card.elements
+        self.any_element_cp = "backup_any_element" in keys
+        self.base_cost = 0 if card.cost == 0 else max(card.cost, len(card.elements))
+        self.requirements = (
+            () if self.base_cost == 0 or self.light_dark is not None else card.elements
+        )
+        self.own_cost_rules = not _COST_KEYS.isdisjoint(keys)
+        self.back_attack = card.has_keyword("Back Attack")
+
+
+# (Card by value) -> CardInfo, for the registry they were last built with.
+_infos: dict[Card, CardInfo] = {}
+_INFO_LIMIT = 20000  # printings in the database: about 5000
+
+Card._info = None  # type: ignore[attr-defined]  # not a dataclass field
+
+
+def card_info(card: Card, registry: Any) -> CardInfo:
+    """The shared :class:`CardInfo` of ``card`` for ``registry`` (or None)."""
+    info = card._info  # type: ignore[attr-defined]
+    if info is not None and info.registry is registry and info.epoch == _info_epoch:
+        return info
+    info = _infos.get(card)
+    if info is None or info.registry is not registry or info.epoch != _info_epoch:
+        if len(_infos) >= _INFO_LIMIT:
+            _infos.clear()
+        info = _infos[card] = CardInfo(card, registry)
+    object.__setattr__(card, "_info", info)
+    return info
 
 
 class CardDatabase:
