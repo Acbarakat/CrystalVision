@@ -59,7 +59,7 @@ import time
 
 from ..engine.actions import PlayCard
 from ..engine.agents import RandomAgent
-from ..engine.clone import clone, fingerprint
+from ..engine.clone import clone, discard, fingerprint
 from ..engine.memory import fewer_gc_passes
 from ..envs.pettingzoo import DiscardOne, SeededSelectors
 from .policies import RandomPolicy
@@ -385,3 +385,4 @@ class ISMCTSPolicy:
         for child, seat in path:
             child.visits += 1
             child.reward += 0.5 if winner is None else float(winner == seat)
+        discard(game)

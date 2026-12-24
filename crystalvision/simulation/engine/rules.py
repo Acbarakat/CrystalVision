@@ -3710,7 +3710,7 @@ class Game:
             or not registry.may_choose_targets(handler)
         ):
             return None
-        from .clone import clone
+        from .clone import clone, discard
 
         resolver = self.ability_resolver
         # Selectors (UI, agents) are shared with the copy, never copied.
@@ -3805,19 +3805,22 @@ class Game:
                 self, controller, source, cards, requirement, True
             )
         try:
-            run_lua_effect(
-                copy,
-                handler,
-                controller,
-                copy_source,
-                copy_event,
-                x_value,
-                declaration=declaration,
-                paid_power=paid_power,
-            )
-        except Exception:  # noqa: BLE001 - choose on resolution instead
-            return None
-        declaration.translate(originals)
+            try:
+                run_lua_effect(
+                    copy,
+                    handler,
+                    controller,
+                    copy_source,
+                    copy_event,
+                    x_value,
+                    declaration=declaration,
+                    paid_power=paid_power,
+                )
+            except Exception:  # noqa: BLE001 - choose on resolution instead
+                return None
+            declaration.translate(originals)
+        finally:
+            discard(copy)
         announce_targets(self, declaration, controller, source)
         return declaration
 

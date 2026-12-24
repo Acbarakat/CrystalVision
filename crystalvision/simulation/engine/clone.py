@@ -50,6 +50,7 @@ import random
 import types
 from contextlib import contextmanager
 from enum import Enum
+from operator import attrgetter
 from typing import Any
 
 from .cards import Card
@@ -522,9 +523,32 @@ def clone(obj: Any, memo: dict | None = None) -> Any:
 # ----------------------------------------------------------------------
 # Fingerprint
 # ----------------------------------------------------------------------
+def discard(game: Any) -> None:
+    """Take apart a finished copy of a game, so its memory is freed at once.
+
+    A game is one big reference cycle, and dead Lua wrappers keep hold of it
+    until the next full Lua collection. Without this, the copies made while
+    declaring targets (several per turn) and the simulated games of a search
+    stay in memory long after their last use. Only for copies nobody will
+    look at again: any later use of ``game`` raises ``AttributeError``.
+    """
+    state = game.state
+    for player in state.players:
+        player.__dict__.clear()
+    for part in (game.ability_resolver, state, game):
+        part.__dict__.clear()
+
+
+_PLAIN = frozenset(_ATOMIC)
+_PERMANENT_FIELDS = tuple(f.name for f in dataclasses.fields(Permanent))
+_permanent_values = attrgetter(*_PERMANENT_FIELDS)
+
+
 def _freeze(value: Any) -> Any:
     """A hashable, identity-aware summary of one value (no deep recursion
     into permanents, which are summarised where they live)."""
+    if type(value) in _PLAIN:
+        return value
     if isinstance(value, Enum):
         return (type(value).__name__, value.value)
     if isinstance(value, _ATOMIC):
@@ -553,8 +577,10 @@ def _permanent_summary(permanent: Permanent) -> tuple:
     return (
         id(permanent),
         tuple(
-            (f.name, _freeze(getattr(permanent, f.name)))
-            for f in dataclasses.fields(permanent)
+            [
+                (name, value if type(value) in _PLAIN else _freeze(value))
+                for name, value in zip(_PERMANENT_FIELDS, _permanent_values(permanent))
+            ]
         ),
     )
 
@@ -611,7 +637,7 @@ def fingerprint(game) -> str:
         state.winner,
         state.draw,
         tuple(state.log),
-        _freeze(game.rng.getstate()),
+        game.rng.getstate(),  # integers only
         _freeze(game._mulligans),
         game._started,
         game._in_apply,

@@ -26,6 +26,26 @@ if TYPE_CHECKING:
 RENDER_MODES = ("human", "rgb_array")
 
 
+def _rgb_frame(surfarray, surface):
+    """``surface`` as a ``[height, width, RGB]`` array of its own.
+
+    The same pixels as ``surfarray.array3d`` (rows first), which converts one
+    pixel at a time and took most of the time of a frame; copying the three
+    colour planes takes a few percent of that.
+    """
+    import numpy as np
+
+    try:
+        pixels = surfarray.pixels3d(surface)
+    except ValueError:  # not a 24 or 32 bit surface: no view of its pixels
+        return np.transpose(surfarray.array3d(surface), axes=(1, 0, 2))
+    pixels = pixels.transpose(1, 0, 2)
+    frame = np.empty(pixels.shape, dtype=np.uint8)
+    for channel in range(3):
+        frame[..., channel] = pixels[..., channel]
+    return frame
+
+
 class PygameRenderer:
     """Draw a :class:`~crystalvision.simulation.engine.rules.Game` board."""
 
@@ -102,8 +122,6 @@ class PygameRenderer:
         ``rgb_array`` ignores the physical pointer; pass ``hover_pos``
         explicitly to render a preview there.
         """
-        import numpy as np
-
         if hover_pos is None and self.render_mode == "human":
             hover_pos = self.hover_pos
         if self.fx is not None:
@@ -124,8 +142,7 @@ class PygameRenderer:
             self.pygame.display.flip()
             return None
 
-        array = self.pygame.surfarray.array3d(self.inner.screen)
-        return np.transpose(array, axes=(1, 0, 2))
+        return _rgb_frame(self.pygame.surfarray, self.inner.screen)
 
     def handle_events(self) -> bool:
         """Return False when the window should close (no-op off-screen)."""

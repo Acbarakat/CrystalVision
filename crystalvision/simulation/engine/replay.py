@@ -42,6 +42,8 @@ import tempfile
 from collections import deque
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -260,8 +262,7 @@ def decode_choice(kind: str, args: tuple, record: dict) -> Any:
         value = record["value"]
     except (KeyError, IndexError, TypeError) as err:
         raise ReplayError(
-            f"The recorded {kind} choice does not fit the options now offered "
-            f"({err!r})"
+            f"The recorded {kind} choice does not fit the options now offered ({err!r})"
         ) from err
     if mode in ("ints", "ints?"):
         return None if value is None else tuple(value)
@@ -271,8 +272,19 @@ def decode_choice(kind: str, args: tuple, record: dict) -> Any:
 # ----------------------------------------------------------------------
 # State digest
 # ----------------------------------------------------------------------
+_PLAIN = frozenset({type(None), bool, int, float, str})
+"""Exact types that :func:`_stable` returns unchanged (nearly every value)."""
+
+
+@lru_cache(maxsize=None)
+def _field_names(cls: type) -> tuple[str, ...]:
+    return tuple(f.name for f in dataclasses.fields(cls))
+
+
 def _stable(value: Any) -> Any:
     """A repr-stable summary of a value (identities become card codes)."""
+    if type(value) in _PLAIN:
+        return value
     if isinstance(value, Enum):
         return value.value
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -292,23 +304,40 @@ def _stable(value: Any) -> Any:
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return (
             type(value).__name__,
-            tuple(_stable(getattr(value, f.name)) for f in dataclasses.fields(value)),
+            tuple(
+                [_stable(getattr(value, name)) for name in _field_names(type(value))]
+            ),
         )
     return type(value).__name__
+
+
+_PERMANENT_FIELDS = tuple(name for name in _field_names(Permanent) if name != "card")
+_permanent_values = attrgetter(*_PERMANENT_FIELDS)
 
 
 def _permanent_summary(permanent: Permanent) -> tuple:
     return (
         permanent.card.code,
         tuple(
-            (f.name, _stable(getattr(permanent, f.name)))
-            for f in dataclasses.fields(permanent)
-            if f.name != "card"
+            [
+                (
+                    name,
+                    # Nearly every other value is a list or dict with nothing in it.
+                    (
+                        value
+                        if type(value) in _PLAIN
+                        else (_stable(value) if value else ())
+                    ),
+                )
+                for name, value in zip(_PERMANENT_FIELDS, _permanent_values(permanent))
+            ]
         ),
     )
 
 
-def _game_summary(game: Game) -> tuple:
+def _game_summary(game: Game, rng_state: Any = None) -> tuple:
+    """Everything a digest covers but the log. ``rng_state`` stands in for
+    the random generator's state (:class:`StateHasher`)."""
     state = game.state
     players = tuple(
         (
@@ -358,7 +387,8 @@ def _game_summary(game: Game) -> tuple:
         state.hand_discard_pending,
         state.winner,
         state.draw,
-        _stable(game.rng.getstate()),
+        # (version, 625 integers, None): already as stable as it gets.
+        game.rng.getstate() if rng_state is None else rng_state,
         tuple(game._mulligans),
         game._started,
         _stable(game.delayed_break_watches),
@@ -382,16 +412,32 @@ def _game_summary(game: Game) -> tuple:
     )
 
 
+class _Written:
+    """A value whose ``repr`` was worked out before."""
+
+    __slots__ = ("text",)
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __repr__(self) -> str:
+        return self.text
+
+
 class StateHasher:
     """State digests for one game that only ever grows its log.
 
     The log is hashed incrementally (each digest covers every log line so
-    far), so digesting every revision of a long game stays cheap.
+    far), so digesting every revision of a long game stays cheap. So does
+    the random generator's state, by far the longest value of the summary:
+    it is written out again only after the game drew from it.
     """
 
     def __init__(self) -> None:
         self._log = hashlib.sha256()
         self._seen = 0
+        self._rng_state: tuple | None = None
+        self._rng_text = _Written("")
 
     def digest(self, game: Game) -> str:
         log = game.state.log
@@ -401,7 +447,12 @@ class StateHasher:
             self._log.update(line.encode("utf-8"))
             self._log.update(b"\n")
         self._seen = len(log)
-        whole = hashlib.sha256(repr(_game_summary(game)).encode("utf-8"))
+        rng_state = game.rng.getstate()
+        if rng_state != self._rng_state:
+            self._rng_state = rng_state
+            self._rng_text = _Written(repr(rng_state))
+        summary = _game_summary(game, self._rng_text)
+        whole = hashlib.sha256(repr(summary).encode("utf-8"))
         whole.update(self._log.digest())
         return whole.hexdigest()
 
@@ -517,8 +568,7 @@ class GameRecord:
             data = json.loads(text)
         except json.JSONDecodeError as err:
             raise RecordError(
-                f"{source} is not valid JSON ({err}); the file is corrupt or "
-                "truncated"
+                f"{source} is not valid JSON ({err}); the file is corrupt or truncated"
             ) from err
         try:
             return cls.from_dict(data)

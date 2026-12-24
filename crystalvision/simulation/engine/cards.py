@@ -182,10 +182,9 @@ class Card:
         return keyword.lower() in printed_keywords(self.text)
 
     def __getstate__(self) -> dict:
-        # The cached CardInfo holds Lua values, which cannot be pickled.
-        state = dict(self.__dict__)
-        state.pop("_info", None)
-        return state
+        # Only the fields: cached extras (``_info``, ``_features``) are worked
+        # out again when needed, and a CardInfo's Lua values cannot be pickled.
+        return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
 
     @property
     def is_forward(self) -> bool:

@@ -49,6 +49,7 @@ import json
 import re
 import zlib
 from functools import lru_cache
+from operator import attrgetter
 
 import numpy as np
 
@@ -356,6 +357,9 @@ _KEY_CARDS: dict = {}
 
 def card_features(card) -> np.ndarray:
     """The static feature vector of a card (cached; read-only array)."""
+    phi = card.__dict__.get("_features")
+    if phi is not None:
+        return phi  # looked up before for this very card object
     key = (
         card.code,
         card.card_type,
@@ -375,6 +379,7 @@ def card_features(card) -> np.ndarray:
         _KEY_CARDS[key] = card
     phi = _card_features_by_value(key)
     phi.flags.writeable = False
+    object.__setattr__(card, "_features", phi)  # not a dataclass field
     return phi
 
 
@@ -416,14 +421,28 @@ class CardTable:
 # ----------------------------------------------------------------------
 # Decisions
 # ----------------------------------------------------------------------
+_BY_CODE = attrgetter("code")
+_POOL_LIMIT = 4096  # entries of about 500 bytes
+_pools: dict[tuple[int, ...], np.ndarray] = {}
+
+
 def _pool(cards) -> np.ndarray:
     """Mean card features and size of a zone, as a multiset: the cards are
     sorted by code first, so even float rounding cannot depend on order."""
-    out = np.zeros(POOL_SIZE, dtype=np.float32)
-    if cards:
-        ordered = sorted(cards, key=lambda card: card.code)
-        out[:CARD_SIZE] = np.mean([card_features(card) for card in ordered], axis=0)
-    out[CARD_SIZE] = len(cards) / 50.0
+    features = [card_features(card) for card in sorted(cards, key=_BY_CODE)]
+    # Feature vectors are cached for good, so their ids name them. A search
+    # asks for the same few multisets (a player's deck) in every simulation.
+    key = tuple(map(id, features))
+    out = _pools.get(key)
+    if out is None:
+        out = np.zeros(POOL_SIZE, dtype=np.float32)
+        if features:
+            out[:CARD_SIZE] = np.mean(features, axis=0)
+        out[CARD_SIZE] = len(features) / 50.0
+        out.flags.writeable = False
+        if len(_pools) >= _POOL_LIMIT:
+            _pools.clear()
+        _pools[key] = out
     return out
 
 
