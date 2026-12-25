@@ -48,6 +48,7 @@ from . import extended as ext
 from . import ismcts
 from . import ladder_ratings as lr
 from . import phase2g as g
+from .evaluation import NetworkPolicy, provided
 from .policies import RandomPolicy
 from .pool import game_pool
 
@@ -329,12 +330,15 @@ def _network_evaluator(name: str):
     return net.NetworkEvaluator(model)
 
 
+def _evaluator_for(player: Player):
+    """The player's evaluator: exact, unless ``batching`` supplies another."""
+    return provided(WEIGHTS / player.weights) or _network_evaluator(player.weights)
+
+
 @register_kind("network")
 def _network_policy(player: Player, seed: int):
     """#122 distillation network, raw policy (argmax, no search; needs torch)."""
-    from . import network as net
-
-    return net.NetworkPolicy(None, seed, evaluator=_network_evaluator(player.weights))
+    return NetworkPolicy(None, seed, evaluator=_evaluator_for(player))
 
 
 @register_kind("guided")
@@ -344,7 +348,7 @@ def _guided_policy(player: Player, seed: int):
     from . import guided
 
     return guided.GuidedISMCTSPolicy(
-        _network_evaluator(player.weights),
+        _evaluator_for(player),
         iterations=player.iterations,
         seed=seed,
         reveal_mode="forget",
@@ -732,6 +736,9 @@ def play_one(a: Player, b: Player, condition: str, block, index: int) -> dict:
         sub_decisions=sub,
     )
     seconds = time.perf_counter() - start
+    # By seed: other games may take turns with this one (batching.py).
+    crash = [c for c in ext.CRASHES[crashes:] if c["seed"] == plan_["seed"]]
+    overflow = [o for o in ext.OVERFLOWS[overflows:] if o["seed"] == plan_["seed"]]
     record = {
         "index": index,
         "seed": plan_["seed"],
@@ -739,8 +746,8 @@ def play_one(a: Player, b: Player, condition: str, block, index: int) -> dict:
         "first_player": plan_["first_player"],
         "label": label,
         "aborted": result is None,
-        "crash": ext.CRASHES[-1]["error"] if len(ext.CRASHES) > crashes else None,
-        "overflow": ext.OVERFLOWS[-1] if len(ext.OVERFLOWS) > overflows else None,
+        "crash": crash[-1]["error"] if crash else None,
+        "overflow": overflow[-1] if overflow else None,
         "seconds": seconds,
         "pythonhashseed": os.environ.get("PYTHONHASHSEED"),
         "commit": _commit_cached(),
