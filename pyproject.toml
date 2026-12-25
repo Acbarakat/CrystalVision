@@ -63,6 +63,13 @@ pygame-ce = ">=2.5.0"
 rlcard = ">=1.0.7"
 lupa = ">=2.8"
 
+# Only to build the compiled rules engine (docs/speed.md); running it needs nothing.
+[tool.poetry.group.compiled]
+optional = true
+
+[tool.poetry.group.compiled.dependencies]
+cython = ">=3.3.0"
+
 [tool.poetry.group.dev]
 optional = true
 

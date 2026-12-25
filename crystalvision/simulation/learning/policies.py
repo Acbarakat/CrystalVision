@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 
 from ..engine.agents import RandomAgent
+from ..engine.draws import pick
 from ..envs.pettingzoo import PartyAdd, PartyDeclare, PartyStart
 
 
@@ -35,7 +36,7 @@ class RandomPolicy:
         if narrowed is actions and not parties:
             # The usual case: the same draw as ``choice(actions)``, which
             # picks a position, without looking the action up again.
-            return self.rng.choice(range(len(actions)))
+            return pick(self.rng, len(actions))
         if parties and any(isinstance(a, PartyStart) for a in narrowed):
             # The env bundles the engine's one-PartyAttack-per-party list
             # into one PartyStart; weight it by the parties it stands for

@@ -3,7 +3,8 @@
 Each fast path is checked against the code it replaced, kept here as the
 reference: the rule-process break scan (power floor), payment enumeration
 (early return, spend cache), the script registry's ability index and power
-grant check, the clone's ``random.Random`` copy, and the opt-in ISMCTS early
+grant check, the clone's ``random.Random`` copy, targets declared without a
+copy of the game, and the opt-in ISMCTS early
 stop (the chosen move, the search RNG afterwards, and so every game, are
 unchanged; only the recorded iteration counts shrink).
 """
@@ -18,7 +19,7 @@ import pytest
 pytest.importorskip("pettingzoo")
 pytest.importorskip("lupa")
 
-from crystalvision.simulation.engine import rules  # noqa: E402
+from crystalvision.simulation.engine import abilities, rules, scripting  # noqa: E402
 from crystalvision.simulation.engine.actions import PaymentSpec  # noqa: E402
 from crystalvision.simulation.engine.clone import clone, fingerprint  # noqa: E402
 from crystalvision.simulation.engine.rules import Game, Phase  # noqa: E402
@@ -30,6 +31,7 @@ from crystalvision.simulation.envs.pettingzoo import (  # noqa: E402
     FFTCGAECEnv,
     SeededSelectors,
 )
+from crystalvision.simulation.learning import bench  # noqa: E402
 from crystalvision.simulation.learning import extended as ext  # noqa: E402
 from crystalvision.simulation.learning import ismcts, phase2g  # noqa: E402
 from crystalvision.simulation.learning import phase_ismcts as pi  # noqa: E402
@@ -116,6 +118,7 @@ GAMES = [
 ]
 
 
+@pytest.mark.python_engine  # replaces a function of the engine
 @pytest.mark.parametrize(("condition", "seed"), GAMES)
 def test_break_scan_plays_the_same_games_as_the_exact_scan(
     condition, seed, monkeypatch
@@ -130,6 +133,7 @@ def test_break_scan_plays_the_same_games_as_the_exact_scan(
         assert _play(*_env(condition, seed, seed % 2)) == fast
 
 
+@pytest.mark.python_engine
 def test_power_floor_only_skips_permanents_the_exact_check_keeps(monkeypatch):
     """Both skips of the scan imply ``_is_broken`` is False, on every
     permanent the scan sees in real games (scripted grants included): the
@@ -456,3 +460,98 @@ def test_early_stop_is_off_in_the_registered_protocol():
     assert on["early_stop"] is True
     pi.check_settings(on)
     assert ismcts.ISMCTSPolicy().early_stop is False
+
+
+# ----------------------------------------------------------------------
+# Declaring targets without a copy of the game
+# ----------------------------------------------------------------------
+def test_choice_lines_reads_scripts_conservatively():
+    lines = scripting.choice_lines
+    one = "return { on_enter = function(ctx)\n local t = ctx:choose_forward() end }"
+    assert lines(one) == (2,)
+    assert lines(one.replace("choose_forward", "draw")) == ()
+    each = "for _, t in ipairs(ctx:choose_targets({ count = 2 })) do t:dull() end"
+    assert lines("return { on_enter = function(ctx) " + each + " end }") == (1,)
+    for unsafe in (
+        "return { on_enter = function(ctx) for i = 1, 2 do ctx:choose_forward() end end }",
+        "return { on_enter = function(ctx) while x do ctx:choose_forward() end end }",
+        "local pick = function(ctx) return ctx:choose_forward() end",
+        "local function pick(ctx) return ctx:choose_forward() end",
+        "return { on_enter = function(ctx) ctx:select_mode(2) end }",
+        "return { on_enter = function(ctx) ctx:all_matching({ snapshot = true }) end }",
+    ):
+        assert lines(unsafe) == ()
+
+
+def test_every_handler_knows_its_own_choices():
+    registry = get_registry()
+    wakka = registry.get("1-216S")
+    assert registry.target_choice(wakka.handlers["attack"]) == scripting.ONE_CHOICE
+    cloud = registry.get("1-187S")
+    assert registry.target_choice(cloud.handlers["attack"]) == scripting.OTHER_CHOICE
+    assert registry.target_choice(cloud.activated.handler) == scripting.ONE_CHOICE
+    jihl = registry.get("1-193S")  # its helper function is shared
+    assert registry.target_choice(jihl.handlers["enter_field"]) == scripting.ANY_CHOICE
+    made_later = registry._runtime.eval("function(ctx) end")
+    assert registry.target_choice(made_later) == scripting.ANY_CHOICE
+
+
+@pytest.mark.python_engine
+@pytest.mark.parametrize("workload", ["random", "random_heur", "snapshot"])
+def test_choices_without_a_copy_play_the_same_games(workload, monkeypatch):
+    tasks = bench.tasks_for(workload, 2)
+    asked = []
+    choose = abilities.ChoiceProbe._choose
+
+    def counting(self, name, arguments):
+        asked.append(name)
+        choose(self, name, arguments)
+
+    monkeypatch.setattr(abilities.ChoiceProbe, "_choose", counting)
+    fast = [bench._strip(bench.trace(task)) for task in tasks]
+    assert len(asked) > 20
+    monkeypatch.setattr(
+        LuaCardRegistry,
+        "target_choice",
+        lambda self, handler: min(
+            self._handler_choice.get(handler, 1), scripting.ANY_CHOICE
+        ),
+    )
+    seen = len(asked)
+    assert [bench._strip(bench.trace(task)) for task in tasks] == fast
+    assert len(asked) == seen  # the second time every choice used a copy
+
+
+# ----------------------------------------------------------------------
+# Draws without the Python code of ``random``
+# ----------------------------------------------------------------------
+def test_draws_are_those_of_random():
+    from crystalvision.simulation.engine import draws
+    from crystalvision.simulation.engine.zones import HiddenZone
+
+    for seed in range(200):
+        mine, theirs = random.Random(seed), random.Random(seed)
+        count = 1 + seed % 70
+        assert draws.pick(mine, count) == theirs.choice(range(count))
+        assert draws.pick(mine, count) == theirs.randrange(count)
+        zone, listed = HiddenZone(range(count)), list(range(count))
+        draws.shuffle(mine, zone)
+        theirs.shuffle(listed)
+        assert zone == listed
+        assert mine.getstate() == theirs.getstate()
+    with pytest.raises(IndexError):
+        draws.pick(random.Random(0), 0)
+
+
+def test_shuffling_a_zone_forgets_what_it_forgot_before():
+    from crystalvision.simulation.engine import draws
+    from crystalvision.simulation.engine.zones import HiddenZone
+
+    cards = [object() for _ in range(30)]
+    mine, theirs = HiddenZone(cards), HiddenZone(cards)
+    for zone in (mine, theirs):
+        zone.reveal_to(0, cards[:10])
+    draws.shuffle(random.Random(5), mine)
+    random.Random(5).shuffle(theirs)
+    assert mine == theirs
+    assert mine.known_to(0) == theirs.known_to(0)

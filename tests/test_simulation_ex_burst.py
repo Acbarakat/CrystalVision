@@ -254,13 +254,15 @@ def test_zangan_search_static_haste_and_shuyin_filtered_return_on_entry_and_ex()
 
     low = add_forward(game, 1, "1-014C")
     high = add_forward(game, 1, "1-014C")
-    high.card = Card(
-        code="TEST-HIGH",
-        name="High-cost Forward",
-        elements=("Fire",),
-        cost=4,
-        power=5000,
-        card_type="Forward",
+    high.replace_card(
+        Card(
+            code="TEST-HIGH",
+            name="High-cost Forward",
+            elements=("Fire",),
+            cost=4,
+            power=5000,
+            card_type="Forward",
+        )
     )
     enter_character(game, "1-212S")
     assert low not in game.state.players[1].forwards

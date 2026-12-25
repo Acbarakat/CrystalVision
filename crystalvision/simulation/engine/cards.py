@@ -6,11 +6,13 @@ import csv
 import json
 import re
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from functools import lru_cache
+from operator import attrgetter
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
+from .compiled import ENGINE_DIR
 from .reprints import (
     ReprintIndex,
     build_index,
@@ -20,7 +22,7 @@ from .reprints import (
     table_pairs,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = ENGINE_DIR.parents[2]
 DEFAULT_CSV = REPO_ROOT / "fftcg_data.csv"
 
 CARD_TYPES = ("Forward", "Backup", "Monster", "Summon")
@@ -108,8 +110,13 @@ def _categories(*values: object) -> tuple[str, ...]:
     return tuple(result)
 
 
+class CardExtras:
+    """What is worked out later and kept on a card. Not dataclass fields: two
+    cards are equal whatever is stored here."""
+
+
 @dataclass(frozen=True)
-class Card:
+class Card(CardExtras):
     """A single FFTCG card definition."""
 
     code: str
@@ -187,14 +194,15 @@ class Card:
     def __copy__(self) -> Card:
         """Another physical copy of the card. It shares the cached extras
         (``_info``, ``_features``), which depend only on the fields."""
-        new = object.__new__(Card)
-        new.__dict__.update(self.__dict__)
+        new = type(self)(*_card_values(self))
+        for name in _EXTRAS:
+            object.__setattr__(new, name, getattr(self, name))
         return new
 
-    def __getstate__(self) -> dict:
+    def __reduce__(self) -> tuple:
         # Only the fields: cached extras are worked out again when needed, and
         # a CardInfo's Lua values cannot be pickled.
-        return {k: v for k, v in self.__dict__.items() if not k.startswith("_")}
+        return (type(self), _card_values(self))
 
     @property
     def is_forward(self) -> bool:
@@ -208,6 +216,14 @@ class Card:
     def is_summon(self) -> bool:
         return self.card_type == "Summon"
 
+
+_card_values = attrgetter(*(field.name for field in fields(Card)))
+_EXTRAS = ("_info", "_features")
+try:
+    for _name in _EXTRAS:
+        setattr(CardExtras, _name, None)
+except TypeError:  # the compiled class: its attributes start as None
+    pass
 
 # Script keys that change what a card itself costs to play or cast.
 _COST_KEYS = frozenset(
@@ -319,12 +335,10 @@ class CardInfo:
 _infos: dict[Card, CardInfo] = {}
 _INFO_LIMIT = 20000  # printings in the database: about 5000
 
-Card._info = None  # type: ignore[attr-defined]  # not a dataclass field
-
 
 def card_info(card: Card, registry: Any) -> CardInfo:
     """The shared :class:`CardInfo` of ``card`` for ``registry`` (or None)."""
-    info = card._info  # type: ignore[attr-defined]
+    info: CardInfo | None = card._info  # type: ignore[attr-defined]
     if info is not None and info.registry is registry and info.epoch == _info_epoch:
         return info
     info = _infos.get(card)

@@ -406,6 +406,7 @@ def test_noel_ignores_opponent_serah_and_loses_bonus_when_serah_leaves():
     assert game.power_of(noel) == noel.card.power
 
 
+@pytest.mark.python_engine  # replaces a function of the engine
 def test_all_matching_ignores_cannot_be_chosen_but_choose_targets_respects_it():
     from crystalvision.simulation.engine.abilities import LuaEffectContext
 

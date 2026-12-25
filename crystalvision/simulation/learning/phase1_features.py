@@ -27,6 +27,7 @@ value estimate, not the argmax.
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -39,7 +40,10 @@ from ..envs.pettingzoo import (
     opponent_hand_known,
 )
 from .decks import DECK_SIZE, OPUS_PREFIX
-from .features import FEATURE_NAMES, FEATURE_SIZE, action_features, state_features
+from .features import FEATURE_NAMES, FEATURE_SIZE, action_rows, state_values
+
+if TYPE_CHECKING:
+    from ..engine.rules import Game
 
 
 @lru_cache(maxsize=1)
@@ -78,45 +82,42 @@ ATTACK_ACTIONS = (Attack, PartyAttack, PartyStart, PartyAdd, PartyDeclare)
 class Phase1Featurizer:
     """Builds phi(s, a) for one decision; shares the per-decision work."""
 
-    def __init__(self, game, seat: int, reveal_mode: str) -> None:
+    def __init__(self, game: Game, seat: int, reveal_mode: str) -> None:
         self.game = game
         self.seat = seat
         state = game.state
         mine = state.players[seat]
         theirs = state.players[1 - seat]
-        self.hand = list(mine.hand)
         index = _code_index()
-        counts = np.zeros(HAND_SIZE, dtype=np.float64)
-        self.hand_slots = []
-        for card in self.hand:
-            slot = index.get(card.code)
-            self.hand_slots.append(slot)
+        self.hand_slots = [index.get(card.code) for card in mine.hand]
+        counts: dict = {}
+        for slot in self.hand_slots:
             if slot is not None:
-                counts[slot] += 1.0
-        self.hand_counts = counts / 3.0
+                counts[slot] = counts.get(slot, 0.0) + 1.0
+        self.hand_values = {slot: count / 3.0 for slot, count in counts.items()}
         known = opponent_hand_known(game, seat, reveal_mode)
-        self.summons = sum(1 for c in known if c.card_type == "Summon") / 5.0
-        self.deck = np.array(
-            [len(mine.deck) / DECK_SIZE, len(theirs.deck) / DECK_SIZE, 0.0]
-        )
-        self.base = state_features(game, seat)
+        self.summons = len([c for c in known if c.card_type == "Summon"]) / 5.0
+        self.deck = (len(mine.deck) / DECK_SIZE, len(theirs.deck) / DECK_SIZE)
+        self.base = state_values(game, seat)
 
     def phi(self, action) -> np.ndarray:
         return self.phis((action,))[0]
 
     def phis(self, actions) -> np.ndarray:
         """phi(s, a) of every action, one per row."""
-        out = np.empty((len(actions), PHASE1_FEATURE_SIZE), dtype=np.float64)
-        out[:, HAND_START:DECK_START] = self.hand_counts
-        out[:, DECK_START:] = self.deck
+        out = np.zeros((len(actions), PHASE1_FEATURE_SIZE), dtype=np.float64)
+        out[:, :HAND_START] = action_rows(self.game, self.seat, actions, self.base)
+        hand = self.hand_values
+        mine, theirs = self.deck
         for row, action in enumerate(actions):
-            out[row, :HAND_START] = action_features(
-                self.game, self.seat, action, self.base
-            )
+            out[row, DECK_START] = mine
+            out[row, DECK_START + 1] = theirs
+            for slot, value in hand.items():
+                out[row, HAND_START + slot] = value
             if isinstance(action, (PlayCard, DiscardOne)):
                 slot = self.hand_slots[action.hand_index]
                 if slot is not None:
-                    out[row, HAND_START + slot] -= 1.0 / 3.0
+                    out[row, HAND_START + slot] = hand[slot] - 1.0 / 3.0
             elif isinstance(action, ATTACK_ACTIONS):
                 out[row, DECK_START + 2] = self.summons
         return out

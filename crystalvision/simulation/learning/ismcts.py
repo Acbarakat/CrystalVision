@@ -60,6 +60,7 @@ import time
 from ..engine.actions import PlayCard
 from ..engine.agents import RandomAgent
 from ..engine.clone import clone, discard, fingerprint
+from ..engine.draws import pick, shuffle
 from ..engine.memory import fewer_gc_passes
 from ..envs.pettingzoo import DiscardOne, SeededSelectors
 from .policies import RandomPolicy
@@ -92,7 +93,7 @@ def determinize(game, observer: int, rng: random.Random, reveal_mode="forget") -
     theirs = game.state.players[1 - observer]
 
     deck = sorted(mine.deck, key=lambda card: card.code)
-    rng.shuffle(deck)
+    shuffle(rng, deck)
     mine.deck[:] = deck
 
     known = theirs.hand.known_to(observer) if reveal_mode == "persist" else frozenset()
@@ -100,7 +101,7 @@ def determinize(game, observer: int, rng: random.Random, reveal_mode="forget") -
     pool = [card for card, kept in zip(theirs.hand, slots) if not kept]
     pool.extend(theirs.deck)
     pool.sort(key=lambda card: card.code)
-    rng.shuffle(pool)
+    shuffle(rng, pool)
     dealt = iter(pool)
     hand = [card if kept else next(dealt) for card, kept in zip(theirs.hand, slots)]
     theirs.hand[:] = hand
@@ -110,7 +111,7 @@ def determinize(game, observer: int, rng: random.Random, reveal_mode="forget") -
 
 def action_key(env, action) -> tuple:
     """The node key of ``action`` for the seat deciding in ``env``."""
-    seat = env.possible_agents.index(env.agent_selection)
+    seat = env.game.decision_player
     if isinstance(action, PlayCard):
         hand = env.game.state.players[seat].hand
         return (seat, "PlayCard", hand[action.hand_index].code)
@@ -332,11 +333,12 @@ class ISMCTSPolicy:
         rng = random.Random(self.rng.getrandbits(64))
         sim = self._simulation_env(env, observer, rng)
         game = sim.game
-        node = root
+        node: Node = root
+        child: Node | None
         path: list[tuple[Node, int]] = []
         steps = 0
         while not game.over:
-            seat = sim.possible_agents.index(sim.agent_selection)
+            seat = game.decision_player
             keys = _unique_keys(sim, sim.legal_actions)
             if not keys:
                 raise RuntimeError("no legal action in a live simulated game")
@@ -346,11 +348,11 @@ class ISMCTSPolicy:
                 if child is not None:
                     child.available += 1
             if untried:
-                key = untried[rng.randrange(len(untried))]
+                key = untried[pick(rng, len(untried))]
                 child = Node()
                 child.available = 1
                 node.children[key] = child
-                sim.step(keys[key])
+                sim.advance(keys[key])
                 steps += 1
                 path.append((child, seat))
                 break
@@ -366,15 +368,15 @@ class ISMCTSPolicy:
                 ),
             )
             child = node.children[key]
-            sim.step(keys[key])
+            sim.advance(keys[key])
             steps += 1
             path.append((child, seat))
             node = child
         steps, outcome = self._rollout(sim, rng, steps)
         self.stats["sim_steps"] += steps
-        for child, seat in path:
-            child.visits += 1
-            child.reward += outcome if seat == 0 else 1.0 - outcome
+        for visited, seat in path:
+            visited.visits += 1
+            visited.reward += outcome if seat == 0 else 1.0 - outcome
         discard(game)
 
     def _rollout(self, sim, rng: random.Random, steps: int) -> tuple[int, float]:
@@ -391,8 +393,8 @@ class ISMCTSPolicy:
             RandomPolicy(rng.getrandbits(64)),
         )
         while not game.over and steps < self.max_sim_steps:
-            seat = sim.possible_agents.index(sim.agent_selection)
-            sim.step(rollout[seat].choose_index(sim, seat))
+            seat = game.decision_player
+            sim.advance(rollout[seat].choose_index(sim, seat))
             steps += 1
         if not game.over:
             self.stats["rollout_truncations"] += 1

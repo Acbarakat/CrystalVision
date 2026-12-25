@@ -6,6 +6,7 @@
     python -m crystalvision.simulation.learning.bench many --counts 1 10 100
     python -m crystalvision.simulation.learning.bench many --counts 100 --processes 4
     python -m crystalvision.simulation.learning.bench pool --workers 12
+    python -m crystalvision.simulation.learning.bench batched --workers 2
     python -m crystalvision.simulation.learning.bench trace --out new.jsonl
     python -m crystalvision.simulation.learning.bench compare base.jsonl new.jsonl
 
@@ -20,6 +21,10 @@
 * ``pool`` plays a fixed ladder block with a process pool and reports wall time
   and the peak memory of the whole process tree. The total is the sum of PSS
   (proportional set size), so pages shared between workers count once.
+* ``batched`` plays the games of the network players side by side with shared
+  network passes (``batching.py``, opt-in: moves can differ from ``time``).
+* ``exercise`` plays a few games of every kind and reports nothing: what
+  ``engine.build --tune`` learns from.
 * ``trace`` plays the same games and writes one line per game with every live
   decision (the legal actions, the chosen action, a digest of the full state
   and the search's root statistics) and the final state, log and search
@@ -35,6 +40,7 @@ from __future__ import annotations
 
 import gc
 import hashlib
+import importlib.util
 import json
 import os
 import resource
@@ -596,6 +602,76 @@ def pool_workload(
     }
 
 
+def batched_workload(
+    workload: str,
+    games: int,
+    first: int = 0,
+    workers: int = 0,
+    side_by_side: int = 32,
+    device: str | None = None,
+) -> dict:
+    """The workload's games through ``batching.play_batched``."""
+    from crystalvision.simulation.learning import batching
+
+    players = [ladder.REGISTRY[name] for name in WORKLOADS[workload]]
+    checkpoints = {
+        ladder.WEIGHTS / player.weights
+        for player in players
+        if player.kind in ("network", "guided")
+    }
+    if not checkpoints:
+        raise ValueError(f"no network player in {workload!r}")
+    tasks = tasks_for(workload, games, first)
+    warm_up()
+    counters: dict = {}
+    sampler = MemorySampler(interval=0.25)
+    sampler.start()
+    start = time.perf_counter()
+    rows = dict(
+        batching.play_batched(
+            play,
+            tasks,
+            sorted(checkpoints),
+            workers=workers,
+            games=side_by_side,
+            device=device,
+            counters=counters,
+        )
+    )
+    wall = time.perf_counter() - start
+    memory = sampler.stop()
+    return {
+        "workload": workload,
+        "games": len(rows),
+        "workers": workers,
+        "side_by_side": side_by_side,
+        "wall_seconds": wall,
+        "wall_seconds_per_game": wall / len(rows),
+        "aborted": sum(row["aborted"] for row in rows.values()),
+        "steps": sum(row.get("steps", 0) for row in rows.values()),
+        "games_digest": _sha([_sha(_strip(rows[i])) for i in sorted(rows)]),
+        "network": {Path(name).name: found for name, found in counters.items()},
+        **memory,
+    }
+
+
+def exercise(first: int = 1000) -> None:
+    """A few games of every kind, none of them a benchmark game.
+
+    ``engine.build --tune`` plays them to see what the engine spends its time
+    on.
+    """
+    loops_workload(4, 0)
+    games = {"random": 4, "random_heur": 4, "snapshot": 4, "snapshot_heur": 2}
+    if importlib.util.find_spec("torch") is not None:
+        games["network"] = 1
+    for name, count in games.items():
+        for task in tasks_for(name, count, first):
+            play(task)
+    for name in ("ismcts10", "guided50") if "network" in games else ("ismcts10",):
+        play(tasks_for(name, 1, first)[0])
+
+
 def _provenance() -> dict:
     return {
         **ext._git_commit(),
@@ -631,6 +707,15 @@ def build_parser() -> ArgumentParser:
     p.add_argument("--search-games", type=int, default=4)
     p.add_argument("--cache", type=Path, required=True, help="empty directory")
     p.add_argument("--out", type=Path, default=None)
+    p = sub.add_parser("batched")
+    p.add_argument("--workloads", nargs="+", default=["network", "guided50"])
+    p.add_argument("--games", type=int, default=8, help="games per condition")
+    p.add_argument("--first", type=int, default=0, help="first game index")
+    p.add_argument("--workers", type=int, default=0, help="game processes")
+    p.add_argument("--side-by-side", type=int, default=32, help="games per process")
+    p.add_argument("--device", default=None, help="cuda or cpu")
+    p.add_argument("--out", type=Path, default=None)
+    sub.add_parser("exercise")
     p = sub.add_parser("compare")
     p.add_argument("base", type=Path)
     p.add_argument("new", type=Path)
@@ -643,6 +728,9 @@ def main(argv=None) -> int:
         report = compare(args.base, args.new)
         print(json.dumps(report, indent=1))
         return 0 if report["ok"] else 1
+    if args.command == "exercise":
+        exercise()
+        return 0
     if args.command == "pool":
         result = pool_workload(
             args.cache, args.players, args.workers, args.games, args.search_games
@@ -652,9 +740,21 @@ def main(argv=None) -> int:
         if args.out:
             args.out.write_text(body + "\n")
         return 0
-    if args.command in ("loops", "many"):
+    if args.command in ("loops", "many", "batched"):
         if args.command == "loops":
             result = loops_workload(args.games)
+        elif args.command == "batched":
+            result = [
+                batched_workload(
+                    name,
+                    args.games,
+                    args.first,
+                    args.workers,
+                    args.side_by_side,
+                    args.device,
+                )
+                for name in args.workloads
+            ]
         else:
             result = []
             for count in args.counts:

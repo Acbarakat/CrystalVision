@@ -62,6 +62,7 @@ def _checked_games(monkeypatch, games):
     return stats
 
 
+@pytest.mark.python_engine
 def test_settled_and_filtered_actions_match_a_full_rebuild(monkeypatch):
     starters = starter_decks()
     database = load_card_database()

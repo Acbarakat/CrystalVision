@@ -7,7 +7,7 @@ scaling and fallbacks, printed-vs-active effects, updates on selection /
 effect removal / expiry, and reveal gating.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -28,9 +28,8 @@ SCREEN_HEIGHT = 1200
 LEBREAU_ROW = "+1000 Power - Lebreau (1-030R) | Always (while Lebreau is in play)"
 
 
-@dataclass(frozen=True)
 class FaceDownCard(Card):
-    face_down: bool = True
+    face_down = True
 
 
 @pytest.fixture

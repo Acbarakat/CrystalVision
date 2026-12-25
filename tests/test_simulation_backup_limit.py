@@ -100,6 +100,7 @@ def test_backup_overflow_controller_chooses_which_backup_breaks():
     assert offered[0][1] == ["BK0", "BK1", "BK2", "BK3", "BK4", "BK-NEW"]
 
 
+@pytest.mark.python_engine
 def test_backup_overflow_preserves_enter_and_leave_events():
     game = make_game()
     player = clear_player(game)

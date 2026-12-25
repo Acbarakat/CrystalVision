@@ -133,6 +133,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
 
     def _select(self, node: GNode, keys: dict, seat: int):
         fpu = self._node_value_for(node, seat)
+        child: GNode | None
         best_key, best_score = None, -math.inf
         for key in keys:  # legal-action order: ties go to the lower index
             child = node.children.get(key)
@@ -157,12 +158,13 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         rng = random.Random(self.rng.getrandbits(64))
         sim = self._simulation_env(env, observer, rng)
         game = sim.game
-        node = root
+        node: GNode = root
+        child: GNode | None
         path: list[tuple[GNode, int]] = []
         steps = 0
         leaf = None  # (value, seat)
         while not game.over:
-            seat = sim.possible_agents.index(sim.agent_selection)
+            seat = game.decision_player
             keys = _unique_keys(sim, sim.legal_actions)
             if not keys:
                 raise RuntimeError("no legal action in a live simulated game")
@@ -190,7 +192,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
                 child = GNode()
                 child.available = 1
                 node.children[key] = child
-            sim.step(keys[key])
+            sim.advance(keys[key])
             steps += 1
             path.append((child, seat))
             node = child
@@ -267,7 +269,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         return keys[best_key]
 
     def _sigma(self, root: GNode, key) -> float:
-        child = root.children.get(key)
+        child: GNode | None = root.children.get(key)
         max_visits = max((c.visits for c in root.children.values()), default=0)
         if child is None or child.visits == 0:
             q = self._node_value_for(root, root.value_seat)

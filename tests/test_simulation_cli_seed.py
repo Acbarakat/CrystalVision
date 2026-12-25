@@ -52,12 +52,13 @@ def recorded_games(monkeypatch):
     """Record each ``Game`` the CLI builds (its seed and final log)."""
     games = []
 
-    class RecordingGame(simulate.Game):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            games.append(self)
+    make = simulate.Game
 
-    monkeypatch.setattr(simulate, "Game", RecordingGame)
+    def recording_game(*args, **kwargs):
+        games.append(make(*args, **kwargs))
+        return games[-1]
+
+    monkeypatch.setattr(simulate, "Game", recording_game)
     return games
 
 
