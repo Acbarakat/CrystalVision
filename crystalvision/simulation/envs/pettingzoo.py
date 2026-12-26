@@ -64,6 +64,7 @@ from ..engine import heuristics
 from ..engine.agents import RandomAgent
 from ..engine.heuristics import HeuristicPaymentAgent
 from ..engine.cards import Card
+from ..engine.clone import copy_attributes, discard
 from ..engine.abilities import ActivateAbility, sequential_target_selection
 from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
 from ..engine.flat.play import BlockPlay, plays_on_block
@@ -575,8 +576,8 @@ class FFTCGAECEnv(AECEnv):
         self._action_spaces: dict | None = None
         self._observation_spaces: dict | None = None
 
-        self.game: Game | None = None
-        self._actions = []
+        self._game: Game | None = None
+        self._choices: list | None = []
         self._agent_selector = AgentSelector(self.agents)
         self.agent_selection = self._agent_selector.reset()
         self.rewards = {agent: 0 for agent in self.agents}
@@ -585,6 +586,76 @@ class FFTCGAECEnv(AECEnv):
         self.truncations = {agent: False for agent in self.agents}
         self.infos = {agent: {} for agent in self.agents}
         self.renderer = None
+
+    # ------------------------------------------------------------------
+    # The game. While ``_block_play`` is ``lazy`` its objects may be behind; to
+    # ask for ``game`` brings them up to date, so ask again after every move.
+    # The three facts below are to be had without that.
+    # ------------------------------------------------------------------
+    @property
+    def game(self) -> Game | None:
+        """The running game, as it is now."""
+        player = self._block_play
+        if player is not None:
+            player.refresh(self._game)
+        return self._game
+
+    @game.setter
+    def game(self, value: Game | None) -> None:
+        self._game = value
+        if self._block_play is not None:
+            self._block_play.forget()
+
+    @property
+    def over(self) -> bool:
+        """``game.over``."""
+        player = self._block_play
+        return self._game.over if player is None else player.over(self._game)
+
+    @property
+    def winner(self) -> int | None:
+        """``game.state.winner``."""
+        player = self._block_play
+        if player is None:
+            return self._game.state.winner
+        return player.winner(self._game)
+
+    @property
+    def decision_player(self) -> int:
+        """``game.decision_player``."""
+        player = self._block_play
+        if player is None:
+            return self._game.decision_player
+        return player.decision_player(self._game)
+
+    @property
+    def _actions(self) -> list:
+        """The current actions, listed when somebody asks for them."""
+        if self._choices is None:
+            self._choices = self._decision_actions()
+        return self._choices
+
+    @_actions.setter
+    def _actions(self, value: list | None) -> None:
+        self._choices = value
+
+    def __getstate__(self) -> dict:
+        """What ``copy`` and ``pickle`` take: the game as it is now."""
+        return {**self.__dict__, "_choices": self._actions, "_game": self.game}
+
+    def clone_for(self, memo: dict) -> FFTCGAECEnv:
+        """The same for ``clone``."""
+        if self._game is not None and not self.over:
+            self._actions  # pylint: disable=pointless-statement
+        self.game  # pylint: disable=pointless-statement
+        return copy_attributes(self, memo)
+
+    def hand_card(self, seat: int, index: int) -> Card:
+        """``game.state.players[seat].hand[index]``."""
+        player = self._block_play
+        if player is None:
+            return self._game.state.players[seat].hand[index]
+        return player.hand_card(self._game, seat, index)
 
     # ------------------------------------------------------------------
     @property
@@ -692,7 +763,7 @@ class FFTCGAECEnv(AECEnv):
         self._party_options = []
         self._settled = None
         self._block_play = BlockPlay() if plays_on_block() else None
-        self.game = Game(
+        self._game = Game(
             self.decks,
             names=self.possible_agents,
             seed=self.seed,
@@ -722,9 +793,19 @@ class FFTCGAECEnv(AECEnv):
         """Make this copy one that only a search plays on. Every action comes from
         its own legal actions and payments, nothing else changes its game, and
         nobody reads the game's log: it is not complete from here on."""
-        self.trusted = True
+        self.play_trusted()
         if self._block_play is not None:
             self._block_play.silence()
+
+    def play_trusted(self) -> None:
+        """Skip what only matters when actions come from elsewhere, or when
+        something else changes the game: from here on, neither is the case.
+
+        Whoever looks at the game must take it from ``self.game`` after each move:
+        its objects are only brought up to date there."""
+        self.trusted = True
+        if self._block_play is not None:
+            self._block_play.lazy = True
 
     def _decision_actions(self):
         """The current discrete actions.
@@ -734,10 +815,16 @@ class FFTCGAECEnv(AECEnv):
         A pending hand-limit discard becomes one ``DiscardOne`` per card
         still in hand and not yet picked (``sequential_discards``).
         """
-        assert self.game is not None
+        player, game = self._block_play, self._game
+        assert game is not None
         settled, self._settled = self._settled, None
-        if self.sequential_discards and self.game.state.hand_discard_pending:
-            hand = self.game.state.players[self.game.state.turn_player].hand
+        if self.sequential_discards and (
+            game.state.hand_discard_pending
+            if player is None
+            else player.discarding(game)
+        ):
+            state = self.game.state
+            hand = state.players[state.turn_player].hand
             return [
                 DiscardOne(index)
                 for index in range(len(hand))
@@ -745,6 +832,8 @@ class FFTCGAECEnv(AECEnv):
             ]
         if self._party_pick is not None:
             return self._party_build_actions()
+        if settled is None and player is not None and player.behind:
+            settled = player.actions()
         legal = settled if settled is not None else self.game.legal_actions()
         if self.sequential_parties:
             legal = self._bundle_parties(legal)
@@ -782,6 +871,8 @@ class FFTCGAECEnv(AECEnv):
     @property
     def party_options(self) -> list[tuple[int, ...]]:
         """Legal parties behind the current PartyStart (sorted indices)."""
+        if self._choices is None:
+            self._choices = self._decision_actions()
         return list(self._party_options)
 
     @property
@@ -830,17 +921,17 @@ class FFTCGAECEnv(AECEnv):
 
         applied = self.advance(action)
         if applied:
-            game = self.game
-            if game.over:
+            if self.over:
                 rewards = {agent: 0 for agent in self.agents}
-                if game.state.winner is not None:
-                    winner = self.possible_agents[game.state.winner]
+                winner = self.game.state.winner
+                if winner is not None:
+                    winner = self.possible_agents[winner]
                     for agent in self.agents:
                         rewards[agent] = 1 if agent == winner else -1
                 self.rewards = rewards
                 self.terminations = {agent: True for agent in self.agents}
             else:
-                self.agent_selection = self.possible_agents[game.decision_player]
+                self.agent_selection = self.possible_agents[self.decision_player]
         self._accumulate_rewards()
 
         if applied and self.render_mode == "human":
@@ -853,12 +944,13 @@ class FFTCGAECEnv(AECEnv):
         Returns False while the action is one of several that together make a
         game action (a party, a hand-limit discard) and more must follow.
         """
-        game = self.game
+        game, player = self._game, self._block_play
         assert game is not None
-        if action >= len(self._actions):
+        actions = self._actions
+        if action >= len(actions):
             raise ValueError(f"Illegal action index: {action}")
 
-        chosen = self._actions[action]
+        chosen = actions[action]
         if isinstance(chosen, (PartyStart, PartyAdd)):
             if isinstance(chosen, PartyStart):
                 self._party_pick = []
@@ -872,7 +964,8 @@ class FFTCGAECEnv(AECEnv):
             self._party_options = []
         elif isinstance(chosen, DiscardOne):
             self._picked_discards.append(chosen.hand_index)
-            hand = game.state.players[game.state.turn_player].hand
+            state = self.game.state
+            hand = state.players[state.turn_player].hand
             excess = len(hand) - game.rules.hand_limit
             if len(self._picked_discards) < excess:
                 self._actions = self._decision_actions()
@@ -880,23 +973,63 @@ class FFTCGAECEnv(AECEnv):
             chosen = DiscardToHandLimit(tuple(sorted(self._picked_discards)))
             self._picked_discards = []
         elif isinstance(chosen, (PlayCard, ActivateAbility)) and chosen.payment is None:
-            player = self._block_play
             if player is not None and self.trusted and player.current:
                 chosen = player.pay(game, chosen, self.payment_agent)
             else:
-                chosen = self.payment_agent.choose_payment(game, chosen)
+                chosen = self.payment_agent.choose_payment(self.game, chosen)
         # A choice made in several steps does not change the game, so its
         # decision player is still the agent whose turn it is.
-        if self._block_play is None:
+        if player is None:
             game.apply(chosen, game.decision_player, self.trusted)
         else:
-            self._block_play.apply(game, chosen, self.trusted)
-        if not game.over:
-            # Nothing has touched the game since apply() settled priority, so
-            # its legal-action list is still current.
-            self._settled = game.take_settled_actions()
-            self._actions = self._decision_actions()
+            player.apply(game, chosen, self.trusted)
+        self._list_actions()
         return True
+
+    def discard(self) -> None:
+        """Take apart the game of a copy that nobody will look at again."""
+        discard(self._game)
+
+    def _list_actions(self) -> None:
+        """Have the actions listed after a move, unless the game is over."""
+        game, player = self._game, self._block_play
+        # Nothing has touched the game since it settled priority, so the legal
+        # actions that were found then are still current.
+        if player is None:
+            if not game.over:
+                self._settled = game.take_settled_actions()
+                self._actions = self._decision_actions()
+        elif not player.over(game):
+            if player.lazy:
+                self._actions = None  # until somebody asks
+            else:
+                self._settled = player.actions()
+                self._actions = self._decision_actions()
+
+    def random_moves(self, first, second, steps: int, limit: int) -> int:
+        """Play on as with a ``RandomPolicy`` in each seat, whose random numbers
+        are ``first`` and ``second``: the same moves, faster than one at a time.
+
+        ``steps`` were played so far, and no more than ``limit`` will be. Returns
+        the steps so far. The game need not be over then: the policy of the next
+        decision has to make it itself, with :meth:`advance`."""
+        player = self._block_play
+        if (
+            player is None
+            or not (self.trusted and player.lazy)
+            or self.action_mode != "base"
+            or not (self.sequential_discards and self.sequential_parties)
+            or self._party_pick is not None
+            or self._picked_discards
+        ):
+            return steps
+        played = player.random_moves(
+            self._game, first, second, self.payment_agent, steps, limit
+        )
+        if played != steps:
+            self._party_options = []
+            self._list_actions()
+        return played
 
     # ------------------------------------------------------------------
     def render(self):

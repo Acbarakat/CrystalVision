@@ -59,11 +59,11 @@ import time
 
 from ..engine.actions import PlayCard
 from ..engine.agents import RandomAgent
-from ..engine.clone import clone, discard, fingerprint
+from ..engine.clone import clone, fingerprint
 from ..engine.draws import pick, shuffle
 from ..engine.memory import fewer_gc_passes
 from ..envs.pettingzoo import DiscardOne, SeededSelectors
-from .policies import RandomPolicy
+from .policies import RandomPolicy, play_out
 
 try:
     from ..engine.scripting import get_registry as _get_registry
@@ -111,10 +111,9 @@ def determinize(game, observer: int, rng: random.Random, reveal_mode="forget") -
 
 def action_key(env, action) -> tuple:
     """The node key of ``action`` for the seat deciding in ``env``."""
-    seat = env.game.decision_player
+    seat = env.decision_player
     if isinstance(action, PlayCard):
-        hand = env.game.state.players[seat].hand
-        return (seat, "PlayCard", hand[action.hand_index].code)
+        return (seat, "PlayCard", env.hand_card(seat, action.hand_index).code)
     if isinstance(action, DiscardOne):
         hand = env.game.state.players[env.game.state.turn_player].hand
         return (seat, "DiscardOne", hand[action.hand_index].code)
@@ -123,10 +122,10 @@ def action_key(env, action) -> tuple:
 
 def card_choice(env, action) -> tuple[str, str] | None:
     """``(kind, code)`` for a chosen ``PlayCard``/``DiscardOne``, else None."""
-    key = action_key(env, action)
-    if len(key) == 3:
-        return key[1], key[2]
-    return None
+    if not isinstance(action, (PlayCard, DiscardOne)):
+        return None
+    _seat, kind, code = action_key(env, action)
+    return kind, code
 
 
 def _unique_keys(env, actions) -> dict:
@@ -332,13 +331,12 @@ class ISMCTSPolicy:
     def _iterate(self, env, observer: int, root: Node) -> None:
         rng = random.Random(self.rng.getrandbits(64))
         sim = self._simulation_env(env, observer, rng)
-        game = sim.game
         node: Node = root
         child: Node | None
         path: list[tuple[Node, int]] = []
         steps = 0
-        while not game.over:
-            seat = game.decision_player
+        while not sim.over:
+            seat = sim.decision_player
             keys = _unique_keys(sim, sim.legal_actions)
             if not keys:
                 raise RuntimeError("no legal action in a live simulated game")
@@ -377,7 +375,7 @@ class ISMCTSPolicy:
         for visited, seat in path:
             visited.visits += 1
             visited.reward += outcome if seat == 0 else 1.0 - outcome
-        discard(game)
+        sim.discard()
 
     def _rollout(self, sim, rng: random.Random, steps: int) -> tuple[int, float]:
         """Play the simulation out; ``(steps, reward of seat 0)``.
@@ -387,16 +385,12 @@ class ISMCTSPolicy:
         ``1 - reward``). Subclasses replace the rollout policy or cut the
         rollout short with a leaf evaluator (``ismcts_v2``, issue #121).
         """
-        game = sim.game
         rollout = (
             RandomPolicy(rng.getrandbits(64)),
             RandomPolicy(rng.getrandbits(64)),
         )
-        while not game.over and steps < self.max_sim_steps:
-            seat = game.decision_player
-            sim.advance(rollout[seat].choose_index(sim, seat))
-            steps += 1
-        if not game.over:
+        steps = play_out(sim, rollout, steps, self.max_sim_steps)
+        if not sim.over:
             self.stats["rollout_truncations"] += 1
-        winner = game.state.winner
+        winner = sim.winner
         return steps, 0.5 if winner is None else float(winner == 0)

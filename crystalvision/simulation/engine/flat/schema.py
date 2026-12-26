@@ -116,6 +116,7 @@ def layout() -> dict[str, int]:
         "PYTHON_EFFECTS",  # effects that only the engine's Python lists hold
         "NEXT_UID",
         "OVERFLOW",
+        "QUIET",  # nobody reads the log
         # Rules of this game
         "DAMAGE_LIMIT",
         "HAND_LIMIT",

@@ -148,6 +148,20 @@ class Bridge:
         self.uids[identity(permanent)] = uid
         self.next_uid = uid + 1
 
+    def meet(self) -> None:
+        """Make the permanents that ``core.py`` put on the field. The block may
+        refer to one after it has left again."""
+        S = pointer(self.block)
+        for seat in range(2):
+            for z in range(3):
+                p = S_PLAYERS + seat * P_SIZE
+                f = p + P_FIELD + z * ZONE
+                for _ in range(S[p + P_NFIELD + z]):
+                    if S[f + F_UID] >= self.next_uid:
+                        card = self.cards[(S[f + F_CARD] & CARD) // COPY]
+                        self.remember(S[f + F_UID], Permanent(card))
+                    f += F_SIZE
+
     def forget(self) -> None:
         """Drop the permanents that the block no longer knows: a step that was
         taken back had made them."""
@@ -362,6 +376,7 @@ class Bridge:
             + len(game.ability_resolver.stack)
         )
         S[S_OVERFLOW] = 0
+        S[S_QUIET] = self.quiet
         rules = game.rules
         if rules.cp_per_discard != 2 or not (
             rules.enforce_field_limits and rules.require_matching_element
@@ -406,7 +421,7 @@ class Bridge:
             self.read_cards(S, B, zone, w + 4, p + P_NREMOVED, p + P_REMOVED)
             copy_part(B, S, p, P_SIZE)
         self.read_dealt(S, B, state)
-        if S[S_NLOG] != B[S_NLOG] and not self.quiet:
+        if S[S_NLOG] != B[S_NLOG]:
             if B[S_NLOG]:
                 del state.log[self.logged :]
             if S[S_NLOG]:
@@ -424,8 +439,8 @@ class Bridge:
         for _ in range(n):
             permanent: Permanent | None = self.permanents.get(S[f + F_UID])
             if permanent is None:
-                permanent = Permanent(self.cards[(S[f + F_CARD] & CARD) // COPY])
-                self.remember(S[f + F_UID], permanent)
+                self.meet()
+                permanent = self.permanents[S[f + F_UID]]
             if not equal(S, B, f, F_SIZE):
                 self.read_permanent(S, permanent, f)
             rows.append(permanent)

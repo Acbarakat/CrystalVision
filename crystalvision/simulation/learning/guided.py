@@ -40,7 +40,7 @@ import time
 import numpy as np
 
 from . import encoder as enc
-from ..engine.clone import discard, fingerprint
+from ..engine.clone import fingerprint
 from .ismcts import ISMCTSPolicy, _get_registry, _unique_keys, action_key
 
 ROOT_MODES = ("gumbel", "puct")
@@ -157,14 +157,13 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         """One iteration; ``forced`` fixes the root key (Gumbel halving)."""
         rng = random.Random(self.rng.getrandbits(64))
         sim = self._simulation_env(env, observer, rng)
-        game = sim.game
         node: GNode = root
         child: GNode | None
         path: list[tuple[GNode, int]] = []
         steps = 0
         leaf = None  # (value, seat)
-        while not game.over:
-            seat = game.decision_player
+        while not sim.over:
+            seat = sim.decision_player
             keys = _unique_keys(sim, sim.legal_actions)
             if not keys:
                 raise RuntimeError("no legal action in a live simulated game")
@@ -199,13 +198,13 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
             if steps >= self.max_sim_steps:
                 break
         if leaf is None:
-            if game.over:
-                winner = game.state.winner
+            if sim.over:
+                winner = sim.winner
                 for child, seat in path:
                     child.visits += 1
                     child.reward += 0.5 if winner is None else float(winner == seat)
                 self.stats["sim_steps"] += steps
-                discard(game)
+                sim.discard()
                 return
             self.stats["rollout_truncations"] += 1
             leaf = (0.5, 0)
@@ -214,7 +213,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
             child.visits += 1
             child.reward += value if seat == leaf_seat else 1.0 - value
         self.stats["sim_steps"] += steps
-        discard(game)
+        sim.discard()
 
     # ------------------------------------------------------------------
     def _search(self, env, seat: int) -> int:

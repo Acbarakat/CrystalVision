@@ -34,6 +34,8 @@ cdef class Bridge:
     cpdef int code(self, Card card) except -1
     cdef int uid(self, Permanent permanent) except? -1
     cdef int remember(self, int uid, Permanent permanent) except -1
+    @cython.locals(S=cython.p_int, seat=int, z=int, p=int, f=int, _=int)
+    cpdef object meet(self)
     @cython.locals(known=int, permanent=Permanent, S=cython.p_int)
     cpdef object forget(self)
     @cython.locals(state=GameState, player=PlayerState, permanent=Permanent, S=cython.p_int, seat=int, p=int, w=int, z=int, f=int)

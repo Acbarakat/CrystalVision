@@ -295,6 +295,56 @@ def has_priority_point(S):
     return False
 
 
+def decider(S):
+    """The seat that decides now (``Game.decision_player``)."""
+    if S[S_STEP] == BLOCKER_DECLARATION:
+        return 1 - S[S_TURN_PLAYER]
+    if S[S_PRIORITY] != NONE and has_priority_point(S):
+        return S[S_PRIORITY]
+    return S[S_TURN_PLAYER]
+
+
+def last_chance(S, seat):
+    """Whether ``seat`` is about to lose to an attack that it may still block:
+    where ``RandomAgent._avoid_lethal_pass`` looks at its actions."""
+    step, phase = S[S_STEP], S[S_PHASE]
+    if step != BLOCKER_DECLARATION and step != ATTACK_RESPONSE:
+        if step != NONE or S[S_INTENT] != TO_ATTACK:
+            return False
+        if phase != MAIN_1 and phase != ATTACK:
+            return False
+    if seat == S[S_TURN_PLAYER]:
+        return False
+    return S[S_PLAYERS + seat * P_SIZE + P_NDAMAGE] >= S[S_DAMAGE_LIMIT] - 1
+
+
+def count_kind(out, n, kind):
+    """How many of the first ``n`` actions are of a kind."""
+    found = 0
+    for i in range(n):
+        if out[i] & ~CARD == kind:
+            found += 1
+    return found
+
+
+def find_kind(out, n, kind, wanted):
+    """The place of the action that comes after ``wanted`` others of its kind."""
+    for i in range(n):
+        if out[i] & ~CARD == kind:
+            if wanted == 0:
+                return i
+            wanted -= 1
+    return NONE
+
+
+def monster_abilities(out, n):
+    """Whether an ability of a Monster is among the first ``n`` actions."""
+    for i in range(n):
+        if out[i] & ~CARD == DO_ABILITY and (out[i] & CARD) >> 16 == 2:
+            return True
+    return False
+
+
 # ----------------------------------------------------------------------
 # Legal actions
 # ----------------------------------------------------------------------
@@ -552,6 +602,8 @@ def declarations(S, T, out, who):
 # ----------------------------------------------------------------------
 def say(S, code, a, b, c):
     """Add a log entry (``messages.py`` words it)."""
+    if S[S_QUIET]:
+        return
     n = S[S_NLOG]
     if n >= LOG_MAX:
         S[S_OVERFLOW] = 1
@@ -1185,13 +1237,7 @@ def play_card(S, T, seat, code, cards):
 def act(S, T, code, cards, who):
     """Do what the action says, before priority is settled again."""
     kind = code & ~CARD
-    step = S[S_STEP]
-    seat = S[S_TURN_PLAYER]
-    if step == BLOCKER_DECLARATION:
-        seat = 1 - seat
-    elif step != ATTACK_DECLARATION and S[S_PRIORITY] != NONE:
-        if has_priority_point(S):
-            seat = S[S_PRIORITY]
+    step, seat = S[S_STEP], decider(S)
     if kind == DO_PLAY:
         S[S_INTENT] = NONE
         return play_card(S, T, seat, code, cards)

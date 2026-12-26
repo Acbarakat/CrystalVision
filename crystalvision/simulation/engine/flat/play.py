@@ -5,7 +5,8 @@ then rule processes, legal actions and passes until somebody has a choice. Each 
 these steps is played by ``core.py`` on the block. Where it answers ``LEFT_...``, the
 step is taken back and the engine plays it on the objects; the block follows them.
 
-When ``apply`` returns, the objects of the game are up to date.
+When ``apply`` returns, the objects of the game are up to date, unless the player is
+``lazy``: then they only are after :meth:`BlockPlay.refresh`.
 """
 
 # ruff: noqa: F405
@@ -39,6 +40,7 @@ from ..actions import (
     PlayCard,
 )
 from ..agents import RandomAgent
+from ..cards import Card
 from ..draws import pick
 from ..rules import RESPONSE_WINDOWS, Game
 from ..scripting import get_registry
@@ -50,10 +52,15 @@ from .bridge import Bridge, number
 from .core import (
     act,
     calm,
+    count_kind,
+    decider,
     declarations,
+    find_kind,
     has_priority_point,
     is_over,
+    last_chance,
     legal,
+    monster_abilities,
     pass_priority,
     payments,
     settle,
@@ -67,6 +74,7 @@ PLAYS = tuple([PlayCard(i) for i in range(HAND_MAX)])
 ATTACKS = tuple([Attack(i) for i in range(FIELD_MAX)])
 BLOCKS = tuple([Block(i) for i in range(FIELD_MAX)])
 PASS, END_OF_TURN = Pass(), EndTurn()
+MANY = 1000  # close to more actions than the environment allows
 #: The steps of a move, as :meth:`BlockPlay.step` numbers them, and the last one
 STEPS = ("actions", "rule processes", "passes", "lists of legal actions")
 
@@ -90,9 +98,14 @@ class BlockPlay(Asked):
         "game",
         "kept",
         "out",
+        "n",
+        "listed",
+        "paid",
         "cp",
         "who",
         "current",
+        "lazy",
+        "behind",
         "steady",
         "quiet",
         "error",
@@ -103,10 +116,19 @@ class BlockPlay(Asked):
         self.game: Game | None = None  # while a move is played
         self.kept = array("i", bytes(4 * S_SIZE))  # the block before a step
         self.out = array("i", bytes(4 * OUT_MAX))
+        #: The choices after a move: this many codes in ``out``, or a list of
+        #: actions from the engine or made of the codes
+        self.n = 0
+        self.listed: list | None = None
+        self.paid = array("i", bytes(4 * 8))  # what ``core.payments`` answers
         self.cp = array("i", bytes(4 * (3 + FIELD_MAX + HAND_MAX)))
         self.who = array("i", bytes(4 * 6 * FIELD_MAX))
         #: Whether the block was the state of the game after the last move
         self.current = False
+        #: Whether objects are only brought up to date on demand, and whether they
+        #: may not be so now
+        self.lazy = False
+        self.behind = False
         #: Whether a question finds the objects up to date: 0 no, 1 not yet, but
         #: the block stays as it is while questions are asked, 2 yes
         self.steady = 0
@@ -124,6 +146,19 @@ class BlockPlay(Asked):
     def silence(self) -> None:
         """Leave out the log from now on: nobody reads it."""
         self.quiet = self.bridge.quiet = True
+        self.bridge.block[S_QUIET] = self.bridge.synced[S_QUIET] = 1
+
+    def refresh(self, game: Game) -> None:
+        """Bring the objects of ``game`` up to date."""
+        if self.behind:
+            self.bridge.read(game)
+            self.bridge.begin(game)
+            self.behind = False
+
+    def forget(self) -> None:
+        """Another game is played from now on, or this one was changed."""
+        self.current = self.behind = False
+        self.n, self.listed = 0, None
 
     def clone_for(self, _memo: dict) -> BlockPlay:
         """The player for a copy of the game (``clone.py``)."""
@@ -141,26 +176,53 @@ class BlockPlay(Asked):
 
         With ``trusted``, nothing but this method changes the game between two
         moves, so the block is still its state."""
-        current, self.current = self.current, False
+        current, self.current = self.current and trusted, False
         if game.recorder is not None or ACTIVATED_ABILITIES:
-            game.apply(action, game.decision_player, trusted)
+            self.apart(game, action, trusted)
             return
+        if not current:
+            self.refresh(game)
         if not trusted:
             game._check_legal(action, game.decision_player)
-        if isinstance(action, PlayCard) and not self.paid(game, action, trusted):
-            game.apply(action, game.decision_player, trusted)  # which raises
+        if isinstance(action, PlayCard) and not self.can_pay(game, action, trusted):
+            self.apart(game, action, trusted)  # which raises
             return
-        seat = game.decision_player
-        game._settled_actions = None
-        game._in_apply = True
-        game._trusted = trusted
-        self.game = game
+        if not current:
+            try:
+                self.write(game)
+            except NotFlat:
+                self.play(game, action, -1, 0, 0, trusted)
+                return
+        code, cards = self.numbers(game, action)
+        seat = decider(pointer(self.bridge.block))
+        self.play(game, action, seat, code, cards, trusted)
+
+    def numbers(self, game: Game, action: Any) -> tuple[int, int]:
+        """``action`` as :meth:`move` takes it."""
+        if isinstance(action, ActivateAbility):
+            return 0, 0
         try:
-            game._settled_actions = self.move(
-                game, action, seat, current and trusted, trusted
-            )
+            return encoded(game, action, self.bridge.printings)
+        except NotFlat:
+            return 0, 0
+
+    def apart(self, game: Game, action: Any, trusted: bool) -> None:
+        """Leave a whole move to the engine."""
+        self.refresh(game)
+        game.apply(action, game.decision_player, trusted)
+        self.n, self.listed = 0, game.take_settled_actions()
+
+    def play(self, game: Game, action, seat, code, cards, trusted) -> None:
+        """:meth:`move`, with ``game`` as ``Game.apply`` has it meanwhile."""
+        self.game = game
+        game._settled_actions = None
+        game._in_apply = True  # triggers wait for the next priority
+        game._trusted = trusted
+        try:
+            self.move(game, action, seat, code, cards)
         except BaseException:
             self.renew(self.bridge)  # its block may be in the middle of a step
+            self.behind = False
             raise
         finally:
             self.game = None
@@ -168,7 +230,7 @@ class BlockPlay(Asked):
             game._trusted = False
 
     @staticmethod
-    def paid(game: Game, action: PlayCard, trusted: bool) -> bool:
+    def can_pay(game: Game, action: PlayCard, trusted: bool) -> bool:
         payment = action.payment
         if payment is None:
             return False
@@ -177,44 +239,33 @@ class BlockPlay(Asked):
         hand = game.state.players[game.decision_player].hand
         return game.can_pay(hand[action.hand_index], payment, action.hand_index)
 
-    def move(
-        self, game: Game, action: Any, seat: int, current: bool, trusted: bool
-    ) -> list | None:
-        """Play ``action`` and everything up to the next decision; returns its
-        legal actions, if they are known."""
-        written = True
-        try:
-            if current:
+    def move(self, game: Game, action: Any, seat: int, code: int, cards: int) -> None:
+        """Play an action and everything up to the next decision. ``code`` and
+        ``cards`` say what it is; the engine plays it as ``action`` where the code
+        is 0 or the block cannot, and makes that of the code if it is None. A seat
+        of -1 means that there is no block of the game."""
+        written = False
+        if seat < 0:
+            seat = game.decision_player
+        elif code:
+            if not self.behind:
                 self.bridge.begin(game)
-            else:
-                self.write(game)
-            code, cards = 0, 0
-            if isinstance(action, Pass):
-                code = DO_PASS
-            elif isinstance(action, PlayCard) and action.hand_index < HAND_BITS:
-                code = DO_PLAY | action.hand_index
-                code |= bits(action.payment.backups, False) << 8
-                cards = bits(action.payment.discards, True)
-            elif isinstance(action, EndTurn):
-                code = DO_END_TURN
-            elif isinstance(action, Attack):
-                code = DO_ATTACK | action.forward_index
-            elif not isinstance(action, ActivateAbility):
-                code, cards = encode(game, action, self.bridge.printings)
-        except NotFlat:
-            written = False
-        if not written or not code or not self.step(0, code, cards):
+            written = self.step(0, code, cards)
+        else:
+            self.bridge.read(game)
+        if not written:
+            if action is None:
+                action = decoded(code, cards)
             engine_act(game, action, seat)
-            written = False
-        return self.settled(game, written)
+        self.settled(game, written)
 
-    def settled(self, game: Game, written: bool) -> list | None:
+    def settled(self, game: Game, written: bool) -> None:
         """``Game._run_priority``: settle, then hand out priority until somebody
-        has a choice; returns the choices. ``written``: whether the block is up
+        has a choice, and list the choices. ``written``: whether the block is up
         to date; the objects are where it is not."""
         S = pointer(self.bridge.block)
         settled = False
-        actions: list | None = None
+        self.n, self.listed = 0, None
         while True:
             if not written:
                 if not settled and game.ability_resolver.stack:
@@ -223,8 +274,10 @@ class BlockPlay(Asked):
                 try:
                     self.write(game)
                 except NotFlat:
+                    self.behind = False
                     game._run_priority()
-                    return game.take_settled_actions()
+                    self.listed = game.take_settled_actions()
+                    return
                 written = True
             T = pointer(self.bridge.printings.table)
             if is_over(S):
@@ -240,16 +293,16 @@ class BlockPlay(Asked):
                     break
             if not has_priority_point(S):
                 if S[S_STEP] != NONE and S[S_PHASE] == ATTACK:
-                    actions = self.choices(game, S[S_TURN_PLAYER])
+                    self.choose(game, S[S_TURN_PLAYER])
                 break
             seat = S[S_PRIORITY]
             if seat == NONE:
                 seat = S[S_PRIORITY] = S[S_TURN_PLAYER]
             if S[S_INTENT] == NONE or S[S_NSTACK] or seat != S[S_TURN_PLAYER]:
-                actions = self.choices(game, seat)
-                if len(actions) != 1 or type(actions[0]) is not Pass:
+                self.choose(game, seat)
+                if not self.only_pass():
                     break
-                actions = None
+                self.n, self.listed = 0, None
             # Handing priority to the other player changes nothing that rule
             # processes read.
             settled = not S[S_PASSED] >> (1 - seat) & 1
@@ -259,9 +312,15 @@ class BlockPlay(Asked):
             elif not self.step(2, seat, 0):
                 game._priority_pass(seat)
                 written = False
-        self.bridge.read(game)
-        self.current = True
-        return actions
+        self.behind = self.current = True
+        if not self.lazy:
+            self.refresh(game)
+
+    def only_pass(self) -> bool:
+        """Whether the only choice is to pass."""
+        if self.listed is not None:
+            return len(self.listed) == 1 and type(self.listed[0]) is Pass
+        return self.n == 1 and pointer(self.out)[0] == DO_PASS
 
     def write(self, game: Game) -> None:
         try:
@@ -275,6 +334,9 @@ class BlockPlay(Asked):
         it back, bring the objects up to date and return False."""
         S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
         who = pointer(self.who)
+        if S[S_NLOG] > LOG_MAX // 2:  # room for what this step says
+            self.behind = True
+            self.refresh(self.game)
         copy_block(self.kept, self.bridge.block)
         self.steady = 0
         answers(self)
@@ -289,6 +351,8 @@ class BlockPlay(Asked):
             answer = LEFT_OVERFLOW
         self.count(what, answer)
         if answer == DONE:
+            if S[S_NEXT_UID] != self.bridge.next_uid:
+                self.bridge.meet()
             return True
         copy_block(self.bridge.block, self.kept)
         self.bridge.forget()
@@ -310,6 +374,141 @@ class BlockPlay(Asked):
         raise error
 
     # ------------------------------------------------------------------
+    # Between two moves
+    # ------------------------------------------------------------------
+    def over(self, game: Game) -> bool:
+        """``game.over``, wherever the game is up to date."""
+        return is_over(pointer(self.bridge.block)) if self.behind else game.over
+
+    def winner(self, game: Game) -> int | None:
+        """``game.state.winner``, wherever the game is up to date."""
+        if not self.behind:
+            return game.state.winner
+        seat = pointer(self.bridge.block)[S_WINNER]
+        return None if seat == NONE else seat
+
+    def decision_player(self, game: Game) -> int:
+        """``game.decision_player``, wherever the game is up to date."""
+        if self.behind:
+            return decider(pointer(self.bridge.block))
+        return game.decision_player
+
+    def discarding(self, game: Game) -> bool:
+        """Whether a player must discard down to the hand limit."""
+        if self.behind:
+            return pointer(self.bridge.block)[S_DISCARDING]
+        return game.state.hand_discard_pending
+
+    def hand_card(self, game: Game, seat: int, index: int) -> Card:
+        """A card in hand, wherever the game is up to date."""
+        if not self.behind:
+            return game.state.players[seat].hand[index]
+        S = pointer(self.bridge.block)
+        code = S[S_PLAYERS + seat * P_SIZE + P_HAND + index]
+        return self.bridge.cards[(code & CARD) // COPY]
+
+    # ------------------------------------------------------------------
+    # Random moves
+    # ------------------------------------------------------------------
+    def random_moves(
+        self, game: Game, first: Any, second: Any, agent: Any, steps: int, limit: int
+    ) -> int:
+        """Play on like two ``RandomPolicy`` that draw from ``first`` and ``second``
+        and an environment in which ``agent`` pays: the same draws, moves and steps
+        (``steps`` so far, and at most ``limit``). Returns the steps so far.
+
+        It stops early, before it draws anything, at a decision for which a policy
+        has to look at the objects."""
+        if game.recorder is not None or ACTIVATED_ABILITIES:
+            return steps
+        while steps < limit and self.current:
+            S = pointer(self.bridge.block)
+            if is_over(S):
+                break
+            seat = decider(S)
+            rng = second if seat else first
+            if S[S_DISCARDING]:
+                played = self.random_discards(game, seat, rng, limit - steps)
+            else:
+                played = self.random_move(game, seat, rng, agent, limit - steps)
+            if not played:
+                break
+            steps += played
+        return steps
+
+    def random_move(self, game: Game, seat: int, rng: Any, agent: Any, most: int):
+        """One move of :meth:`random_moves`: how many steps it was, 0 for none."""
+        S, out, n = pointer(self.bridge.block), pointer(self.out), self.n
+        if not n or n > MANY:  # none: the engine listed the actions
+            return 0
+        steps = 1
+        parties = count_kind(out, n, DO_PARTY)
+        if parties:
+            # The environment asks for a party in several steps: that there is
+            # one, each member, and that it is complete.
+            i = find_kind(out, n, DO_PARTY, 0)
+            if most < FIELD_MAX + 2 or out[i + parties - 1] & ~CARD != DO_PARTY:
+                return 0
+            chosen = min(int(rng.random() * n), n - 1)
+            if i <= chosen < i + parties:
+                chosen = i + pick(rng, parties)
+                steps = 2 + len(places(out[chosen] & CARD))
+        elif last_chance(S, seat):
+            blocks = 0
+            if S[S_STEP] == BLOCKER_DECLARATION:
+                blocks = count_kind(out, n, DO_BLOCK)
+            elif monster_abilities(out, n):
+                return 0
+            if blocks:
+                chosen = find_kind(out, n, DO_BLOCK, pick(rng, blocks))
+            else:
+                chosen = pick(rng, n)
+        else:
+            chosen = pick(rng, n)
+        code, cards, action = out[chosen], 0, None
+        kind = code & ~CARD
+        if kind == DO_PLAY:
+            count = 0
+            if type(agent) is RandomAgent:
+                count = self.payment(seat, code & CARD, -1)
+            if count > 0:
+                self.payment(seat, code & CARD, pick(agent.rng, count))
+                paid = pointer(self.paid)
+                code |= paid[2] << 8
+                cards = paid[3]
+            else:
+                self.refresh(game)
+                action = agent.choose_payment(game, PLAYS[code & CARD])
+                code, cards = self.numbers(game, action)
+        elif kind == DO_ABILITY:
+            self.refresh(game)
+            action = agent.choose_payment(game, self.action(seat, code))
+            code = 0
+        self.current = False
+        self.play(game, action, seat, code, cards, True)
+        return steps
+
+    def random_discards(self, game: Game, seat: int, rng: Any, most: int) -> int:
+        """Discard down to the hand limit, one card at a time."""
+        S = pointer(self.bridge.block)
+        hand = S[S_PLAYERS + seat * P_SIZE + P_NHAND]
+        count = hand - S[S_HAND_LIMIT]
+        if count < 1 or count > most or hand > HAND_BITS:
+            return 0
+        cards = 0
+        for i in range(count):
+            left = pick(rng, hand - i)
+            place = 0
+            while cards >> place & 1 or left:
+                if not cards >> place & 1:
+                    left -= 1
+                place += 1
+            cards |= 1 << place
+        self.current = False
+        self.play(game, None, seat, DO_DISCARD, cards, True)
+        return count
+
+    # ------------------------------------------------------------------
     # Payments
     # ------------------------------------------------------------------
     def pay(self, game: Game, action: Any, agent: Any) -> Any:
@@ -317,33 +516,30 @@ class BlockPlay(Asked):
         the game. A card that a random agent pays for gets the same payment, but
         it only says which cards pay: enough to play it, not to show it."""
         if isinstance(action, PlayCard) and type(agent) is RandomAgent:
-            seat = game.decision_player
+            seat = decider(pointer(self.bridge.block))
             count = self.payment(seat, action.hand_index, -1)
             if count > 0:
                 self.payment(seat, action.hand_index, pick(agent.rng, count))
                 return PlayCard(action.hand_index, self.sources())
+        self.refresh(game)
         return agent.choose_payment(game, action)
 
     def payment(self, seat: int, index: int, wanted: int) -> int:
         """``core.payments``: how many there are for a card in hand."""
         S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
         p = S_PLAYERS + seat * P_SIZE
-        return payments(S, T, p, index, wanted, pointer(self.out), pointer(self.who))
+        return payments(S, T, p, index, wanted, pointer(self.paid), pointer(self.who))
 
     def sources(self) -> Payment:
         """The payment that :meth:`payment` was asked for."""
-        out = pointer(self.out)
-        backups, discards = out[2], out[3]
-        return Payment(
-            tuple([i for i in range(FIELD_MAX) if backups >> i & 1]),
-            tuple([i for i in range(HAND_BITS) if discards >> i & 1]),
-        )
+        paid = pointer(self.paid)
+        return Payment(places(paid[2]), places(paid[3]))
 
     # ------------------------------------------------------------------
     # Legal actions
     # ------------------------------------------------------------------
-    def choices(self, game: Game, seat: int) -> list:
-        """The legal actions."""
+    def choose(self, game: Game, seat: int) -> None:
+        """List the legal actions: ``n`` codes in ``out``, or ``listed``."""
         out = pointer(self.out)
         S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
         self.steady = 1
@@ -358,24 +554,22 @@ class BlockPlay(Asked):
         self.count(3, DONE if n >= 0 else n)
         if n < 0:
             self.bridge.read(game)
-            return game.legal_actions()
-        return [self.decoded(seat, out[i]) for i in range(n)]
+            self.n, self.listed = 0, game.legal_actions()
+        else:
+            self.n = n
 
-    def decoded(self, seat: int, code: int) -> Any:
+    def actions(self) -> list | None:
+        """What ``Game.take_settled_actions`` returns after the last move."""
+        if self.listed is None and self.n:
+            seat, out = decider(pointer(self.bridge.block)), pointer(self.out)
+            self.listed = [self.action(seat, out[i]) for i in range(self.n)]
+        return self.listed
+
+    def action(self, seat: int, code: int) -> Any:
         """The action that ``core.legal`` wrote as ``code``."""
-        kind, chosen = code & ~CARD, code & CARD
-        if kind == DO_PLAY:
-            return PLAYS[chosen]
-        if kind == DO_ATTACK:
-            return ATTACKS[chosen]
-        if kind == DO_PASS:
-            return PASS
-        if kind == DO_END_TURN:
-            return END_OF_TURN
-        if kind == DO_PARTY:
-            return decode_attack(code)
-        if kind == DO_BLOCK:
-            return BLOCKS[chosen]
+        if code & ~CARD != DO_ABILITY:
+            return decoded(code, NONE)
+        chosen = code & CARD
         S, printings = pointer(self.bridge.block), self.bridge.printings
         z, i, j = chosen >> 16, chosen >> 8 & 255, chosen & 255
         printing = S[S_PLAYERS + seat * P_SIZE + P_FIELD + z * ZONE + i * F_SIZE]
@@ -456,6 +650,49 @@ def bits(places: Any, ordered: bool) -> int:
         found |= 1 << place
         last = place
     return found
+
+
+def places(chosen: int) -> tuple[int, ...]:
+    """The other way round: the places whose bit is set."""
+    return tuple([i for i in range(HAND_BITS) if chosen >> i & 1])
+
+
+def encoded(game: Game, action: Any, printings: Any) -> tuple[int, int]:
+    """An action, but for abilities, as the code and the cards of ``core.act``."""
+    if isinstance(action, Pass):
+        return DO_PASS, 0
+    if isinstance(action, PlayCard):
+        if action.hand_index >= HAND_BITS:
+            return 0, 0
+        paid = action.payment
+        code = DO_PLAY | action.hand_index | bits(paid.backups, False) << 8
+        return code, bits(paid.discards, True)
+    if isinstance(action, EndTurn):
+        return DO_END_TURN, 0
+    if isinstance(action, Attack):
+        return DO_ATTACK | action.forward_index, 0
+    return encode(game, action, printings)
+
+
+def decoded(code: int, cards: int) -> Any:
+    """The action that :func:`encoded` wrote, or, if ``cards`` is ``NONE``, the one
+    that ``core.legal`` wrote, not paid yet. Not an ability."""
+    kind, chosen = code & ~CARD, code & CARD
+    if kind == DO_PLAY:
+        if cards == NONE:
+            return PLAYS[chosen]
+        return PlayCard(chosen & 255, Payment(places(chosen >> 8), places(cards)))
+    if kind == DO_ATTACK:
+        return ATTACKS[chosen]
+    if kind == DO_PASS:
+        return PASS
+    if kind == DO_END_TURN:
+        return END_OF_TURN
+    if kind == DO_PARTY:
+        return decode_attack(code)
+    if kind == DO_BLOCK:
+        return BLOCKS[chosen]
+    return DiscardToHandLimit(places(cards))
 
 
 def engine_act(game: Game, action: Any, seat: int) -> None:

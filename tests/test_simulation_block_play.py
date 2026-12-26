@@ -112,9 +112,101 @@ def test_every_move_is_the_engines(workload):
     checked = shadow.Shadow()
     shadow.play(checked, [workload], 1)
     assert checked.moves > 200 and not checked.failures
+    assert checked.played_out == (5 if workload == "random" else 0)
     for step in range(len(play.STEPS) + 1):  # payments too
         total = sum(n for (what, _), n in checked.steps.items() if what == step)
         assert checked.steps[step, at.DONE] > 0.75 * total > 0
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_random_moves_are_those_of_random_policies(silent):
+    """Whole games at once and one move at a time, with cards of all sets."""
+    for index in range(8):
+        env = shadow.any_env(index)
+        moves = clone(env)
+        ends = []
+        for each, limit in ((env, 5000), (moves, 0)):
+            each.simulate() if silent else each.play_trusted()
+            policies = [RandomPolicy(index), RandomPolicy(-index)]
+            steps = 0
+            while not each.over:
+                before = steps
+                if limit:
+                    rngs = [policy.rng for policy in policies]
+                    steps = each.random_moves(*rngs, steps, limit)
+                if steps == before:
+                    seat = each.decision_player
+                    each.advance(policies[seat].choose_index(each, seat))
+                    steps += 1
+            if silent:
+                each.game.state.log = []
+            draws = [policy.rng.random() for policy in policies]
+            ends.append((steps, each.winner, state_digest(each.game), draws))
+        assert ends[0] == ends[1]
+
+
+def test_random_moves_stop_at_the_limit():
+    ends = []
+    for at_once in (True, False):
+        env = _env()
+        env.play_trusted()
+        policies = [RandomPolicy(5), RandomPolicy(6)]
+        steps = 0
+        for limit in range(3, 90, 3):
+            while steps < limit:
+                before = steps
+                if at_once:
+                    steps = env.random_moves(
+                        policies[0].rng, policies[1].rng, steps, limit
+                    )
+                    assert before <= steps <= limit
+                if steps == before:
+                    seat = env.decision_player
+                    env.advance(policies[seat].choose_index(env, seat))
+                    steps += 1
+        ends.append((state_digest(env.game), env.legal_actions))
+    assert ends[0] == ends[1]
+
+
+# ----------------------------------------------------------------------
+# Objects that are only brought up to date when somebody asks for the game
+# ----------------------------------------------------------------------
+def test_the_facts_of_a_game_whose_objects_are_behind():
+    env, plain = _env(), _env()
+    env.play_trusted()
+    plain._block_play = None
+    policies = [[RandomPolicy(1), RandomPolicy(2)] for _ in range(2)]
+    behind = 0
+    while not plain.over:
+        for each, chosen in zip((env, plain), policies):
+            seat = each.decision_player
+            each.advance(chosen[seat].choose_index(each, seat))
+        behind += env._block_play.behind
+        assert (env.over, env.winner) == (plain.over, plain.winner)
+        assert env.decision_player == plain.decision_player
+        hand = plain.game.state.players[1].hand
+        assert [env.hand_card(1, i) for i in range(len(hand))] == list(hand)
+        if behind % 5 == 0:
+            assert state_digest(env.game) == state_digest(plain.game)
+            assert not env._block_play.behind
+    assert behind > 50
+    assert state_digest(env.game) == state_digest(plain.game)
+
+
+@pytest.mark.parametrize("copied", [clone, copy.deepcopy])
+def test_a_copy_of_an_environment_whose_game_is_behind(copied):
+    env, plain = _env(), _env()
+    env.play_trusted()
+    states = _play(plain, 40)
+    policies = [RandomPolicy(1), RandomPolicy(2)]
+    for _ in range(40):
+        seat = env.decision_player
+        env.advance(policies[seat].choose_index(env, seat))
+    assert env._block_play.behind
+    made = copied(env)
+    assert state_digest(made.game) == states[-1]
+    assert made.legal_actions == plain.legal_actions
+    assert _play(made, 40, 9) == _play(plain, 40, 9) == _play(env, 40, 9)
 
 
 # ----------------------------------------------------------------------
@@ -224,7 +316,7 @@ def _both(env, action):
     twin.apply(action)
     assert state_digest(game) == state_digest(twin)
     assert game.legal_actions() == twin.legal_actions()
-    actions = game.take_settled_actions()
+    actions = env._block_play.actions()
     assert actions is None or actions == twin.legal_actions()
     return twin.legal_actions()
 
@@ -377,7 +469,7 @@ def test_the_shadow_check_notices_a_wrong_core(monkeypatch):
     enter = core.enter
     monkeypatch.setattr(core, "enter", lambda S, T, p, c, f: enter(S, T, p, c, at.DULL))
     bench.warm_up()
-    with pytest.raises(shadow.Different, match="PlayCard"):
+    with pytest.raises(shadow.Different, match=r"Different: .*'dull', True"):
         shadow.play(shadow.Shadow(), ["random"], 1)
 
 

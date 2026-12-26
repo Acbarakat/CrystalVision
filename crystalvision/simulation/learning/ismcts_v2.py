@@ -41,7 +41,7 @@ import numpy as np
 from ..envs.pettingzoo import first_player_of
 from .ismcts import ISMCTSPolicy
 from .phase1_features import Phase1Featurizer
-from .policies import RandomPolicy
+from .policies import RandomPolicy, play_out
 
 WEIGHTS = Path(__file__).parent / "weights"
 LEAF_VALUE_FILE = "ismcts_v2_leaf_value.json"
@@ -288,22 +288,19 @@ class ISMCTSv2Policy(ISMCTSPolicy):
         )
 
     def _rollout(self, sim, rng: random.Random, steps: int) -> tuple[int, float]:
-        game = sim.game
         rollout = self._rollout_policies(rng)
         start = steps
         horizon = self.horizon
-        while not game.over and steps < self.max_sim_steps:
-            if horizon is not None and steps - start >= horizon:
-                break
-            seat = game.decision_player
-            sim.advance(rollout[seat].choose_index(sim, seat))
-            steps += 1
+        limit = self.max_sim_steps
+        if horizon is not None:
+            limit = min(limit, start + horizon)
+        steps = play_out(sim, rollout, steps, limit)
         self.stats["rollout_steps"] += steps - start
-        if game.over:
-            winner = game.state.winner
+        if sim.over:
+            winner = sim.winner
             return steps, 0.5 if winner is None else float(winner == 0)
         if horizon is not None and steps - start >= horizon:
             self.stats["leaf_evaluations"] += 1
-            return steps, self.leaf_evaluator.value(game)
+            return steps, self.leaf_evaluator.value(sim.game)
         self.stats["rollout_truncations"] += 1
         return steps, 0.5
