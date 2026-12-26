@@ -5,18 +5,19 @@ to the original version (f987977). The one exception is opt-in:
 [batched network players](#batched-network-players-opt-in).
 
 The target was a tenth of the time and a tenth of the memory. With the
-[compiled engine](#the-compiled-engine) the largest searches come more than
-halfway there; the other games and memory do not:
+[compiled engine](#the-compiled-engine) and [games on the block](#games-on-the-block)
+the largest searches come close; the other games and memory do not:
 
-- searches are **5.0x to 5.8x faster**, random games **4.5x to 4.8x**, linear-Q
-  snapshot games **2.9x to 3.0x**, and rendered frames 13x;
-- games with a network player are **1.9x** (raw network) and **2.4x** (guided
+- searches are **8.1x to 9.0x faster**, random games **6.2x to 6.6x**, linear-Q
+  snapshot games **3.6x to 3.8x**, and rendered frames 13x;
+- games with a network player are **2.1x** (raw network) and **2.3x** (guided
   search) faster one at a time, and **3.6x** and **5.0x** with batching;
-- a process without torch needs **2.2x to 2.5x less memory**, and a pool of 12
+- a process without torch needs **2.1x to 2.5x less memory**, and a pool of 12
   workers **3.0x to 5.1x less**.
 
 The changes before the compiled engine (#129) made games 1.6x to 2.8x faster, the
-compiled engine and the smaller savings with it another 1.2x to 2.1x.
+compiled engine and the smaller savings with it another 1.2x to 2.1x, and games on
+the block 1.3x to 1.6x, but only up to 1.1x with a network player.
 [What is left](#what-is-left-on-the-way-to-10x) says what the rest would take.
 
 ## Results
@@ -26,7 +27,9 @@ cores in WSL, Python 3.12.3):
 
 - **original:** f987977, before any of this work;
 - **before:** 24cd2ae, `main` just before the compiled engine;
-- **now:** the compiled engine, tuned build.
+- **now:** the compiled engine, tuned build, before games moved to the block. What
+  that adds is [measured in the plan](flat-state-plan.md#phase-2-result). The
+  numbers at the top include it, except for frames, batching and pools.
 
 Six processes ran at a time, each on a physical core of its own, with the
 versions mixed. Short games are medians of three runs. Single runs were within
@@ -227,6 +230,37 @@ CRYSTALVISION_ENGINE=compiled python -m crystalvision.simulation.learning.bench 
 python -m crystalvision.simulation.learning.bench compare python.jsonl compiled.jsonl
 ```
 
+### Games on the block
+
+With the compiled engine, games of the environment (`FFTCGAECEnv`: every player,
+search and training run) play most steps of a move on one block of numbers instead
+of Python objects. The engine still plays what needs a card script or a rare rule.
+The [plan](flat-state-plan.md#phase-2-result) says how, how it was checked and what it
+gains. Games that call `Game.apply` themselves (the command line, the interface,
+recorded games and replays) do not use it yet.
+
+A program with its own loop around `FFTCGAECEnv` gains most when it sets
+`env.trusted = True` after each reset, as `play_game` does. It then promises to pick
+only from the legal actions and to change nothing in the game itself.
+
+`CRYSTALVISION_BLOCK_PLAY` chooses:
+
+| Value | Games of the environment |
+| --- | --- |
+| `auto` (default) | on the block with the compiled engine, on objects with the Python one |
+| `on` | on the block; in Python this takes 1.2 to 1.4 times as long and is only good for checks |
+| `off` | on objects |
+
+After a change to the rules, check that both still play the same moves:
+
+```bash
+python -m crystalvision.simulation.engine.flat.shadow --games 20
+python -m crystalvision.simulation.engine.flat.shadow --workloads any --games 200
+```
+
+A script key that the block does not know leaves every game with that card to the
+engine, and a test names the key.
+
 What to know when changing the engine:
 
 - There is one source. `engine/translate.py` works out C types from the
@@ -323,6 +357,7 @@ Two limits remain for a server:
 | Names and activations read from the printed text are kept per card | `engine/abilities.py` |
 | Heuristic payments are scored before they are built, so only the chosen one is | `engine/heuristics.py`, `engine/agents.py` |
 | Features are collected in Python lists and become one array at the end | `learning/encoder.py`, `learning/features.py`, `learning/phase1_features.py` |
+| Most steps of a move in the environment are played on one block of numbers | `engine/flat/` ([plan](flat-state-plan.md)) |
 | Frames are copied one colour plane at a time; a state digest rewrites only the permanents that changed, and the random state only after a draw | `engine/render.py`, `engine/replay.py` |
 
 ## Tried and not kept
@@ -348,7 +383,8 @@ engine's own machine code takes about a third, and Lua 4%. What remains:
 - **Game state in C data.** Zones, permanents and actions are still Python
   objects, because the rules, the card scripts and the tools all read them. The
   next step in speed needs another data model for all of these. That is a
-  rewrite, not tuning.
+  rewrite, not tuning, and it is [under way](flat-state-plan.md): the environment
+  already plays most steps of a move on one block of numbers.
 - **Memory.** Python with numpy and the card database takes about 50 MB before
   the first game, so a tenth of the original 136 MB is out of reach for one
   process. Many games per process and forked workers share it: a live game adds
