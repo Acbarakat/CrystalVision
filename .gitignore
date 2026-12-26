@@ -101,7 +101,7 @@ celerybeat.pid
 # SageMath parsed files
 *.sage.py
 
-# Environments (anchored so source dirs like crystalvision/simulation/env/
+# Environments (anchored so source dirs named env/
 # are not ignored on case-insensitive filesystems)
 .env
 /.venv
