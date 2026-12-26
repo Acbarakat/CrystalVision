@@ -25,13 +25,16 @@ from ..cards import Card
 from ..rules import Game
 from ..state import GameState, Permanent, PlayerState
 from .arrays import (
-    copy_block,
+    common,
     copy_part,
+    copy_player,
+    copy_state,
     equal,
     identity,
     pointer,
     refill,
     same,
+    same_player,
 )
 from .blocks import (
     INTENT_OF,
@@ -171,18 +174,25 @@ class Bridge:
             permanent = self.permanents.pop(self.next_uid)
             del self.uids[identity(permanent)]
 
+    def renew_printings(self) -> None:
+        """Take the current printing table. It is another one when the scripts were
+        read again."""
+        table = current_printings()
+        if table is not self.printings:
+            self.printings, self.cards, self.codes = table, [None], {}
+            self.zones = [None] * 10
+
     # ------------------------------------------------------------------
     # From the objects to the block
     # ------------------------------------------------------------------
-    def write(self, game: Game) -> array:
+    def write(self, game: Game, renew: bool = True) -> array:
         """The state of ``game`` as numbers: ``self.block``.
 
-        The block must be as the last ``write`` or ``read`` left it."""
+        The block must be as the last ``write`` or ``read`` left it. ``renew``:
+        the scripts may have been read again since then."""
         state: GameState = game.state
-        table = current_printings()
-        if table is not self.printings:  # new, or the scripts were read again
-            self.printings, self.cards, self.codes = table, [None], {}
-            self.zones = [None] * 10
+        if renew:
+            self.renew_printings()
         S = pointer(self.block)
         if self.floats:
             self.floats = {}
@@ -213,7 +223,7 @@ class Bridge:
         self.write_references(S, state)
         self.write_numbers(S, state, game)
         S[S_NEXT_UID] = self.next_uid
-        copy_block(self.synced, self.block)
+        copy_state(self.synced, self.block)
         self.begin(game)
         return self.block
 
@@ -237,20 +247,20 @@ class Bridge:
             raise NotFlat(f"{n} cards, room for {most}")
         S[count] = n
         reverse = which == 0 or which == 5  # a deck
-        step = -1 if reverse else 1
-        i = start + n - 1 if reverse else start
-        first = i
         codes = self.codes
-        for card in zone:
+        self.zones[which] = None  # until all of them are written
+        for i in range(common(last, zone, reverse), n):  # the others are there
+            card = zone[n - 1 - i if reverse else i]
             number_ = codes.get(identity(card))
-            S[i] = self.code(card) if number_ is None else number_
-            i += step
-        self.zones[which] = None if known else list(zone)
-        if known:
+            S[start + i] = self.code(card) if number_ is None else number_
+        if not known:
+            self.zones[which] = list(zone)
+        else:
+            step = -1 if reverse else 1
             for viewer in range(2):
                 seen = known.get(viewer)
                 if seen:
-                    i = first
+                    i = start + n - 1 if reverse else start
                     for card in zone:
                         if identity(card) in seen:
                             S[i] += SEEN << viewer
@@ -403,7 +413,7 @@ class Bridge:
         for seat in range(2):
             player: PlayerState = state.players[seat]
             p = S_PLAYERS + seat * P_SIZE
-            if equal(S, B, p, P_SIZE):
+            if same_player(S, B, p):
                 continue
             z = 0
             for zone in (player.forwards, player.backups, player.monsters):
@@ -419,7 +429,7 @@ class Bridge:
             self.read_cards(S, B, zone, w + 3, p + P_NDAMAGE, p + P_DAMAGE)
             zone = player.removed_from_game
             self.read_cards(S, B, zone, w + 4, p + P_NREMOVED, p + P_REMOVED)
-            copy_part(B, S, p, P_SIZE)
+            copy_player(B, S, p)
         self.read_dealt(S, B, state)
         if S[S_NLOG] != B[S_NLOG]:
             if B[S_NLOG]:

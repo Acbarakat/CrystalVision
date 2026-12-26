@@ -3,6 +3,7 @@
 import copy
 import dataclasses
 import pickle
+import random
 
 import pytest
 
@@ -107,6 +108,25 @@ def test_searches_are_the_same_as_without_the_block(monkeypatch):
         found[switch] = index, policy.last_root, policy.stats["sim_steps"]
         assert policy.stats["contamination"] == 0
     assert found["on"] == found["off"]
+
+
+def test_a_simulation_changes_nothing_of_the_game():
+    env = _env()
+    _play(env, 60)
+    policy = ismcts.ISMCTSPolicy(iterations=2, seed=3)
+
+    def everything():
+        kept = {k: v for k, v in vars(env).items() if k not in ("_game", "_block_play")}
+        return pickle.dumps((fingerprint(env.game), kept))
+
+    before = everything()
+    sim = policy._simulation_env(env, 0, random.Random(5))
+    assert sim.game.rng is not env.game.rng
+    assert sim.payment_agent is not env.payment_agent
+    assert sim._cumulative_rewards is not env._cumulative_rewards
+    policy._rollout(sim, random.Random(6), 0)
+    assert sim.over
+    assert everything() == before
 
 
 @pytest.mark.parametrize("workload", ["random", "snapshot"])

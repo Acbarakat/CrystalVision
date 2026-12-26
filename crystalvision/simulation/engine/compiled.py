@@ -57,6 +57,7 @@ MODULES = (
     "learning.guided",
     "learning.features",
     "learning.phase1_features",
+    "engine.flat.messages",
     "engine.flat.bridge",
     "engine.flat.asking",
     "engine.flat.play",

@@ -46,7 +46,7 @@ from ..heuristics import HeuristicPaymentAgent, SeatPayments
 from ..rules import RESPONSE_WINDOWS, Game
 from ..scripting import get_registry
 from ..state import GameState, Permanent, Step
-from .arrays import copy_block, pointer
+from .arrays import copy_state, pointer
 from .asking import Asked, answers
 from .blocks import ZONES, decode_attack, encode
 from .bridge import Bridge, number
@@ -192,7 +192,7 @@ class BlockPlay(Asked):
             return
         if not current:
             try:
-                self.write(game)
+                self.write(game, True)
             except NotFlat:
                 self.play(game, action, -1, 0, 0, trusted)
                 return
@@ -275,7 +275,7 @@ class BlockPlay(Asked):
                     game._settle_triggers()
                     settled = True
                 try:
-                    self.write(game)
+                    self.write(game, False)
                 except NotFlat:
                     self.behind = False
                     game._run_priority()
@@ -325,9 +325,9 @@ class BlockPlay(Asked):
             return len(self.listed) == 1 and type(self.listed[0]) is Pass
         return self.n == 1 and pointer(self.out)[0] == DO_PASS
 
-    def write(self, game: Game) -> None:
+    def write(self, game: Game, renew: bool) -> None:
         try:
-            self.bridge.write(game)
+            self.bridge.write(game, renew)
         except NotFlat:
             self.renew(self.bridge)
             raise
@@ -340,7 +340,7 @@ class BlockPlay(Asked):
         if S[S_NLOG] > LOG_MAX // 2:  # room for what this step says
             self.behind = True
             self.refresh(self.game)
-        copy_block(self.kept, self.bridge.block)
+        copy_state(self.kept, self.bridge.block)
         self.steady = 0
         answers(self)
         if what == 0:
@@ -357,7 +357,7 @@ class BlockPlay(Asked):
             if S[S_NEXT_UID] != self.bridge.next_uid:
                 self.bridge.meet()
             return True
-        copy_block(self.bridge.block, self.kept)
+        copy_state(self.bridge.block, self.kept)
         self.bridge.forget()
         self.bridge.read(self.game)
         return False

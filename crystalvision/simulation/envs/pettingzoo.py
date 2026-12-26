@@ -77,6 +77,7 @@ REVEAL_MODES = ("forget", "persist", "all")
 DEFAULT_REVEAL_MODE = "forget"
 
 MAX_ACTIONS = 1024
+UNUSED_RNG = random.Random(0)  # where a search puts another one
 OBS_SIZE = 12
 PLAYERS = ("player_0", "player_1")
 
@@ -796,6 +797,29 @@ class FFTCGAECEnv(AECEnv):
         self.play_trusted()
         if self._block_play is not None:
             self._block_play.silence()
+
+    def replaced_in_simulations(self) -> dict:
+        """For ``clone``: what a copy for :meth:`simulate` gets instead. Its log
+        starts empty. The search gives it other random numbers and another payment
+        agent, so these are not copied, and ``advance`` neither reads nor changes
+        the decks and PettingZoo's bookkeeping, so they are shared."""
+        game = self.game
+        replaced = {id(game.state.log): [], id(game.rng): UNUSED_RNG}
+        replaced[id(self.payment_agent)] = None
+        replaced[id(self._cumulative_rewards)] = {}  # the one that is changed
+        for shared in (
+            self.decks,
+            self.reveal_modes,
+            self.possible_agents,
+            self.agents,
+            self.rewards,
+            self.terminations,
+            self.truncations,
+            self.infos,
+            self._agent_selector,
+        ):
+            replaced[id(shared)] = shared
+        return replaced
 
     def play_trusted(self) -> None:
         """Skip what only matters when actions come from elsewhere, or when

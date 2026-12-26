@@ -304,7 +304,12 @@ class ISMCTSPolicy:
 
     # ------------------------------------------------------------------
     def _simulation_env(self, env, observer: int, rng: random.Random):
-        sim = clone(env, {id(env.game.state.log): []})
+        replaced = env.replaced_in_simulations()
+        selectors = env.selectors
+        if selectors is not None and self.sim_sub_decisions is None:
+            # Drawn from only if ``needs_reseed``, and then it is another one.
+            replaced[id(selectors.rng)] = selectors.rng
+        sim = clone(env, replaced)
         # Every simulated action comes from the copy's own legal actions.
         sim.simulate()
         kept = determinize(sim.game, observer, rng, self.reveal_mode)

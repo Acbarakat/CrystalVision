@@ -5,6 +5,8 @@ from cpython.list cimport PyList_Check, PyList_GET_ITEM, PyList_GET_SIZE, PyList
 from cpython.long cimport PyLong_FromVoidPtr
 from libc.string cimport memcmp, memcpy
 
+from .layout cimport *
+
 
 cdef inline int* pointer(object block) except NULL:
     return (<array?> block).data.as_ints
@@ -14,10 +16,61 @@ cdef inline object identity(object instance):
     return PyLong_FromVoidPtr(<void*> instance)
 
 
-cdef inline int copy_block(object to, object block) except -1:
-    cdef array a = to, b = block
-    memcpy(a.data.as_ints, b.data.as_ints, len(b) * sizeof(int))
+cdef inline int copy_state(object to, object block) except -1:
+    cdef int* a = pointer(to)
+    cdef int* b = pointer(block)
+    memcpy(a, b, (S_DEALT + 2 * b[S_NDEALT]) * sizeof(int))
+    copy_part(a, b, S_NLOG, 1 + b[S_NLOG] * L_SIZE)
+    copy_player(a, b, S_PLAYERS)
+    copy_player(a, b, S_PLAYERS + P_SIZE)
     return 0
+
+
+cdef inline void copy_player(int* to, int* block, int p) noexcept:
+    cdef int z
+    copy_part(to, block, p, P_DECK)
+    copy_part(to, block, p + P_DECK, block[p + P_NDECK])
+    copy_part(to, block, p + P_HAND, block[p + P_NHAND])
+    copy_part(to, block, p + P_BREAK, block[p + P_NBREAK])
+    copy_part(to, block, p + P_DAMAGE, block[p + P_NDAMAGE])
+    copy_part(to, block, p + P_REMOVED, block[p + P_NREMOVED])
+    for z in range(3):
+        copy_part(to, block, p + P_FIELD + z * ZONE, block[p + P_NFIELD + z] * F_SIZE)
+
+
+cdef inline bint same_player(int* a, int* b, int p) noexcept:
+    cdef int z
+    if not (
+        equal(a, b, p, P_DECK)
+        and equal(a, b, p + P_DECK, a[p + P_NDECK])
+        and equal(a, b, p + P_HAND, a[p + P_NHAND])
+        and equal(a, b, p + P_BREAK, a[p + P_NBREAK])
+        and equal(a, b, p + P_DAMAGE, a[p + P_NDAMAGE])
+        and equal(a, b, p + P_REMOVED, a[p + P_NREMOVED])
+    ):
+        return False
+    for z in range(3):
+        if not equal(a, b, p + P_FIELD + z * ZONE, a[p + P_NFIELD + z] * F_SIZE):
+            return False
+    return True
+
+
+cdef inline int common(object ours, object theirs, bint last) except -1:
+    cdef Py_ssize_t i, n, m
+    if ours is None:
+        return 0
+    if not (PyList_Check(ours) and PyList_Check(theirs)):
+        raise TypeError("Not lists")
+    n, m = PyList_GET_SIZE(ours), PyList_GET_SIZE(theirs)
+    i = 0
+    while i < n and i < m:
+        if last:
+            if PyList_GET_ITEM(ours, n - 1 - i) != PyList_GET_ITEM(theirs, m - 1 - i):
+                break
+        elif PyList_GET_ITEM(ours, i) != PyList_GET_ITEM(theirs, i):
+            break
+        i += 1
+    return i
 
 
 cdef inline void copy_part(int* to, int* block, int start, int count) noexcept:

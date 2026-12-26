@@ -292,6 +292,39 @@ def test_reading_makes_new_permanents(busy):
     assert ours.permanents[block[at.S_NEXT_UID]] is made
 
 
+@pytest.mark.parametrize("zone", ["deck", "hand", "break_zone"])
+def test_a_zone_is_written_from_its_first_change(game, zone):
+    ours = Bridge()
+    ours.write(game)
+    cards = getattr(game.state.players[0], zone)
+    others = game.state.players[0].deck[:4]
+    for change in (
+        lambda: cards.extend(others),
+        lambda: cards.insert(0, others[0]),
+        lambda: cards.insert(len(cards) // 2, others[1]),
+        lambda: cards.reverse(),
+        lambda: cards.pop(),
+        lambda: cards.pop(0),
+        lambda: cards.__setitem__(1, others[3]),
+        lambda: cards.clear(),
+        lambda: cards.extend(others),
+    ):
+        change()
+        block = ours.write(game)
+        expected = Bridge(ours).write(game)
+        assert blocks.differences(expected, block) == []
+
+
+def test_a_zone_that_could_not_be_written_is_written_again(game):
+    ours = Bridge()
+    before = ours.write(game)[:]
+    changed = clone(game)
+    changed.state.players[0].hand[-1] = None
+    with pytest.raises((NotFlat, AttributeError, TypeError)):
+        ours.write(changed)
+    assert blocks.differences(before, ours.write(game)) == []
+
+
 def test_a_bridge_follows_the_card_scripts(game, monkeypatch):
     from crystalvision.simulation.engine import cards
 
