@@ -50,6 +50,7 @@ import re
 import zlib
 from functools import lru_cache
 from operator import attrgetter
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -63,6 +64,10 @@ from ..envs.pettingzoo import (
     PartyStart,
     first_player_of,
 )
+
+if TYPE_CHECKING:
+    from ..engine.rules import Game
+    from ..engine.state import PlayerState
 
 ENCODER_VERSION = 1
 
@@ -357,7 +362,7 @@ _KEY_CARDS: dict = {}
 
 def card_features(card) -> np.ndarray:
     """The static feature vector of a card (cached; read-only array)."""
-    phi = card.__dict__.get("_features")
+    phi = card._features
     if phi is not None:
         return phi  # looked up before for this very card object
     key = (
@@ -401,9 +406,14 @@ class CardTable:
             from ..engine.cards import load_card_database
 
             card = load_card_database().get(code)
-        self.index[code] = len(self.codes)
-        self.codes.append(code)
-        self.rows.append(card_features(card))
+        return self.add_features(code, card_features(card))
+
+    def add_features(self, code: str, features: np.ndarray) -> int:
+        """Like :meth:`add_code`, for features worked out elsewhere."""
+        if code not in self.index:
+            self.index[code] = len(self.codes)
+            self.codes.append(code)
+            self.rows.append(features)
         return self.index[code]
 
     def rows_for(self, codes, cards=None) -> np.ndarray:
@@ -453,7 +463,7 @@ def _stack_card(item):
     return getattr(source, "card", source)
 
 
-def _max_active_power(game, player) -> int:
+def _max_active_power(game: Game, player: PlayerState) -> int:
     return max(
         (game.power_of(f) for f in player.forwards if not f.dull and f.is_forward),
         default=0,
@@ -473,7 +483,7 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
     """
     if reveal_mode != "forget":
         raise ValueError("the distillation encoder supports reveal=forget only")
-    game = env.game
+    game: Game = env.game
     state = game.state
     turn = state.turn
     mine = state.players[seat]
@@ -484,15 +494,15 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
     codes: list[str] = []
     cards: dict[str, object] = {}
     zones: list[int] = []
-    dyn_rows: list[np.ndarray] = []
+    dyn_rows: list[list[float]] = []
     hand_entity: dict[int, int] = {}
     field_entity: dict[tuple[int, str, int], int] = {}
 
-    def add(card, zone: str) -> np.ndarray:
+    def add(card, zone: str) -> list[float]:
         codes.append(card.code)
         cards.setdefault(card.code, card)
         zones.append(ZONE_INDEX[zone])
-        row = np.zeros(DYN_SIZE, dtype=np.float32)
+        row = [0.0] * DYN_SIZE
         dyn_rows.append(row)
         return row
 
@@ -540,7 +550,7 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
         row[_DYN["stack_special"]] = bool(getattr(item, "special", False))
         row[_DYN["stack_depth"]] = (depth - 1 - position) / 5.0
 
-    pools = np.stack(
+    pools = np.array(
         [
             _pool(list(mine.deck)),  # a multiset: the mean ignores order
             _pool(mine.break_zone),
@@ -550,7 +560,7 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
             _pool(mine.removed_from_game),
             _pool(theirs.removed_from_game),
         ]
-    )
+    )  # already float32
 
     phase = [float(state.phase is value) for value in _PHASES]
     step = [float(state.step is value) for value in _STEPS]
@@ -592,10 +602,10 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
 
     # Actions.
     n = len(actions)
-    act_type = np.zeros(n, dtype=np.int8)
-    act_src = np.full(n, -1, dtype=np.int16)
-    act_tgt = np.full(n, -1, dtype=np.int16)
-    act_feats = np.zeros((n, ACTION_SIZE), dtype=np.float32)
+    act_type = [0] * n
+    act_src = [-1] * n
+    act_tgt = [-1] * n
+    act_feats = [[0.0] * ACTION_SIZE for _ in range(n)]
     opp_max = _max_active_power(game, theirs)
     opp_damage = theirs.damage / 7.0
     attacks_open = None
@@ -653,18 +663,17 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
         if act_src[i] >= 0:
             dyn_rows[act_src[i]][_DYN["has_legal_action"]] = 1.0
 
-    dyn = np.stack(dyn_rows) if dyn_rows else np.zeros((0, DYN_SIZE), dtype=np.float32)
     return {
         "codes": codes,
         "cards": cards,
         "zones": np.asarray(zones, dtype=np.int8),
-        "dyn": dyn,
-        "pools": pools.astype(np.float32),
+        "dyn": np.array(dyn_rows, dtype=np.float32).reshape(-1, DYN_SIZE),
+        "pools": pools,
         "scalars": scalars,
-        "act_type": act_type,
-        "act_src": act_src,
-        "act_tgt": act_tgt,
-        "act_feats": act_feats,
+        "act_type": np.array(act_type, dtype=np.int8),
+        "act_src": np.array(act_src, dtype=np.int16),
+        "act_tgt": np.array(act_tgt, dtype=np.int16),
+        "act_feats": np.array(act_feats, dtype=np.float32).reshape(-1, ACTION_SIZE),
     }
 
 

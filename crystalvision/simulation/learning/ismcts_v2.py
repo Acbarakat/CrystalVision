@@ -295,8 +295,8 @@ class ISMCTSv2Policy(ISMCTSPolicy):
         while not game.over and steps < self.max_sim_steps:
             if horizon is not None and steps - start >= horizon:
                 break
-            seat = sim.possible_agents.index(sim.agent_selection)
-            sim.step(rollout[seat].choose_index(sim, seat))
+            seat = game.decision_player
+            sim.advance(rollout[seat].choose_index(sim, seat))
             steps += 1
         self.stats["rollout_steps"] += steps - start
         if game.over:

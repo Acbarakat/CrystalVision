@@ -78,6 +78,7 @@ def test_only_full_gc_releases_objects_scripts_dropped(tmp_path):
     assert alive() is None  # its __gc ran inside full_gc
 
 
+@pytest.mark.python_engine
 def test_each_game_runs_one_full_gc(monkeypatch):
     calls = []
     monkeypatch.setattr(LuaCardRegistry, "full_gc", lambda self: calls.append(self))

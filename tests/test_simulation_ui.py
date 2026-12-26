@@ -379,7 +379,7 @@ def test_permanent_target_panel_renders_and_keyboard_selects(monkeypatch):
     try:
         player = game.active_player()
         source = Permanent(make_card("SRC", card_type="Backup"), entered_turn=0)
-        source.card = replace(source.card, name="Source Card")
+        source.replace_card(replace(source.card, name="Source Card"))
         player.backups = [source]
         player.forwards = [
             Permanent(make_card(f"F{index}"), entered_turn=0) for index in range(3)
@@ -1024,7 +1024,6 @@ def test_play_applies_the_ai_choice_on_the_ui_thread(monkeypatch):
     ui.max_steps = 1
     try:
         game.state.turn_player = 1  # the AI seat acts first
-        game.state.priority_player = 1
         ui.play()
         assert applied and applied[0][0] is threading.main_thread()
         assert len(agent.threads) == 1

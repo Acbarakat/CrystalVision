@@ -29,16 +29,21 @@ choice is among the options the engine offered.
 from __future__ import annotations
 
 import random
-from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from .abilities import ActivateAbility, PermanentRef
-from .agents import RandomAgent
+from .actions import Payment
+from .agents import RandomAgent, pay_with
+from .draws import pick, shuffle
 from .polarity import polarity_entry
+
+if TYPE_CHECKING:
+    from .rules import Game
 
 _ZONE_KIND = {"forwards": "forward", "backups": "backup", "monsters": "monster"}
 
 
-def permanent_value(game, ref: PermanentRef) -> tuple[int, int]:
+def permanent_value(game: Game, ref: PermanentRef) -> tuple[int, int]:
     """(power, cost) of a field permanent; non-Forwards count as power 0."""
     permanent = game.resolve_permanent(ref)
     card = permanent.card
@@ -46,10 +51,12 @@ def permanent_value(game, ref: PermanentRef) -> tuple[int, int]:
     return (power, card.cost)
 
 
-def _ranked(game, refs, rng: random.Random, strongest: bool) -> list[PermanentRef]:
+def _ranked(
+    game: Game, refs, rng: random.Random, strongest: bool
+) -> list[PermanentRef]:
     """``refs`` ordered strongest (or weakest) first, ties broken by ``rng``."""
     shuffled = list(refs)
-    rng.shuffle(shuffled)
+    shuffle(rng, shuffled)
     return sorted(
         shuffled, key=lambda ref: permanent_value(game, ref), reverse=strongest
     )
@@ -163,6 +170,19 @@ def payment_score(payment, hand) -> tuple[int, int, int]:
     )
 
 
+def _row_score(row: tuple, costs: list) -> tuple[int, int, int]:
+    """:func:`payment_score` of a payment row; ``costs`` of the hand cards."""
+    discarded = row[1]
+    if len(row) > 5:  # maybe also a cost discard and a Special's discard
+        payment = Payment(*row)
+        extras = (payment.cost_discard, payment.special_discard)
+        discarded = [*discarded, *(index for index in extras if index is not None)]
+    cost = 0
+    for index in discarded:
+        cost += costs[index]
+    return len(discarded), cost, len(row[0])
+
+
 class HeuristicPaymentAgent(RandomAgent):
     """A :class:`RandomAgent` that pays cheaply instead of at random.
 
@@ -172,9 +192,9 @@ class HeuristicPaymentAgent(RandomAgent):
     a CLI seat or in the env's ``payment_agent`` slot.
     """
 
-    def choose_payment(self, game, action):
-        options = game.payment_options_for_action(action)
-        if not options:
+    def choose_payment(self, game: Game, action):
+        rows = game.payment_rows_for_action(action)
+        if not rows:
             raise ValueError(f"No legal payment available for {action!r}")
         payer = (
             action.source.player
@@ -182,11 +202,17 @@ class HeuristicPaymentAgent(RandomAgent):
             else game.decision_player
         )
         hand = game.state.players[payer].hand
-        scores = [payment_score(payment, hand) for payment in options]
-        best = min(scores)
-        tied = [payment for payment, score in zip(options, scores) if score == best]
-        chosen = tied[0] if len(tied) == 1 else self.rng.choice(tied)
-        return replace(action, payment=chosen)
+        costs = [card.cost for card in hand]
+        best = None
+        tied: list[tuple] = []
+        for row in rows:
+            score = _row_score(row, costs)
+            if best is None or score < best:
+                best, tied = score, [row]
+            elif score == best:
+                tied.append(row)
+        chosen = tied[0] if len(tied) == 1 else tied[pick(self.rng, len(tied))]
+        return pay_with(action, chosen)
 
 
 class SeatPayments:

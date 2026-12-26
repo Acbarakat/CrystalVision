@@ -9,7 +9,6 @@ unmasks the Main Deck (CR 7.9.2), and face-down cards stay hidden.
 
 import copy
 import pickle
-from dataclasses import dataclass
 
 import numpy as np
 import pytest
@@ -30,9 +29,8 @@ from .test_simulation_visibility import (
 )
 
 
-@dataclass(frozen=True)
 class FaceDownCard(Card):
-    face_down: bool = True
+    face_down = True
 
 
 @pytest.fixture

@@ -305,6 +305,7 @@ def test_party_attack_any_element_printed_exception_permits_mixed_elements():
     game.apply(party)
 
 
+@pytest.mark.python_engine
 def test_party_attack_script_flag_permits_mixed_elements(monkeypatch):
     game = make_game()
     first = Permanent(make_card("A", element="Fire"), entered_turn=0)

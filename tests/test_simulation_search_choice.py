@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from crystalvision.simulation.engine.abilities import LuaEffectContext, run_lua_effect
@@ -55,20 +57,16 @@ def test_matching_card_can_be_left_unfound_and_deck_is_shuffled():
     game = make_game([hope, other])
     game.optional_selector = lambda *_args: True
     game.search_choice_selector = lambda *_args: None
-    shuffle_calls = []
-    original_shuffle = game.rng.shuffle
-
-    def track_shuffle(deck):
-        shuffle_calls.append(list(deck))
-        return original_shuffle(deck)
-
-    game.rng.shuffle = track_shuffle
+    expected = copy.copy(game.rng)
+    deck = list(game.state.players[0].deck)
+    expected.shuffle(deck)
     run_shipped("1-079R", "enter_field", game, CARDS.get("1-079R"))
 
     assert hope not in [card for card in game.state.players[0].hand]
     assert hope in game.state.players[0].deck
     assert other in game.state.players[0].deck
-    assert len(shuffle_calls) == 1
+    assert game.state.players[0].deck == deck
+    assert game.rng.getstate() == expected.getstate()  # shuffled once
     assert any("chooses not to find" in line for line in game.state.log)
 
 

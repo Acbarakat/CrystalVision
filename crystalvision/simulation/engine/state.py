@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any
+from typing import Any, Iterable
 
 from .cards import Card, card_info
+from .zones import FieldZone, HiddenZone
+
+try:
+    from ._native import set_attribute
+except ImportError:  # the Python engine
+    set_attribute = object.__setattr__
 
 # Sentinel expiry turn for temporary effects that are never removed
 # automatically (re-exported by ``abilities``).
@@ -128,8 +134,13 @@ GRANTED_PREFIX = "granted:"
 
 
 @dataclass(slots=True)
-class _PermanentFields:
-    """The state of a :class:`Permanent`."""
+class Permanent:
+    """A card on the field.
+
+    Field indexes list permanents by what their card's script says, so use
+    :meth:`replace_card` to change ``card``. The engine never does; tests and
+    tools may.
+    """
 
     card: Card
     dull: bool = False
@@ -211,6 +222,11 @@ class _PermanentFields:
         default_factory=list, compare=False, repr=False
     )
 
+    def replace_card(self, card: Card) -> None:
+        """Make this permanent another card, in place."""
+        self.card = card
+        invalidate_field_indexes()
+
     @property
     def power(self) -> int:
         return (
@@ -241,123 +257,6 @@ class _PermanentFields:
     def __repr__(self) -> str:
         state = "dull" if self.dull else "active"
         return f"<{self.card.code} {self.card.name} ({state})>"
-
-
-class PlainPermanent(_PermanentFields):
-    """A :class:`Permanent` being built: attributes are set directly."""
-
-    __slots__ = ()
-
-
-_set_attribute = object.__setattr__
-
-
-class Permanent(_PermanentFields):
-    """A card on the field."""
-
-    __slots__ = ()
-
-    def __init__(self, *args, **fields) -> None:
-        # Setting ~45 attributes through __setattr__ below would cost more
-        # than the rest of putting a card onto the field.
-        _set_attribute(self, "__class__", PlainPermanent)
-        _PermanentFields.__init__(self, *args, **fields)
-        self.__class__ = Permanent
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        # The field index lists permanents by what their card's script says,
-        # so changing a permanent's card makes every index stale. The engine
-        # never does this; tests and tools may.
-        if name == "card":
-            invalidate_field_indexes()
-        _set_attribute(self, name, value)
-
-
-class HiddenZone(list):
-    """A hidden Zone (Hand or Main Deck) that remembers who saw which cards.
-
-    Issue #19 "persist" mode: ``reveal_to(viewer, cards)`` records that seat
-    ``viewer`` legally saw those card *instances* in this zone. Knowledge
-    lapses for a card as soon as it leaves the zone by any list operation
-    (CR 7.4: a card that moves is a new card), so a card that later comes
-    back, or a newly drawn copy of the same card, is unknown. Adding cards
-    or reordering (CR 7.11.2) never erases what survivors are known.
-
-    Knowledge is per instance and per viewer; it says nothing about slot
-    positions. Replacing the whole list (``player.hand = [...]``) starts a
-    new zone with no knowledge.
-    """
-
-    __slots__ = ("_known",)
-
-    def __init__(self, iterable=()):
-        super().__init__(iterable)
-        self._known: dict[int, dict[int, Card]] = {}
-
-    def _holds(self, card) -> bool:
-        return any(entry is card for entry in self)
-
-    def reveal_to(self, viewer: int, cards) -> None:
-        """Seat ``viewer`` now knows these cards while they stay here."""
-        known = self._known.setdefault(int(viewer), {})
-        for card in cards:
-            if self._holds(card):
-                known[id(card)] = card
-
-    def known_to(self, viewer) -> frozenset[int]:
-        """Ids of the cards in this zone that ``viewer`` knows."""
-        known = self._known.get(viewer, {})
-        return frozenset(key for key, card in known.items() if self._holds(card))
-
-    def knows(self, viewer, card) -> bool:
-        return self._known.get(viewer, {}).get(id(card)) is card
-
-    def _forget(self, cards) -> None:
-        if not self._known:
-            return  # nobody has seen a card here
-        for card in cards:
-            if self._holds(card):
-                continue  # still here (the instance is listed twice)
-            for known in self._known.values():
-                if known.get(id(card)) is card:
-                    del known[id(card)]
-
-    def pop(self, index=-1):
-        card = super().pop(index)
-        self._forget([card])
-        return card
-
-    def remove(self, value) -> None:
-        index = next(
-            (i for i, card in enumerate(self) if card is value),
-            None,
-        )
-        if index is None:
-            super().remove(value)  # equality fallback; raises if absent
-            self._forget([value])
-            return
-        self.pop(index)
-
-    def clear(self) -> None:
-        removed = list(self)
-        super().clear()
-        self._forget(removed)
-
-    def __delitem__(self, index) -> None:
-        removed = self[index] if isinstance(index, slice) else [self[index]]
-        super().__delitem__(index)
-        self._forget(removed)
-
-    def __setitem__(self, index, value) -> None:
-        removed = self[index] if isinstance(index, slice) else [self[index]]
-        super().__setitem__(index, value)
-        self._forget(removed)
-
-    def __reduce_ex__(self, protocol):
-        return (type(self), (list(self),), {"_known": self._known})
-
-    def __setstate__(self, state) -> None:
-        self._known = state.get("_known", {})
 
 
 # Counts changes that make every :class:`FieldIndex` stale at once: a script
@@ -426,98 +325,51 @@ class FieldIndex:
 
 def field_index(player: PlayerState, registry: Any) -> FieldIndex:
     """``player``'s up-to-date :class:`FieldIndex` for ``registry``."""
-    try:
-        index = player._field_index
-    except AttributeError:
-        index = player.field_index  # creates it
+    index = player._field_index
     if index.registry is not registry or index.epoch != _field_epoch:
         index.build(player, registry)
     return index
-
-
-class FieldZone(list):
-    """Forwards, Backups or Monsters: a list that tells its player's
-    :class:`FieldIndex` when its cards change."""
-
-    __slots__ = ("field_index",)
-
-    def __init__(self, iterable=(), index: FieldIndex | None = None) -> None:
-        super().__init__(iterable)
-        self.field_index = index if index is not None else FieldIndex()
-        self.field_index.registry = None
-
-    def append(self, value) -> None:
-        list.append(self, value)
-        self.field_index.registry = None
-
-    def extend(self, values) -> None:
-        list.extend(self, values)
-        self.field_index.registry = None
-
-    def insert(self, position, value) -> None:
-        list.insert(self, position, value)
-        self.field_index.registry = None
-
-    def pop(self, position=-1):
-        self.field_index.registry = None
-        return list.pop(self, position)
-
-    def remove(self, value) -> None:
-        self.field_index.registry = None
-        list.remove(self, value)
-
-    def clear(self) -> None:
-        self.field_index.registry = None
-        list.clear(self)
-
-    def sort(self, **options) -> None:
-        self.field_index.registry = None
-        list.sort(self, **options)
-
-    def reverse(self) -> None:
-        self.field_index.registry = None
-        list.reverse(self)
-
-    def __setitem__(self, position, value) -> None:
-        self.field_index.registry = None
-        list.__setitem__(self, position, value)
-
-    def __delitem__(self, position) -> None:
-        self.field_index.registry = None
-        list.__delitem__(self, position)
-
-    def __iadd__(self, values):
-        self.extend(values)
-        return self
-
-    def __imul__(self, count):
-        self.field_index.registry = None
-        return list.__imul__(self, count)
-
-    def __reduce_ex__(self, protocol):
-        # Zones of one player share its index, in a copy too.
-        return (type(self), (list(self),), {"field_index": self.field_index})
-
-    def __setstate__(self, state) -> None:
-        self.field_index = state["field_index"]
-        self.field_index.registry = None
 
 
 _HIDDEN_ZONES = ("deck", "hand")
 _FIELD_ZONES = ("forwards", "backups", "monsters")
 
 
-@dataclass
+@dataclass(init=False)
 class PlayerState:
     name: str
-    deck: list[Card] = field(default_factory=HiddenZone)
-    hand: list[Card] = field(default_factory=HiddenZone)
-    forwards: list[Permanent] = field(default_factory=list)
-    backups: list[Permanent] = field(default_factory=list)
-    monsters: list[Permanent] = field(default_factory=list)
-    break_zone: list[Card] = field(default_factory=list)
-    damage_zone: list[Card] = field(default_factory=list)
-    removed_from_game: list[Card] = field(default_factory=list)
+    deck: list[Card]
+    hand: list[Card]
+    forwards: list[Permanent]
+    backups: list[Permanent]
+    monsters: list[Permanent]
+    break_zone: list[Card]
+    damage_zone: list[Card]
+    removed_from_game: list[Card]
+
+    def __init__(
+        self,
+        name: str,
+        deck: Iterable[Card] = (),
+        hand: Iterable[Card] = (),
+        forwards: Iterable[Permanent] = (),
+        backups: Iterable[Permanent] = (),
+        monsters: Iterable[Permanent] = (),
+        break_zone: Iterable[Card] = (),
+        damage_zone: Iterable[Card] = (),
+        removed_from_game: Iterable[Card] = (),
+    ) -> None:
+        index = FieldIndex()
+        set_attribute(self, "_field_index", index)
+        self.name = name
+        self.deck = HiddenZone(deck)
+        self.hand = HiddenZone(hand)
+        self.forwards = FieldZone(forwards, index)
+        self.backups = FieldZone(backups, index)
+        self.monsters = FieldZone(monsters, index)
+        self.break_zone = list(break_zone)
+        self.damage_zone = list(damage_zone)
+        self.removed_from_game = list(removed_from_game)
 
     def __setattr__(self, name, value) -> None:
         # Hand and deck always track per-viewer knowledge (issue #19).
@@ -525,20 +377,11 @@ class PlayerState:
             if not isinstance(value, HiddenZone):
                 value = HiddenZone(value)
         elif name in _FIELD_ZONES:
-            index = self.field_index
+            index = self._field_index
             if type(value) is not FieldZone or value.field_index is not index:
                 value = FieldZone(value, index)
             index.registry = None
-        super().__setattr__(name, value)
-
-    @property
-    def field_index(self) -> FieldIndex:
-        """This player's index; read it through :func:`field_index`."""
-        try:
-            return self.__dict__["_field_index"]
-        except KeyError:
-            index = self.__dict__["_field_index"] = FieldIndex()
-            return index
+        set_attribute(self, name, value)
 
     def reveal(self, zone: str, viewers, cards=None) -> None:
         """Seats ``viewers`` legally see ``cards`` (default: all) in ``zone``."""
@@ -572,6 +415,23 @@ class PlayerState:
 
     def active_backups(self) -> list[Permanent]:
         return [backup for backup in self.backups if not backup.dull]
+
+
+class Later:
+    """``function(*arguments)``, to be called later: a closure as plain data.
+
+    What a stack object does when it resolves is one of these, because a copy of
+    the game must get its own, about the copy (``engine/clone.py``).
+    """
+
+    __slots__ = ("function", "arguments")
+
+    def __init__(self, function: Any, *arguments: Any) -> None:
+        self.function = function
+        self.arguments = arguments
+
+    def __call__(self) -> None:
+        self.function(*self.arguments)
 
 
 @dataclass

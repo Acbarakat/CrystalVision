@@ -36,7 +36,7 @@ from collections import Counter
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Sequence
 
 from .actions import (
     Action,
@@ -57,6 +57,7 @@ from .abilities import (
     CardAttacked,
     CardEnteredField,
     CardLeftField,
+    LuaEffectContext,
     PendingAbility,
     PermanentRef,
     SummonCast,
@@ -89,6 +90,9 @@ from .abilities import (
     lua_ability_for_action,
     resolve_activation,
     run_lua_effect,
+    ActedFirst,
+    ChoiceMade,
+    ChoiceProbe,
     TargetDeclaration,
     announce_targets,
     condition_met,
@@ -96,6 +100,7 @@ from .abilities import (
     legal_targets,
 )
 from .cards import LIGHT_DARK, Card, card_info
+from .draws import shuffle
 from .state import (
     CONTINUOUS,
     END_OF_TURN,
@@ -103,6 +108,7 @@ from .state import (
     UNTIL_TURN,
     AppliedEffect,
     GameState,
+    Later,
     Permanent,
     Phase,
     PlayerState,
@@ -110,7 +116,11 @@ from .state import (
     field_index,
 )
 
+if TYPE_CHECKING:
+    from .scripting import CardScript, LuaActivatedAbility
+
 try:
+    from .scripting import NO_CHOICE, ONE_CHOICE, OTHER_CHOICE
     from .scripting import get_registry as _get_registry
 except ImportError:  # lupa (simulation group) is not installed: no card scripts
     _get_registry = None
@@ -165,7 +175,7 @@ class StackObject:
     kind: str  # "summon", "ability" or "trigger"
     controller: int
     label: str
-    resolve: Callable[[], None]
+    resolve: Callable[[], None]  # a Later, so that a copied game can copy it
     card: Card | None = None
     source: Permanent | None = None
     # Targets chosen as it went on the stack (CR 11.3.3, 11.6.5, 11.8.9).
@@ -190,6 +200,45 @@ _ACTION_KINDS = (
     Pass,
     EndTurn,
 )
+
+
+# What stack objects do when they resolve (:class:`~.state.Later`).
+def _resolve_trigger(
+    game: Game, item: PendingAbility, declaration: TargetDeclaration | None
+) -> None:
+    game.ability_resolver.resolve_pending(game, item, declaration)
+
+
+def _resolve_state_trigger(
+    game: Game,
+    permanent: Permanent,
+    handler: Any,
+    condition: Any,
+    declaration: TargetDeclaration | None,
+) -> None:
+    permanent.state_trigger_pending = False
+    owner = game._owner_index(permanent)
+    if (
+        owner is None
+        or permanent.abilities_suppressed_turn == game.state.turn
+        or not condition_met(game, owner, permanent, condition)
+    ):
+        game.state.record(
+            f"{permanent.card.code} {permanent.card.name} auto-ability: "
+            "its condition no longer holds"
+        )
+        return
+    run_lua_effect(game, handler, owner, permanent, declaration=declaration)
+
+
+def _resolve_cast(
+    game: Game,
+    player: PlayerState,
+    card: Card,
+    controller: int,
+    declaration: TargetDeclaration | None,
+) -> None:
+    game._resolve_summon(player, card, controller, declaration)
 
 
 class IllegalAction(ValueError):
@@ -552,9 +601,6 @@ def _distinct_cards(deck) -> list[Card]:
 class Game:
     """A two-player basic FFTCG game."""
 
-    # Set once at construction, immutable all the way down (engine/clone.py).
-    CLONE_SHARED = frozenset({"names", "deck_codes", "rules", "initial_rules"})
-
     def __init__(
         self,
         decks: Sequence[Sequence[Card]],
@@ -613,9 +659,6 @@ class Game:
         # A ``GameRecorder`` (engine/replay.py) when the game is being recorded.
         self.recorder = None
         self.ability_resolver = AbilityResolver(target_selector)
-        # Triggers wait for the next priority inside apply(), and always
-        # while combat or player damage is being dealt (_holding_triggers).
-        self.ability_resolver.defer = lambda: self._in_apply or self._trigger_hold > 0
         self._in_apply = False
         # Set while ``apply`` runs an action its caller vouches for.
         self._trusted = False
@@ -654,7 +697,7 @@ class Game:
             turn_player=first_player,
         )
         for player in self.state.players:
-            self.rng.shuffle(player.deck)
+            shuffle(self.rng, player.deck)
             player.draw(self.rules.starting_hand)
 
         self._mulligans = [False, False]
@@ -797,6 +840,11 @@ class Game:
         ):
             return state.response_player
         return state.turn_player
+
+    def _triggers_wait(self) -> bool:
+        """Triggers wait for the next priority inside :meth:`apply`, and always
+        while combat or player damage is being dealt (``_holding_triggers``)."""
+        return self._in_apply or self._trigger_hold > 0
 
     def _has_priority_point(self) -> bool:
         """Whether a player currently holds priority (CR 9.3, 10.1, 11.1).
@@ -1704,7 +1752,7 @@ class Game:
         yield from player.monsters
 
     @staticmethod
-    def _script_for(card_or_permanent: Card | Permanent):
+    def _script_for(card_or_permanent: Card | Permanent) -> CardScript | None:
         if _get_registry is None:
             return None
         card = (
@@ -2310,8 +2358,7 @@ class Game:
         required_total = self._play_cost_reduction(player, card, required_total)
         required_total = self._summon_cost_reduction(player, card, required_total)
         required_total = self._character_cost_reduction(player, card, required_total)
-        only = self._script_for(card)
-        only = only.value("pay_only_element") if only is not None else None
+        only = script.value("pay_only_element") if script is not None else None
         if only and required_total:
             # "You can only pay with <Element> CP to play X" (2-007L): every
             # CP of the cost must be of that Element.
@@ -3262,7 +3309,7 @@ class Game:
 
     def ability_payable(
         self,
-        ability: Any,
+        ability: LuaActivatedAbility,
         controller: int,
         zone: str,
         index: int,
@@ -3698,18 +3745,44 @@ class Game:
         replays these choices and only checks they are still valid (11.11.2).
         The effect runs once on a copy of the game, in recording mode, so
         every choice goes through the usual selectors (human, agent, LLM) and
-        nothing else happens; the copy is then discarded. Returns ``None``
-        (choose on resolution, as "select" effects do, 11.11.5.1) outside
-        :meth:`apply`, or when the handler has no target choice to declare.
+        nothing else happens; the copy is then discarded. An effect that begins
+        with its only choice makes it without a copy (:class:`ChoiceProbe`).
+        Returns ``None`` (choose on resolution, as "select" effects do,
+        11.11.5.1) outside :meth:`apply`, or when the handler's script has no
+        target choice to declare.
         """
         registry = _get_registry() if _get_registry is not None else None
-        if (
-            handler is None
-            or registry is None
-            or not self._in_apply
-            or not registry.may_choose_targets(handler)
-        ):
+        if handler is None or registry is None or not self._in_apply:
             return None
+        choice = registry.target_choice(handler)
+        if choice == NO_CHOICE:
+            return None
+        if choice == OTHER_CHOICE:
+            return TargetDeclaration()
+        if choice == ONE_CHOICE:
+            declaration = TargetDeclaration()
+            declaration.recording = True
+            context = LuaEffectContext(
+                self,
+                controller,
+                source,
+                event,
+                x_value,
+                declaration,
+                paid_power=paid_power,
+            )
+            try:
+                handler(ChoiceProbe(context))
+            except ChoiceMade:
+                pass
+            except ActedFirst:
+                declaration = None
+            except Exception:  # noqa: BLE001 - choose on resolution instead
+                return None
+            if declaration is not None:
+                declaration.recording = False
+                announce_targets(self, declaration, controller, source)
+                return declaration
         from .clone import clone, discard
 
         resolver = self.ability_resolver
@@ -3904,7 +3977,6 @@ class Game:
 
         Returns False when it was removed instead (no legal target, 11.8.4).
         """
-        resolver = self.ability_resolver
         label = f"{item.source.card.code} {item.source.card.name} auto-ability"
         # Its targets are chosen as it is placed (11.8.9).
         declaration = self.declare_targets(
@@ -3914,15 +3986,12 @@ class Game:
             self.state.record(f"{label} has no legal target and is removed")
             return False
 
-        def resolve() -> None:
-            resolver.resolve_pending(self, item, declaration)
-
         self.state.stack.append(
             StackObject(
                 "trigger",
                 item.controller,
                 label,
-                resolve,
+                Later(_resolve_trigger, self, item, declaration),
                 source=item.source,
                 declaration=declaration,
             )
@@ -4032,28 +4101,19 @@ class Game:
         condition = row.get("condition")
         permanent.state_trigger_pending = True
         declaration = self.declare_targets(handler, controller, permanent)
-
-        def resolve() -> None:
-            permanent.state_trigger_pending = False
-            owner = self._owner_index(permanent)
-            if (
-                owner is None
-                or permanent.abilities_suppressed_turn == self.state.turn
-                or not condition_met(self, owner, permanent, condition)
-            ):
-                self.state.record(
-                    f"{permanent.card.code} {permanent.card.name} auto-ability: "
-                    "its condition no longer holds"
-                )
-                return
-            run_lua_effect(self, handler, owner, permanent, declaration=declaration)
-
         self.state.stack.append(
             StackObject(
                 "trigger",
                 controller,
                 f"{permanent.card.code} {permanent.card.name} auto-ability",
-                resolve,
+                Later(
+                    _resolve_state_trigger,
+                    self,
+                    permanent,
+                    handler,
+                    condition,
+                    declaration,
+                ),
                 source=permanent,
                 declaration=declaration,
             )
@@ -4342,7 +4402,7 @@ class Game:
                 "summon",
                 controller,
                 f"{card.code} {card.name} (Summon)",
-                lambda: self._resolve_summon(player, card, controller, declaration),
+                Later(_resolve_cast, self, player, card, controller, declaration),
                 card=card,
                 declaration=declaration,
             )
@@ -5864,8 +5924,8 @@ class Game:
             previous = self.rule_process_leavers
             self.rule_process_leavers = previous + batch
             try:
-                for index, permanent in batch:
-                    self._break(self.state.players[index], permanent)
+                for index, broken in batch:
+                    self._break(self.state.players[index], broken)
             finally:
                 self.rule_process_leavers = previous
 

@@ -32,7 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .features import FEATURE_NAMES, FEATURE_SIZE, action_features, state_features
+from .features import FEATURE_NAMES, FEATURE_SIZE, action_features, action_rows
 
 
 class LinearQAgent:
@@ -95,9 +95,8 @@ class LinearQAgent:
         self, env, seat: int, avg_weights: np.ndarray | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         """Compute Q-values using either actual or averaged weights."""
-        base = state_features(env.game, seat)
-        phis = np.stack(
-            [action_features(env.game, seat, a, base) for a in env.legal_actions]
+        phis = np.array(
+            action_rows(env.game, seat, env.legal_actions), dtype=np.float64
         )
         weights = avg_weights if avg_weights is not None else self.w
         return phis, phis @ weights
