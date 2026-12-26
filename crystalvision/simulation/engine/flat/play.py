@@ -93,13 +93,17 @@ def plays_on_block() -> bool:
     return chosen == "on" or chosen == "auto" and compiled.active()
 
 
+#: Room for the block before a step. Each step takes one and gives it back, so that
+#: a game that waits for its next move needs none.
+ROOM: list[array] = []
+
+
 class BlockPlay(Asked):
     """The block of one running game and what plays on it."""
 
     __slots__ = (
         "bridge",
         "game",
-        "kept",
         "out",
         "n",
         "listed",
@@ -117,7 +121,6 @@ class BlockPlay(Asked):
 
     def __init__(self, like: BlockPlay | None = None) -> None:
         self.game: Game | None = None  # while a move is played
-        self.kept = array("i", bytes(4 * S_SIZE))  # the block before a step
         self.out = array("i", bytes(4 * OUT_MAX))
         #: The choices after a move: this many codes in ``out``, or a list of
         #: actions from the engine or made of the codes
@@ -340,7 +343,8 @@ class BlockPlay(Asked):
         if S[S_NLOG] > LOG_MAX // 2:  # room for what this step says
             self.behind = True
             self.refresh(self.game)
-        copy_state(self.kept, self.bridge.block)
+        kept = ROOM.pop() if ROOM else array("i", bytes(4 * S_SIZE))
+        copy_state(kept, self.bridge.block)
         self.steady = 0
         answers(self)
         if what == 0:
@@ -356,8 +360,10 @@ class BlockPlay(Asked):
         if answer == DONE:
             if S[S_NEXT_UID] != self.bridge.next_uid:
                 self.bridge.meet()
+            ROOM.append(kept)
             return True
-        copy_state(self.bridge.block, self.kept)
+        copy_state(self.bridge.block, kept)
+        ROOM.append(kept)
         self.bridge.forget()
         self.bridge.read(self.game)
         return False

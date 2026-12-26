@@ -493,7 +493,7 @@ def parties(S, T, p, who, count, left, start, mask, shared, out, n):
             if both:
                 out[n] = DO_PARTY | mask | 1 << who[i]
                 n += 1
-        elif n < OUT_MAX - 2 * FIELD_MAX:
+        elif n < OUT_MAX - OUT_REST:
             n = parties(
                 S, T, p, who, count, left - 1, i + 1, mask | 1 << who[i], both, out, n
             )

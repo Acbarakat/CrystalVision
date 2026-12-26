@@ -276,7 +276,10 @@ def layout() -> dict[str, int]:
             "PRINTINGS_MAX": PRINTINGS_MAX,
             "ABILITIES_MAX": ABILITIES_MAX,
             "NAMES_MAX": NAMES_MAX,
-            "OUT_MAX": 4096,  # legal actions, at most
+            # Legal actions, at most, and how many of them may follow the last
+            # party that is looked for: more parties, cards, abilities and a pass
+            "OUT_MAX": 1400,
+            "OUT_REST": 2 * FIELD_MAX + HAND_MAX + 3 * FIELD_MAX * ABILITIES_MAX + 2,
             "PAYMENTS_MAX": 256,  # as many as ``Game.payment_rows_for_action`` lists
             "ODD_COST": 1 << 20,  # ASK_COST: whether it can be paid, not the cost
         },

@@ -16,6 +16,7 @@ from crystalvision.simulation.engine.actions import (  # noqa: E402
     Attack,
     Block,
     DiscardToHandLimit,
+    PartyAttack,
     Pass,
     PlayCard,
 )
@@ -409,6 +410,24 @@ def test_a_backup_with_the_elements_of_the_other_field_pays_for_abilities():
     abilities = [a for a in _both(env, Attack(0)) if isinstance(a, ActivateAbility)]
     assert [a.source.zone for a in abilities] == ["forwards"]
     assert set(env._block_play.counts) == {(step, at.DONE) for step in range(4)}
+
+
+@pytest.mark.parametrize("count", [9, 11, 12, 14])
+def test_more_parties_than_there_is_room_for(count):
+    """The engine then lists the actions."""
+    env = _env()
+    game = env.game
+    _field(game, 0, "forwards", *["1-016C"] * count)
+    game.state.players[0].hand.extend(game.state.players[0].deck[:30])
+    actions = _both(env, RandomAgent(1).choose_payment(game, PlayCard(0, None)))
+    while game.decision_player == 1:
+        actions = _both(env, Pass())
+    parties = sum(type(action) is PartyAttack for action in actions)
+    able = sum(type(action) is Attack for action in actions)
+    assert able >= count - 1  # the card may dull one
+    assert parties == 2**able - able - 1
+    counts = env._block_play.counts
+    assert ((3, at.LEFT_OVERFLOW) in counts) == (parties > at.OUT_MAX - at.OUT_REST)
 
 
 @pytest.mark.parametrize("agent", [RandomAgent, HeuristicPaymentAgent])

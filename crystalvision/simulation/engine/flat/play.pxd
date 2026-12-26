@@ -32,7 +32,6 @@ from .layout cimport *
 cdef class BlockPlay(Asked):
     cdef public Bridge bridge
     cdef public Game game
-    cdef object kept
     cdef object out
     cdef int n
     cdef object listed
