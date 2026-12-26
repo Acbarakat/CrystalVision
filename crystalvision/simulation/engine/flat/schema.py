@@ -19,7 +19,8 @@ FIELD_MAX = 16  # rows of Forwards, of Backups and of Monsters
 DEALT_MAX = 64
 LOG_MAX = 64
 RNG_WORDS = 625
-PRINTINGS_MAX = 8192
+PRINTINGS_MAX = 1 << 13
+COPIES_MAX = 1 << 11  # cards in one game
 ABILITIES_MAX = 4
 NAMES_MAX = 4
 
@@ -59,7 +60,7 @@ def layout() -> dict[str, int]:
     # A permanent
     permanent = _fields(
         "F_",
-        "CARD",  # its printing
+        "CARD",  # its printing and copy
         "UID",  # stays the same while it is on the field
         "FLAGS",
         "ENTERED",
@@ -171,9 +172,16 @@ def layout() -> dict[str, int]:
     return _merged(
         # "no turn", "nobody", "no such card"
         {"NONE": -(1 << 30)},
-        # A card in a hidden zone: its printing and who has seen it (seat 0;
-        # twice that is seat 1)
-        {"CARD": (1 << 24) - 1, "SEEN": 1 << 24},
+        # A card is one number: its printing, COPY times the number of this copy
+        # in the game and, in a hidden zone, who has seen it (SEEN: seat 0,
+        # twice that: seat 1). ``& CARD`` leaves printing and copy.
+        {
+            "PRINTING": PRINTINGS_MAX - 1,
+            "COPY": PRINTINGS_MAX,
+            "COPIES_MAX": COPIES_MAX,
+            "CARD": PRINTINGS_MAX * COPIES_MAX - 1,
+            "SEEN": PRINTINGS_MAX * COPIES_MAX,
+        },
         _numbered("FORWARD BACKUP MONSTER SUMMON"),
         _numbered("ACTIVE DRAW MAIN_1 ATTACK MAIN_2 END"),
         _numbered(

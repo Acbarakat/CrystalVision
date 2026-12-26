@@ -2,11 +2,16 @@
 
     python -m crystalvision.simulation.engine.flat.shadow --games 20
 
-Before the engine plays a move, the state is written into a block and the core
-plays the same action on it. Afterwards both have to say the same: every zone,
-permanent, counter and log line. Moves that the core leaves to the engine are
-counted by reason. The first difference is an error. The moves are taken from
-the environment's steps, which works with the Python and the compiled engine.
+Two things are checked at every move, and the first difference is an error:
+
+* the core plays the action on the block of a copy like the engine on the game:
+  every zone, permanent, counter, log line and next legal action. Moves that the
+  core leaves to the engine are counted by reason;
+* the objects of the copy, brought up to date from that block (``bridge.py``), are
+  those of the engine: the same state digest and the same legal actions.
+
+The moves are taken from the environment's steps, which works with the Python and
+the compiled engine.
 """
 
 from __future__ import annotations
@@ -17,13 +22,16 @@ from contextlib import contextmanager
 from time import perf_counter
 
 from ...envs.pettingzoo import DiscardOne, FFTCGAECEnv, PartyDeclare
+from .. import compiled
 from ..actions import DiscardToHandLimit, PartyAttack
 from ..clone import clone
+from ..replay import _game_summary, state_digest
 from . import layout as at
-from .blocks import NotFlat, differences, encode, flatten
-from .build import board
+from .blocks import differences, encode
+from .board import Board
+from .bridge import Bridge
 from .messages import lines
-from .printings import Printings
+from .printings import NotFlat, current_printings
 
 REASONS = {value: name for name, value in vars(at).items() if name.startswith("LEFT_")}
 
@@ -35,9 +43,9 @@ class Different(AssertionError):
 class Shadow:
     """Compares moves; ``results`` counts them by outcome."""
 
-    def __init__(self, printings: Printings) -> None:
-        self.printings = printings
-        self.board, self.compiled = board()
+    def __init__(self) -> None:
+        self.printings = current_printings()
+        self.board = Board
         self.results: collections.Counter = collections.Counter()
         self.failures: list[str] = []
         #: seconds the engine took for the moves, by the same outcomes
@@ -45,10 +53,15 @@ class Shadow:
         #: called with (game before, action, block before, code, cards, answer)
         self.keep = None
 
-    def check(self, before, block, action, game) -> str:
-        """Play ``action`` on ``block``; the engine made ``game`` of it. Returns
-        the outcome: the reason why the core did not play it, or "the same".
-        ``before`` is a copy of the game before the move, for ``keep``."""
+    def check(self, before, action, game) -> str:
+        """Play ``action`` on the block of ``before``, a copy of the game before
+        the move; the engine made ``game`` of it. Returns the outcome: the reason
+        why the core did not play it, or "the same"."""
+        bridge = Bridge()
+        block = bridge.write(before)
+        # The same card has the same number in both.
+        theirs = Bridge(bridge).write(game)
+        self.printings = bridge.printings
         code, cards = encode(before, action, self.printings)
         ours = self.board(block[:], self.printings.table)
         answer = ours.play(code, cards)
@@ -56,7 +69,7 @@ class Shadow:
             self.keep(before, action, block, code, cards, answer)
         if answer != at.DONE:
             return REASONS[answer]
-        found = differences(ours.block, flatten(game, self.printings))
+        found = differences(ours.block, theirs)
         names = tuple(player.name for player in game.state.players)
         said = lines(ours.block, self.printings, names)
         log = game.state.log[len(before.state.log) :]
@@ -64,9 +77,24 @@ class Shadow:
             found.append(f"log: {said} != {log}")
         if ours.has_priority_point():
             found += self.choices(ours, game)
+        if not found:
+            bridge.block = ours.block
+            bridge.read(before)
+            found += differences(Bridge(bridge).write(before), theirs)
+            if state_digest(before) != state_digest(game):
+                found += self.objects(before, game)
+            elif before.legal_actions() != game.legal_actions():
+                found.append("legal actions of the objects")
         if found:
             raise Different(f"{action!r}\n" + "\n".join(found))
         return "the same"
+
+    @staticmethod
+    def objects(ours, theirs) -> list[str]:
+        """What differs between two games whose blocks are the same."""
+        a, b = (_game_summary(game, "") for game in (ours, theirs))
+        rows = [f"{x!r} != {y!r}" for x, y in zip(a, b) if x != y]
+        return ["The objects are not up to date", *rows]
 
     def choices(self, ours, game) -> list[str]:
         """Differences in the legal actions of the next decision."""
@@ -120,10 +148,7 @@ def shadowed(shadow: Shadow):
                 chosen = DiscardToHandLimit(tuple(sorted([*picked, chosen.hand_index])))
             if applied:
                 try:
-                    block = flatten(before, shadow.printings)
-                    outcome = shadow.check(
-                        before, block, payments.action or chosen, env.game
-                    )
+                    outcome = shadow.check(before, payments.action or chosen, env.game)
                 except NotFlat as error:
                     outcome = f"not flat: {str(error)[:60]}"
                 except Exception as error:
@@ -158,7 +183,6 @@ def play(shadow: Shadow, workloads, games: int, first: int = 0) -> None:
 
 def main() -> None:
     from ...learning import bench
-    from ..scripting import get_registry
 
     parser = argparse.ArgumentParser(description="Check the flat core on real games.")
     parser.add_argument("--workloads", nargs="+", default=["random", "snapshot"])
@@ -166,11 +190,11 @@ def main() -> None:
     parser.add_argument("--first", type=int, default=0, help="first game index")
     options = parser.parse_args()
     bench.warm_up()
-    shadow = Shadow(Printings(get_registry()))
+    shadow = Shadow()
     play(shadow, options.workloads, options.games, options.first)
     lists = shadow.results.pop("legal actions the same", 0)
     total = shadow.results.total()
-    print(f"{total} moves, core {'compiled' if shadow.compiled else 'in Python'}")
+    print(f"{total} moves, {'compiled' if compiled.active() else 'in Python'}")
     for name, count in shadow.results.most_common():
         time_share = shadow.seconds[name] / shadow.seconds.total()
         print(

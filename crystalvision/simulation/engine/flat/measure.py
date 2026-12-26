@@ -1,4 +1,4 @@
-"""How much faster moves are on a block (the go/no-go of phase 0).
+"""How much faster moves are on a block.
 
     python -m crystalvision.simulation.engine.flat.measure --games 4
 
@@ -11,6 +11,9 @@ the engine and the core on the same state, split into
 
 Both are timed on copies, and the time of the copy is not counted. The engine's
 parts are timed from outside by doing what ``Game._run_priority`` does.
+
+A game that goes back to the objects for a move and on to the block afterwards
+also pays for ``bridge.py``, which is timed on the same states.
 """
 
 from __future__ import annotations
@@ -35,7 +38,7 @@ from ..clone import clone
 from ..state import Step
 from . import layout as at
 from .board import ACT, COPY, LEGAL, PASS, PLAY, SETTLE
-from .printings import Printings
+from .bridge import Bridge
 from .shadow import Shadow, play
 
 PARTS = ("applying", "rules", "legal actions")
@@ -142,6 +145,8 @@ class Timings:
         #: moves for :meth:`in_turn`, and the engine's first run of each
         self.kept: list[tuple] = []
         self.first_runs = 0.0
+        #: states the bridge was timed on, seconds to write and to read them
+        self.bridge = [0, 0.0, 0.0]
         #: kind of action -> [moves, engine parts, core parts, engine, core]
         self.kinds: dict[str, list] = collections.defaultdict(
             lambda: [0, [0.0] * 3, [0.0] * 3, 0.0, 0.0]
@@ -149,7 +154,10 @@ class Timings:
 
     def __call__(self, before, action, block, code, cards, answer) -> None:
         self.moves += 1
-        if answer != at.DONE or self.rng.random() >= self.share:
+        if self.rng.random() >= self.share:
+            return
+        self.cross(before)
+        if answer != at.DONE:
             return
         row = self.kinds[type(action).__name__]
         row[0] += 1
@@ -182,6 +190,34 @@ class Timings:
             self.shadow.board(block[:], table), code, cards
         ):
             row[2][PART_OF[what]] += seconds(state, what, a, b)
+
+    def cross(self, game) -> None:
+        """Time the way from the objects of ``game`` to a block and back."""
+        bridge = Bridge()
+        bridge.write(game)
+        times = max(1, self.times // 20)
+        self.bridge[0] += 1
+        for place, step in ((1, bridge.write), (2, bridge.read)):
+            runs = []
+            for _ in range(3):
+                start = perf_counter()
+                for _ in range(times):
+                    step(game)
+                runs.append(perf_counter() - start)
+            self.bridge[place] += min(runs) / times
+
+    def crossing(self) -> str:
+        """The bridge's times next to a move that is left to the engine."""
+        states, write, read = self.bridge
+        outcomes, seconds = self.shadow.results, self.shadow.seconds
+        lists = outcomes["legal actions the same"]
+        left = outcomes.total() - lists - outcomes["the same"]
+        spent = seconds.total() - seconds["the same"]
+        return (
+            f"objects to block {1e6 * write / states:.1f} µs, "
+            f"block to objects {1e6 * read / states:.1f} µs; "
+            f"a move left to the engine {1e6 * spent / left:.0f} µs"
+        )
 
     def in_turn(self) -> str:
         """Every move once per round, so that the processor cannot learn one
@@ -240,7 +276,6 @@ def _share(outcomes) -> float:
 
 def main() -> None:
     from ...learning import bench
-    from ..scripting import get_registry
 
     parser = argparse.ArgumentParser(description="Time moves on a block.")
     parser.add_argument("--workloads", nargs="+", default=["random", "snapshot"])
@@ -253,18 +288,18 @@ def main() -> None:
     bench.warm_up()
     gc.freeze()
     for workload in options.workloads:
-        shadow = Shadow(Printings(get_registry()))
+        shadow = Shadow()
         timings = Timings(shadow, options.share, options.repeats, options.times)
         shadow.keep = timings
         play(shadow, [workload], options.games, options.first)
         print(
             f"{workload}: {timings.moves} moves, "
             f"{shadow.results['the same']} played by both and the same; "
-            f"engine {'compiled' if compiled.active() else 'in Python'}, "
-            f"core {'compiled' if shadow.compiled else 'in Python'}"
+            f"both {'compiled' if compiled.active() else 'in Python'}"
         )
         print(timings.report())
         print(timings.in_turn())
+        print(timings.crossing())
         print(
             f"the moves of the core are {_share(shadow.results):.0%} of the moves and "
             f"{_share(shadow.seconds):.0%} of the engine's time for moves"

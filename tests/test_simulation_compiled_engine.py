@@ -131,6 +131,25 @@ class Game:
     assert "from package.engine._native import show_fields" in python
 
 
+def test_an_import_that_only_c_has_goes():
+    """``pointer`` comes from ``arrays.pxd``; ``cards`` is translated too."""
+    modules = {
+        "engine.flat.bridge": (
+            "from __future__ import annotations\n\nfrom ..cards import Card\n"
+            "from .arrays import pointer  # why\n",
+            "from ..cards cimport Card\nfrom .arrays cimport pointer\n",
+        ),
+        "engine.cards": (
+            "from __future__ import annotations\n\n\nclass Card:\n    pass\n",
+            "cdef class Card:\n    pass\n",
+        ),
+    }
+    bridge = translate.translate(modules)["engine.flat.bridge"]
+    python = bridge.python({}, "p")
+    assert "from ..cards import Card" in python and "arrays" not in python
+    assert python.splitlines()[3].strip() == "# why"
+
+
 def test_every_engine_module_translates():
     names = compiled.MODULES
     sources = {
@@ -220,7 +239,7 @@ def test_tuned_build_replaces_a_plain_one(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(build, "to_c", to_c)
     monkeypatch.setattr(build, "compile_c", compile_c)
     monkeypatch.setattr(build, "_train", train)
-    modules = len(compiled.MODULES) + len(compiled.HELPERS)
+    modules = len(compiled.EXTENSIONS)
 
     directory = build.build(jobs=1)
     assert compiled.is_built(directory) and not build.is_tuned(directory)

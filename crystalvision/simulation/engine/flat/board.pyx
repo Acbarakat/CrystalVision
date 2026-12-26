@@ -1,4 +1,4 @@
-# cython: language_level=3
+# cython: language_level=3, wraparound=False, cdivision=True
 """``board.py`` for the compiled core."""
 
 import time
@@ -8,7 +8,7 @@ from cpython.array cimport array as c_array
 from libc.stdlib cimport free, malloc
 from libc.string cimport memcpy
 
-from . cimport compiled_core as core
+from . cimport core
 from .layout cimport FIELD_MAX, HAND_MAX, OUT_MAX, S_SIZE, UNSURE
 
 COPY, PLAY, ACT, SETTLE, LEGAL, PASS = range(6)
