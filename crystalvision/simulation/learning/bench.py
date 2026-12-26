@@ -75,6 +75,9 @@ WORKLOADS: dict[str, tuple[str, str]] = {
     "ismcts50": ("ismcts50", "snapshot_det"),
     "ismcts50_heur": ("ismcts50_heur", "snapshot_heur"),
     "guided50": ("guided50_heur", "snapshot_heur"),
+    "ismcts50_a1": ("ismcts50_v2_a1", "snapshot_heur"),
+    "ismcts50_a2": ("ismcts50_v2_a2", "snapshot_heur"),
+    "ismcts50_a3": ("ismcts50_v2_a3", "snapshot_heur"),
 }
 #: games per condition for ``time`` (a multiple of the 5 conditions overall)
 TIME_GAMES = {
@@ -87,6 +90,9 @@ TIME_GAMES = {
     "ismcts50": 2,
     "ismcts50_heur": 2,
     "guided50": 2,
+    "ismcts50_a1": 2,
+    "ismcts50_a2": 2,
+    "ismcts50_a3": 2,
 }
 #: timings and provenance: everything else must match between checkouts
 VOLATILE = {"seconds", "search_seconds", "commit", "pythonhashseed"}
@@ -774,7 +780,10 @@ def main(argv=None) -> int:
         if args.out:
             args.out.write_text(body + "\n")
         return 0
-    names = args.workloads or list(WORKLOADS)
+    # An older checkout does not have every player.
+    names = args.workloads or [
+        name for name, pair in WORKLOADS.items() if set(pair) <= set(ladder.REGISTRY)
+    ]
     if args.command == "time":
         results = []
         for name in names:
