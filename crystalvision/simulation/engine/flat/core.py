@@ -531,6 +531,9 @@ def declarations(S, T, out, who):
         return n + 1
     if S[S_ATTACKER] == NONE or (mine | theirs) & BLOCK_RULE:
         return LEFT_BLOCK_RULE
+    # Its limits still count after it has left its party (1-027H).
+    if not find(S, S[S_ATTACKER]):
+        return LEFT_BLOCK_RULE
     if (field_flags(S, p) | field_flags(S, o)) & RARE:
         return LEFT_RARE
     for i in range(S[o + P_NFIELD + FORWARD]):

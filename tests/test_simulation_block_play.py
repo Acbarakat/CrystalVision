@@ -13,6 +13,7 @@ from crystalvision.simulation.engine import compiled  # noqa: E402
 from crystalvision.simulation.engine.abilities import ActivateAbility  # noqa: E402
 from crystalvision.simulation.engine.actions import (  # noqa: E402
     Attack,
+    Block,
     DiscardToHandLimit,
     Pass,
     PlayCard,
@@ -254,6 +255,18 @@ def test_a_party_member_that_left_still_protects_the_others():
     state.response_player, state.response_passed = 1, {0}
     _both(env, Pass())
     assert geomancer in state.players[0].forwards and geomancer.damage == 0
+
+
+def test_the_first_attacker_limits_blocks_after_it_left_the_field():
+    env = _env()
+    state = env.game.state
+    lann, auron = _field(env.game, 0, "forwards", "1-027H", "1-002R")
+    state.phase, state.step = Phase.ATTACK, Step.ATTACK_RESPONSE
+    state.party, state.attacker = [lann, auron], lann
+    _field(env.game, 1, "forwards", "1-001H", "1-075C")
+    state.players[0].hand.append(state.players[0].forwards.pop(0).card)
+    state.response_player, state.response_passed = 1, {0}
+    assert _both(env, Pass()) == [Block(1), Pass()]
 
 
 def test_other_rules_are_played_by_the_engine():
