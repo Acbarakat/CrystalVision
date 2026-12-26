@@ -456,6 +456,38 @@ and 2) and [phase-distill3-protocol.md](phase-distill3-protocol.md) (Stage 3).
 Results: [phase-distill-results.md](phase-distill-results.md) (Stages 1 and 2)
 and [phase-distill3-results.md](phase-distill3-results.md) (Stage 3).
 
+### ISMCTS v2: informed and truncated rollouts (issue #121)
+
+SO-ISMCTS without a network, with better simulations. The modules live in
+`crystalvision/simulation/learning/`:
+
+- `ismcts.py`: the rollout is the hook `ISMCTSPolicy._rollout(sim, rng, steps)`,
+  which returns `(steps, reward of seat 0)`. The default (uniform random to the
+  end) plays byte-identically to the searcher before #121.
+- `ismcts_v2.py`:
+  - `ISMCTSv2Policy(rollout="snapshot", rollout_weights=w, rollout_epsilon=0.1)`:
+    both seats roll out with `EpsilonGreedyLinearPolicy`, the snapshot's greedy
+    linear policy with ε exploration.
+  - `ISMCTSv2Policy(horizon=20, leaf_evaluator=load_leaf_evaluator())`: cuts
+    each rollout after 20 steps and scores the cut with the leaf evaluator.
+  - `LeafEvaluator`: a symmetrised logistic P(win) over public state features
+    (`leaf_features`).
+- `leaf_value.py`: logs ε-greedy snapshot self-play on its own seed space and
+  fits, calibrates and writes the evaluator (Newton-IRLS logistic regression,
+  test log-loss, Brier, reliability, ECE). The committed fit is
+  `learning/weights/ismcts_v2_leaf_value.json`.
+- `phase_ismcts_v2.py`: the pre-registered runner, with arms A0–A4, the
+  equal-time arms, replays and the analysis.
+
+The ladder has an `ismcts_v2` player kind (`ismcts50_v2_a1`, `_a2`, `_a3`).
+Protocol: [phase-ismcts-v2-protocol.md](phase-ismcts-v2-protocol.md).
+Results: [phase-ismcts-v2-results.md](phase-ismcts-v2-results.md). Against the
+snapshot, at n=300 per job (amended, so every claim is `PARTIAL`):
+- heuristic sub-decisions gave +18 points;
+- snapshot rollouts gave +12 points over A1;
+- truncated rollouts with the evaluator gave +15 points over A1, at a third of
+  A1's time per search.
+
 ### Visibility: reveal modes forget / persist / all (issue #19)
 
 Every board surface draws for one `viewer` (a seat index) in one reveal

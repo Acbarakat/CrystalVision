@@ -105,7 +105,7 @@ DEFAULT_SEARCH_GAMES = 8
 SECONDS_PER_GAME_CHEAP = 0.05
 SECONDS_PER_ITERATION = 1.2
 GUIDED_SECONDS_PER_ITERATION = 0.5
-SEARCH_KINDS = ("ismcts", "guided")
+SEARCH_KINDS = ("ismcts", "guided", "ismcts_v2")
 
 
 @dataclass(frozen=True)
@@ -116,7 +116,9 @@ class Player:
     kind: str  # key of POLICY_KINDS
     sub_decisions: str = "deterministic"  # key of SUB_DECISION_SPECS
     weights: str | None = None  # file under learning/weights/ (network: .pt)
-    arm: str | None = None  # linear-Q feature arm ("cards" / "base21")
+    # linear-Q feature arm ("cards" / "base21"), or the #121 protocol arm of
+    # an ``ismcts_v2`` player ("A1", "A2", "A3", ...)
+    arm: str | None = None
     iterations: int | None = None  # search iterations per decision
     exploration: float = ismcts.EXPLORATION
     max_sim_steps: int = ismcts.MAX_SIM_STEPS
@@ -144,6 +146,15 @@ class Player:
             raise ValueError(
                 f"{self.id}: a guided-search player needs a checkpoint and iterations"
             )
+        if self.kind == "ismcts_v2" and not (
+            self.iterations
+            and self.arm in _v2_arms()
+            and self.sub_decisions == "heuristic"
+        ):
+            raise ValueError(
+                f"{self.id}: an ismcts_v2 player needs iterations, a #121 arm "
+                "and heuristic sub-decisions"
+            )
 
     @property
     def searching(self) -> bool:
@@ -169,6 +180,8 @@ class Player:
             body["search"] = {"verify": True, "early_stop": True, "reveal": "forget"}
         elif self.kind == "guided":
             body["search"] = _guided_search_settings()
+        elif self.kind == "ismcts_v2":
+            body["search"] = _v2_search_settings(self.arm)
         raw = json.dumps(body, sort_keys=True).encode()
         return hashlib.sha256(raw).hexdigest()[:12]
 
@@ -218,6 +231,35 @@ def _guided_search_settings() -> dict:
         "c_visit": guided.C_VISIT,
         "c_scale": guided.C_SCALE,
     }
+
+
+def _v2_arms() -> tuple:
+    """The #121 arms an ``ismcts_v2`` player can take: those with heuristic
+    sub-decisions (A0 and the A4 budgets are plain ``ismcts`` players)."""
+    from . import phase_ismcts_v2 as pv2
+
+    return tuple(
+        arm for arm in pv2.ARMS if pv2.ARMS[arm]["sub_decisions"] == "heuristic"
+    )
+
+
+def _v2_search_settings(arm: str) -> dict:
+    """An ``ismcts_v2`` player's search settings (they enter its version):
+    the #121 arm's settings without its iteration count (the player's own
+    field), plus the SHA-256 of every file the search reads."""
+    from . import ismcts_v2 as v2
+    from . import phase_ismcts_v2 as pv2
+
+    settings = {
+        k: v
+        for k, v in pv2.arm_settings(arm).items()
+        if k not in ("iterations", "schedule", "searcher_sub_decisions")
+    }
+    if settings["horizon"] is not None:
+        settings["leaf_evaluator_sha256"] = v2.leaf_value_sha256()
+    if settings["rollout"] == "snapshot":
+        settings["rollout_weights_sha256"] = weights_sha256(SNAPSHOT)
+    return settings
 
 
 @lru_cache(maxsize=None)
@@ -312,6 +354,28 @@ def _guided_policy(player: Player, seed: int):
     )
 
 
+@register_kind("ismcts_v2")
+def _ismcts_v2_policy(player: Player, seed: int):
+    """#121 SO-ISMCTS v2 at one protocol arm's settings (heuristic
+    simulations for both seats, informed or truncated rollouts; ``verify``
+    and the exact early stop on). The player's ``sub_decisions`` set its real
+    moves, as for every player."""
+    from . import ismcts_v2 as v2
+    from . import phase_ismcts_v2 as pv2
+
+    settings = dict(pv2.arm_settings(player.arm))
+    settings["iterations"] = player.iterations
+    evaluator = (
+        v2.load_leaf_evaluator(sha256=pv2.LEAF_SHA256)
+        if settings["horizon"] is not None
+        else None
+    )
+    snapshot_w = (
+        _load_weights(SNAPSHOT, "cards") if settings["rollout"] == "snapshot" else None
+    )
+    return pv2.make_arm_policy(settings, seed, snapshot_w, evaluator)
+
+
 def make_policy(player: Player, seed: int):
     if player.kind not in POLICY_KINDS:
         raise ValueError(f"unknown player kind {player.kind!r}: {tuple(POLICY_KINDS)}")
@@ -401,6 +465,31 @@ REGISTRY: dict[str, Player] = _registry(
         iterations=50,
         note="#122 Stage 2 guided search with network seed 25, 50 iterations, "
         "heuristic sub-decisions",
+    ),
+    Player(
+        "ismcts50_v2_a1",
+        "ismcts_v2",
+        sub_decisions="heuristic",
+        arm="A1",
+        iterations=50,
+        note="#121 arm A1: SO-ISMCTS 50 it, heuristic sub-decisions in play and "
+        "in both seats' simulations, random rollouts",
+    ),
+    Player(
+        "ismcts50_v2_a2",
+        "ismcts_v2",
+        sub_decisions="heuristic",
+        arm="A2",
+        iterations=50,
+        note="#121 arm A2: A1 with snapshot epsilon-greedy (0.1) rollouts",
+    ),
+    Player(
+        "ismcts50_v2_a3",
+        "ismcts_v2",
+        sub_decisions="heuristic",
+        arm="A3",
+        iterations=50,
+        note="#121 arm A3: A1 with rollouts cut at 20 steps and the leaf evaluator",
     ),
 )
 DEFAULT_PLAYERS = (
@@ -1138,8 +1227,7 @@ def markdown(table: dict) -> str:
             else "n/a | n/a"
         )
         gap = (
-            f"[{s['gap_ci95'][0]:+.0f}, {s['gap_ci95'][1]:+.0f}] "
-            f"| {s['p_ordered']:.3f}"
+            f"[{s['gap_ci95'][0]:+.0f}, {s['gap_ci95'][1]:+.0f}] | {s['p_ordered']:.3f}"
             if s["p_ordered"] is not None
             else "n/a | n/a"
         )

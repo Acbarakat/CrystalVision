@@ -1,0 +1,352 @@
+[
+ {
+  "arm": "A0",
+  "job": "starter_mix-seed35",
+  "key": [
+   0,
+   "first",
+   19
+  ],
+  "match": true
+ },
+ {
+  "arm": "A0",
+  "job": "same_FFX-seed36",
+  "key": [
+   3,
+   "first",
+   27
+  ],
+  "match": true
+ },
+ {
+  "arm": "A0",
+  "job": "random_opus1-seed35",
+  "key": [
+   1,
+   "second",
+   20
+  ],
+  "match": true
+ },
+ {
+  "arm": "A0",
+  "job": "starter_mix-seed34",
+  "key": [
+   3,
+   "first",
+   15
+  ],
+  "match": true
+ },
+ {
+  "arm": "A0",
+  "job": "same_FFVII-seed34",
+  "key": [
+   4,
+   "first",
+   27
+  ],
+  "match": true
+ },
+ {
+  "arm": "A1",
+  "job": "same_FFVII-seed34",
+  "key": [
+   2,
+   "second",
+   16
+  ],
+  "match": true
+ },
+ {
+  "arm": "A1",
+  "job": "same_FFXIII-seed34",
+  "key": [
+   0,
+   "first",
+   22
+  ],
+  "match": true
+ },
+ {
+  "arm": "A1",
+  "job": "same_FFXIII-seed34",
+  "key": [
+   4,
+   "first",
+   22
+  ],
+  "match": true
+ },
+ {
+  "arm": "A1",
+  "job": "same_FFX-seed36",
+  "key": [
+   3,
+   "first",
+   25
+  ],
+  "match": true
+ },
+ {
+  "arm": "A1",
+  "job": "same_FFXIII-seed34",
+  "key": [
+   3,
+   "first",
+   15
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2",
+  "job": "starter_mix-seed35",
+  "key": [
+   2,
+   "first",
+   28
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2",
+  "job": "random_opus1-seed34",
+  "key": [
+   3,
+   "second",
+   28
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2",
+  "job": "same_FFX-seed36",
+  "key": [
+   4,
+   "first",
+   21
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2",
+  "job": "starter_mix-seed35",
+  "key": [
+   2,
+   "first",
+   22
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2",
+  "job": "starter_mix-seed36",
+  "key": [
+   3,
+   "first",
+   19
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3",
+  "job": "same_FFVII-seed35",
+  "key": [
+   1,
+   "second",
+   26
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3",
+  "job": "same_FFVII-seed36",
+  "key": [
+   4,
+   "second",
+   18
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3",
+  "job": "random_opus1-seed35",
+  "key": [
+   0,
+   "second",
+   19
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3",
+  "job": "same_FFX-seed35",
+  "key": [
+   2,
+   "first",
+   27
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3",
+  "job": "same_FFX-seed35",
+  "key": [
+   3,
+   "first",
+   15
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2_time",
+  "job": "same_FFVII-seed36",
+  "key": [
+   0,
+   "first",
+   23
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2_time",
+  "job": "same_FFVII-seed35",
+  "key": [
+   2,
+   "second",
+   20
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2_time",
+  "job": "same_FFX-seed36",
+  "key": [
+   3,
+   "first",
+   16
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2_time",
+  "job": "random_opus1-seed34",
+  "key": [
+   0,
+   "first",
+   16
+  ],
+  "match": true
+ },
+ {
+  "arm": "A2_time",
+  "job": "same_FFXIII-seed35",
+  "key": [
+   4,
+   "first",
+   28
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3_time",
+  "job": "same_FFVII-seed34",
+  "key": [
+   3,
+   "first",
+   18
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3_time",
+  "job": "same_FFX-seed35",
+  "key": [
+   1,
+   "first",
+   16
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3_time",
+  "job": "starter_mix-seed36",
+  "key": [
+   1,
+   "first",
+   29
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3_time",
+  "job": "random_opus1-seed35",
+  "key": [
+   3,
+   "second",
+   19
+  ],
+  "match": true
+ },
+ {
+  "arm": "A3_time",
+  "job": "starter_mix-seed34",
+  "key": [
+   2,
+   "first",
+   27
+  ],
+  "match": true
+ },
+ {
+  "arm": "snapshot_mirror",
+  "job": "same_FFX-seed34",
+  "key": [
+   3,
+   "first",
+   15
+  ],
+  "match": true
+ },
+ {
+  "arm": "snapshot_mirror",
+  "job": "starter_mix-seed35",
+  "key": [
+   2,
+   "first",
+   29
+  ],
+  "match": true
+ },
+ {
+  "arm": "snapshot_mirror",
+  "job": "same_FFXIII-seed36",
+  "key": [
+   3,
+   "first",
+   23
+  ],
+  "match": true
+ },
+ {
+  "arm": "snapshot_mirror",
+  "job": "same_FFXIII-seed36",
+  "key": [
+   2,
+   "first",
+   29
+  ],
+  "match": true
+ },
+ {
+  "arm": "snapshot_mirror",
+  "job": "random_opus1-seed36",
+  "key": [
+   4,
+   "first",
+   19
+  ],
+  "match": true
+ }
+]

@@ -1,0 +1,743 @@
+{
+ "bias": 0.33235554193906525,
+ "commit": {
+  "commit": "f987977ac1251261a45429b738aceddb583e7b22",
+  "dirty": true
+ },
+ "features": [
+  "my_damage",
+  "opp_damage",
+  "forward_diff",
+  "backup_diff",
+  "hand_diff",
+  "went_first",
+  "is_my_turn",
+  "turn",
+  "my_damage_sq",
+  "opp_damage_sq",
+  "power_diff",
+  "my_deck",
+  "opp_deck"
+ ],
+ "fit": {
+  "candidate_weights": {
+   "base": {
+    "bias": 0.2264013597064452,
+    "features": [
+     "my_damage",
+     "opp_damage",
+     "forward_diff",
+     "backup_diff",
+     "hand_diff",
+     "went_first",
+     "is_my_turn",
+     "turn"
+    ],
+    "weights": [
+     -2.8602604712431763,
+     2.8602604712431754,
+     5.938344300763532,
+     1.7985270304748402,
+     3.5649550972390305,
+     0.202624078262347,
+     -0.6554267976752376,
+     5.048089379002152e-16
+    ]
+   },
+   "extended": {
+    "bias": 0.33235554193906525,
+    "features": [
+     "my_damage",
+     "opp_damage",
+     "forward_diff",
+     "backup_diff",
+     "hand_diff",
+     "went_first",
+     "is_my_turn",
+     "turn",
+     "my_damage_sq",
+     "opp_damage_sq",
+     "power_diff",
+     "my_deck",
+     "opp_deck"
+    ],
+    "weights": [
+     -0.48819063756045494,
+     0.4881906375604492,
+     -2.9119418889889745,
+     2.1823044238165634,
+     4.116337660167835,
+     0.17956332492252627,
+     -0.8442744088006178,
+     -8.719720939231895e-15,
+     -3.3462628672384143,
+     3.3462628672384174,
+     5.707841077324172,
+     0.004541972182151052,
+     -0.004541972182172286
+    ]
+   }
+  },
+  "candidates_val": {
+   "base": {
+    "accuracy": 0.7948225410911978,
+    "base_rate": 0.49570039122277926,
+    "brier": 0.1326163535551931,
+    "ece": 0.017385292459751962,
+    "log_loss": 0.4011972333445053,
+    "reliability": [
+     {
+      "bin": [
+       0.0,
+       0.1
+      ],
+      "mean_predicted": 0.03624863598775643,
+      "observed": 0.022737742678512668,
+      "rows": 30390
+     },
+     {
+      "bin": [
+       0.1,
+       0.2
+      ],
+      "mean_predicted": 0.14572848855359918,
+      "observed": 0.14820747520976355,
+      "rows": 13110
+     },
+     {
+      "bin": [
+       0.2,
+       0.3
+      ],
+      "mean_predicted": 0.24755119033802286,
+      "observed": 0.26465161233635004,
+      "rows": 11381
+     },
+     {
+      "bin": [
+       0.3,
+       0.4
+      ],
+      "mean_predicted": 0.349667761691169,
+      "observed": 0.38044652502700754,
+      "rows": 11108
+     },
+     {
+      "bin": [
+       0.4,
+       0.5
+      ],
+      "mean_predicted": 0.45172197681454945,
+      "observed": 0.4814843934271562,
+      "rows": 12719
+     },
+     {
+      "bin": [
+       0.5,
+       0.6
+      ],
+      "mean_predicted": 0.5489110736995524,
+      "observed": 0.517225469086435,
+      "rows": 13004
+     },
+     {
+      "bin": [
+       0.6,
+       0.7
+      ],
+      "mean_predicted": 0.6511432075255956,
+      "observed": 0.6327652556349642,
+      "rows": 10914
+     },
+     {
+      "bin": [
+       0.7,
+       0.8
+      ],
+      "mean_predicted": 0.7528052658657036,
+      "observed": 0.7307300823540298,
+      "rows": 10807
+     },
+     {
+      "bin": [
+       0.8,
+       0.9
+      ],
+      "mean_predicted": 0.8552359788674654,
+      "observed": 0.8376654064272212,
+      "rows": 12696
+     },
+     {
+      "bin": [
+       0.9,
+       1.0
+      ],
+      "mean_predicted": 0.964264855906286,
+      "observed": 0.9736754526091587,
+      "rows": 30048
+     }
+    ],
+    "rows": 156177
+   },
+   "extended": {
+    "accuracy": 0.82632525916108,
+    "base_rate": 0.49570039122277926,
+    "brier": 0.116083445245164,
+    "ece": 0.00813205621842199,
+    "log_loss": 0.35648502258445597,
+    "reliability": [
+     {
+      "bin": [
+       0.0,
+       0.1
+      ],
+      "mean_predicted": 0.03046468030041319,
+      "observed": 0.023346947786731426,
+      "rows": 36236
+     },
+     {
+      "bin": [
+       0.1,
+       0.2
+      ],
+      "mean_predicted": 0.14599353999493686,
+      "observed": 0.14883870449248573,
+      "rows": 12443
+     },
+     {
+      "bin": [
+       0.2,
+       0.3
+      ],
+      "mean_predicted": 0.2479112620414828,
+      "observed": 0.25742773693221876,
+      "rows": 9929
+     },
+     {
+      "bin": [
+       0.3,
+       0.4
+      ],
+      "mean_predicted": 0.3515744989759279,
+      "observed": 0.35241855873642647,
+      "rows": 9117
+     },
+     {
+      "bin": [
+       0.4,
+       0.5
+      ],
+      "mean_predicted": 0.45264565934453815,
+      "observed": 0.4601151703955442,
+      "rows": 10593
+     },
+     {
+      "bin": [
+       0.5,
+       0.6
+      ],
+      "mean_predicted": 0.5468033140948836,
+      "observed": 0.5319109461966605,
+      "rows": 10780
+     },
+     {
+      "bin": [
+       0.6,
+       0.7
+      ],
+      "mean_predicted": 0.6475763109651678,
+      "observed": 0.6386814593556646,
+      "rows": 9374
+     },
+     {
+      "bin": [
+       0.7,
+       0.8
+      ],
+      "mean_predicted": 0.7528585099722163,
+      "observed": 0.7280675608544461,
+      "rows": 10065
+     },
+     {
+      "bin": [
+       0.8,
+       0.9
+      ],
+      "mean_predicted": 0.8527405449832881,
+      "observed": 0.8662077696020255,
+      "rows": 12639
+     },
+     {
+      "bin": [
+       0.9,
+       1.0
+      ],
+      "mean_predicted": 0.9698935034865026,
+      "observed": 0.9736578954887003,
+      "rows": 35001
+     }
+    ],
+    "rows": 156177
+   }
+  },
+  "data": {
+   "conditions": [
+    "starter_mix",
+    "random_opus1",
+    "same_FFVII",
+    "same_FFX",
+    "same_FFXIII"
+   ],
+   "first_player": "k mod 2",
+   "game_seed": "LEAF_SPACE + condition_index*100_000 + k",
+   "games_per_condition": 2000,
+   "policy": "committed snapshot weights_avg, epsilon-greedy (0.1), both seats, policy seed game_seed*31 + seat",
+   "rows": "every env step, both seats' views, label = that seat won",
+   "snapshot": {
+    "after_games": 100,
+    "arm": "cards",
+    "checkpoint": "select",
+    "commit": "40633e6fd119a4f5616ef6e073c33f2e0e29cba3",
+    "condition": "random_opus1",
+    "final_eval": {
+     "ci95": [
+      0.9019315957497824,
+      0.9475419687129547
+     ],
+     "games": 500,
+     "win_rate": 0.928,
+     "wins": 464
+    },
+    "path": "/home/acbaraka/orca/workspaces/CrystalVision/ismcts-v2-121/crystalvision/simulation/learning/weights/phase1_cards_random_opus1_select.json",
+    "reveal": "forget",
+    "scored_with": "weights_avg",
+    "seed": 3,
+    "selection_win_rate": 0.89,
+    "sha256": "055215857232dfa4eca03804d7c01251f47d00ab4a67c4a6f0dd3678841e3708",
+    "source": "phase0-runs/phase1-pretraining/forget500/random_opus1-cards-seed3.select.weights.json (phase1.job --checkpoint_select: the checkpoint after 100 of 500 training games, selected on the checkpoint games, scored on the held-out final-eval games)",
+    "vector": "weights_avg"
+   },
+   "space": 520000000,
+   "splits": "k mod 5: 0-2 train, 3 validation, 4 test",
+   "sub_decisions": "heuristic (both seats)"
+  },
+  "extended_val_gain": 0.04471221076004933,
+  "feature_set": "extended",
+  "games": {
+   "aborted": 0,
+   "mean_steps": 78.1813,
+   "no_winner": 0,
+   "played": 10000,
+   "rows_per_split": {
+    "test": 156117,
+    "train": 469519,
+    "val": 156177
+   },
+   "seconds": 188.07932984799845
+  },
+  "method": "Newton-IRLS logistic regression, L2 0.0001 (weights only); extended set kept if validation log-loss gain >= 0.005",
+  "test": {
+   "accuracy": 0.826476296623686,
+   "base_rate": 0.49601260593016777,
+   "brier": 0.11832896536012703,
+   "ece": 0.0033331241908894247,
+   "log_loss": 0.3658287012736864,
+   "reliability": [
+    {
+     "bin": [
+      0.0,
+      0.1
+     ],
+     "mean_predicted": 0.03032888915799294,
+     "observed": 0.030559020297085838,
+     "rows": 35276
+    },
+    {
+     "bin": [
+      0.1,
+      0.2
+     ],
+     "mean_predicted": 0.14673625768335558,
+     "observed": 0.14033833690731476,
+     "rows": 12591
+    },
+    {
+     "bin": [
+      0.2,
+      0.3
+     ],
+     "mean_predicted": 0.24819476943890945,
+     "observed": 0.2504391957837205,
+     "rows": 10246
+    },
+    {
+     "bin": [
+      0.3,
+      0.4
+     ],
+     "mean_predicted": 0.3518758003849324,
+     "observed": 0.34313828116821943,
+     "rows": 9553
+    },
+    {
+     "bin": [
+      0.4,
+      0.5
+     ],
+     "mean_predicted": 0.4525900511403294,
+     "observed": 0.4404097685905058,
+     "rows": 10933
+    },
+    {
+     "bin": [
+      0.5,
+      0.6
+     ],
+     "mean_predicted": 0.5468273480923111,
+     "observed": 0.5437908496732026,
+     "rows": 10710
+    },
+    {
+     "bin": [
+      0.6,
+      0.7
+     ],
+     "mean_predicted": 0.6488704602569707,
+     "observed": 0.6488038277511962,
+     "rows": 9405
+    },
+    {
+     "bin": [
+      0.7,
+      0.8
+     ],
+     "mean_predicted": 0.75193149982242,
+     "observed": 0.7487355856767145,
+     "rows": 9886
+    },
+    {
+     "bin": [
+      0.8,
+      0.9
+     ],
+     "mean_predicted": 0.8530635262153412,
+     "observed": 0.8473510200790259,
+     "rows": 12401
+    },
+    {
+     "bin": [
+      0.9,
+      1.0
+     ],
+     "mean_predicted": 0.9693454007402453,
+     "observed": 0.9709534115502905,
+     "rows": 35116
+    }
+   ],
+   "rows": 156117
+  },
+  "test_constant": {
+   "accuracy": 0.49601260593016777,
+   "base_rate": 0.49601260593016777,
+   "brier": 0.25,
+   "ece": 0.0039873940698322285,
+   "log_loss": 0.6931471805599453,
+   "reliability": [
+    {
+     "bin": [
+      0.0,
+      0.1
+     ],
+     "rows": 0
+    },
+    {
+     "bin": [
+      0.1,
+      0.2
+     ],
+     "rows": 0
+    },
+    {
+     "bin": [
+      0.2,
+      0.3
+     ],
+     "rows": 0
+    },
+    {
+     "bin": [
+      0.3,
+      0.4
+     ],
+     "rows": 0
+    },
+    {
+     "bin": [
+      0.4,
+      0.5
+     ],
+     "rows": 0
+    },
+    {
+     "bin": [
+      0.5,
+      0.6
+     ],
+     "mean_predicted": 0.5,
+     "observed": 0.49601260593016777,
+     "rows": 156117
+    },
+    {
+     "bin": [
+      0.6,
+      0.7
+     ],
+     "rows": 0
+    },
+    {
+     "bin": [
+      0.7,
+      0.8
+     ],
+     "rows": 0
+    },
+    {
+     "bin": [
+      0.8,
+      0.9
+     ],
+     "rows": 0
+    },
+    {
+     "bin": [
+      0.9,
+      1.0
+     ],
+     "rows": 0
+    }
+   ],
+   "rows": 156117
+  },
+  "train": {
+   "accuracy": 0.8307736215147843,
+   "base_rate": 0.49442088605572937,
+   "brier": 0.11536909188811192,
+   "ece": 0.006280590226036586,
+   "log_loss": 0.35599938388047747,
+   "reliability": [
+    {
+     "bin": [
+      0.0,
+      0.1
+     ],
+     "mean_predicted": 0.03014673282171865,
+     "observed": 0.022304075815348167,
+     "rows": 108052
+    },
+    {
+     "bin": [
+      0.1,
+      0.2
+     ],
+     "mean_predicted": 0.14684598645231683,
+     "observed": 0.14046957975038413,
+     "rows": 37097
+    },
+    {
+     "bin": [
+      0.2,
+      0.3
+     ],
+     "mean_predicted": 0.24773761255243,
+     "observed": 0.24851524350006599,
+     "rows": 30308
+    },
+    {
+     "bin": [
+      0.3,
+      0.4
+     ],
+     "mean_predicted": 0.35182958282586985,
+     "observed": 0.3444987948390756,
+     "rows": 28212
+    },
+    {
+     "bin": [
+      0.4,
+      0.5
+     ],
+     "mean_predicted": 0.4529026881409294,
+     "observed": 0.43813619628105566,
+     "rows": 32321
+    },
+    {
+     "bin": [
+      0.5,
+      0.6
+     ],
+     "mean_predicted": 0.5464177394750954,
+     "observed": 0.5510922967586441,
+     "rows": 32363
+    },
+    {
+     "bin": [
+      0.6,
+      0.7
+     ],
+     "mean_predicted": 0.6483460228329284,
+     "observed": 0.6574162341559863,
+     "rows": 28323
+    },
+    {
+     "bin": [
+      0.7,
+      0.8
+     ],
+     "mean_predicted": 0.7527482659470557,
+     "observed": 0.7422805247225025,
+     "rows": 29730
+    },
+    {
+     "bin": [
+      0.8,
+      0.9
+     ],
+     "mean_predicted": 0.8532090252472377,
+     "observed": 0.8495212038303693,
+     "rows": 37281
+    },
+    {
+     "bin": [
+      0.9,
+      1.0
+     ],
+     "mean_predicted": 0.9695803368952824,
+     "observed": 0.9724185501549626,
+     "rows": 105832
+    }
+   ],
+   "rows": 469519
+  },
+  "val": {
+   "accuracy": 0.82632525916108,
+   "base_rate": 0.49570039122277926,
+   "brier": 0.116083445245164,
+   "ece": 0.00813205621842199,
+   "log_loss": 0.35648502258445597,
+   "reliability": [
+    {
+     "bin": [
+      0.0,
+      0.1
+     ],
+     "mean_predicted": 0.03046468030041319,
+     "observed": 0.023346947786731426,
+     "rows": 36236
+    },
+    {
+     "bin": [
+      0.1,
+      0.2
+     ],
+     "mean_predicted": 0.14599353999493686,
+     "observed": 0.14883870449248573,
+     "rows": 12443
+    },
+    {
+     "bin": [
+      0.2,
+      0.3
+     ],
+     "mean_predicted": 0.2479112620414828,
+     "observed": 0.25742773693221876,
+     "rows": 9929
+    },
+    {
+     "bin": [
+      0.3,
+      0.4
+     ],
+     "mean_predicted": 0.3515744989759279,
+     "observed": 0.35241855873642647,
+     "rows": 9117
+    },
+    {
+     "bin": [
+      0.4,
+      0.5
+     ],
+     "mean_predicted": 0.45264565934453815,
+     "observed": 0.4601151703955442,
+     "rows": 10593
+    },
+    {
+     "bin": [
+      0.5,
+      0.6
+     ],
+     "mean_predicted": 0.5468033140948836,
+     "observed": 0.5319109461966605,
+     "rows": 10780
+    },
+    {
+     "bin": [
+      0.6,
+      0.7
+     ],
+     "mean_predicted": 0.6475763109651678,
+     "observed": 0.6386814593556646,
+     "rows": 9374
+    },
+    {
+     "bin": [
+      0.7,
+      0.8
+     ],
+     "mean_predicted": 0.7528585099722163,
+     "observed": 0.7280675608544461,
+     "rows": 10065
+    },
+    {
+     "bin": [
+      0.8,
+      0.9
+     ],
+     "mean_predicted": 0.8527405449832881,
+     "observed": 0.8662077696020255,
+     "rows": 12639
+    },
+    {
+     "bin": [
+      0.9,
+      1.0
+     ],
+     "mean_predicted": 0.9698935034865026,
+     "observed": 0.9736578954887003,
+     "rows": 35001
+    }
+   ],
+   "rows": 156177
+  },
+  "value": "P(seat 0 wins) = (p(seat 0) + 1 - p(seat 1)) / 2"
+ },
+ "issue": 121,
+ "kind": "logistic_leaf_value",
+ "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+ "python": "3.12.3",
+ "pythonhashseed": "0",
+ "weights": [
+  -0.48819063756045494,
+  0.4881906375604492,
+  -2.9119418889889745,
+  2.1823044238165634,
+  4.116337660167835,
+  0.17956332492252627,
+  -0.8442744088006178,
+  -8.719720939231895e-15,
+  -3.3462628672384143,
+  3.3462628672384174,
+  5.707841077324172,
+  0.004541972182151052,
+  -0.004541972182172286
+ ]
+}
