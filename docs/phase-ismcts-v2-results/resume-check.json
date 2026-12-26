@@ -1,0 +1,538 @@
+{
+ "gaps": [
+  [
+   "A2_time",
+   "same_FFXIII",
+   35,
+   [
+    3,
+    "first",
+    13
+   ]
+  ],
+  [
+   "A2_time",
+   "same_FFX",
+   35,
+   [
+    3,
+    "first",
+    13
+   ]
+  ],
+  [
+   "A2_time",
+   "same_FFX",
+   36,
+   [
+    3,
+    "first",
+    13
+   ]
+  ]
+ ],
+ "done": 18847,
+ "frontier": 18849,
+ "sample": [
+  {
+   "arm": "A0",
+   "job": "random_opus1-seed34",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A0",
+   "job": "random_opus1-seed35",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A0",
+   "job": "random_opus1-seed36",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A0",
+   "job": "random_opus1-seed34",
+   "key": [
+    1,
+    "second",
+    2
+   ],
+   "match": true
+  },
+  {
+   "arm": "A0",
+   "job": "same_FFX-seed36",
+   "key": [
+    4,
+    "second",
+    5
+   ],
+   "match": true
+  },
+  {
+   "arm": "A1",
+   "job": "random_opus1-seed34",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A1",
+   "job": "random_opus1-seed35",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A1",
+   "job": "random_opus1-seed36",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A1",
+   "job": "starter_mix-seed34",
+   "key": [
+    4,
+    "first",
+    10
+   ],
+   "match": true
+  },
+  {
+   "arm": "A1",
+   "job": "same_FFVII-seed36",
+   "key": [
+    4,
+    "first",
+    4
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2",
+   "job": "random_opus1-seed34",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2",
+   "job": "random_opus1-seed35",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2",
+   "job": "random_opus1-seed36",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2",
+   "job": "same_FFX-seed34",
+   "key": [
+    4,
+    "first",
+    4
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2",
+   "job": "same_FFXIII-seed34",
+   "key": [
+    0,
+    "first",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2_time",
+   "job": "same_FFXIII-seed36",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2_time",
+   "job": "same_FFX-seed34",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2_time",
+   "job": "starter_mix-seed34",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2_time",
+   "job": "same_FFVII-seed34",
+   "key": [
+    4,
+    "second",
+    3
+   ],
+   "match": true
+  },
+  {
+   "arm": "A2_time",
+   "job": "same_FFXIII-seed34",
+   "key": [
+    2,
+    "second",
+    2
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3",
+   "job": "random_opus1-seed34",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3",
+   "job": "random_opus1-seed35",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3",
+   "job": "random_opus1-seed36",
+   "key": [
+    3,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3",
+   "job": "same_FFXIII-seed35",
+   "key": [
+    2,
+    "second",
+    11
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3",
+   "job": "random_opus1-seed35",
+   "key": [
+    2,
+    "second",
+    1
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3_time",
+   "job": "random_opus1-seed34",
+   "key": [
+    2,
+    "second",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3_time",
+   "job": "random_opus1-seed35",
+   "key": [
+    2,
+    "second",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3_time",
+   "job": "random_opus1-seed36",
+   "key": [
+    2,
+    "second",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3_time",
+   "job": "same_FFXIII-seed35",
+   "key": [
+    1,
+    "first",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A3_time",
+   "job": "same_FFVII-seed36",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_10",
+   "job": "random_opus1-seed34",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_10",
+   "job": "random_opus1-seed35",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_10",
+   "job": "random_opus1-seed36",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_10",
+   "job": "same_FFX-seed36",
+   "key": [
+    1,
+    "first",
+    8
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_10",
+   "job": "random_opus1-seed36",
+   "key": [
+    4,
+    "first",
+    5
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_100",
+   "job": "random_opus1-seed34",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_100",
+   "job": "random_opus1-seed35",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_100",
+   "job": "random_opus1-seed36",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_100",
+   "job": "random_opus1-seed34",
+   "key": [
+    3,
+    "second",
+    1
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_100",
+   "job": "same_FFXIII-seed35",
+   "key": [
+    1,
+    "second",
+    0
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_25",
+   "job": "random_opus1-seed34",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_25",
+   "job": "random_opus1-seed35",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_25",
+   "job": "random_opus1-seed36",
+   "key": [
+    4,
+    "second",
+    9
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_25",
+   "job": "same_FFXIII-seed34",
+   "key": [
+    2,
+    "first",
+    6
+   ],
+   "match": true
+  },
+  {
+   "arm": "A4_25",
+   "job": "same_FFX-seed35",
+   "key": [
+    4,
+    "first",
+    5
+   ],
+   "match": true
+  },
+  {
+   "arm": "snapshot_mirror",
+   "job": "random_opus1-seed34",
+   "key": [
+    2,
+    "second",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "snapshot_mirror",
+   "job": "random_opus1-seed35",
+   "key": [
+    2,
+    "second",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "snapshot_mirror",
+   "job": "random_opus1-seed36",
+   "key": [
+    2,
+    "second",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "snapshot_mirror",
+   "job": "starter_mix-seed34",
+   "key": [
+    1,
+    "first",
+    13
+   ],
+   "match": true
+  },
+  {
+   "arm": "snapshot_mirror",
+   "job": "same_FFXIII-seed36",
+   "key": [
+    3,
+    "second",
+    11
+   ],
+   "match": true
+  }
+ ]
+}

@@ -46,13 +46,16 @@ weights file or a changed iteration count is a new player.
 | `network_heur` | #122 distilled policy/value network, seed 25 (`distill_net_seed25.pt` + `.json` sidecar), raw argmax over legal actions, CPU, one thread, deterministic; needs `torch` | heuristic / heuristic | no (register-only) |
 | `network3_heur` / `network3_it2_heur` | #122 Stage 3 networks: iteration 1 seed 28 (`distill_net_stage3_seed28.pt`) and iteration 2 seed 31 (`distill_net_stage3_seed31.pt`), trained on guided-search ExIt + DAgger labels; raw argmax as `network_heur` | heuristic / heuristic | no (register-only) |
 | `guided50_heur` | #122 Stage 2 network-guided SO-ISMCTS (`guided` kind) with the seed-25 network: PUCT priors (c_puct 1.25), network leaf values, Gumbel root (m 16), 50 iterations, `reveal=forget`, `verify=True`; its search constants enter its version hash; needs `torch` | heuristic / heuristic | no (register-only) |
+| `ismcts50_v2_a1` / `ismcts50_v2_a2` / `ismcts50_v2_a3` | #121 arms A1 / A2 / A3 (`ismcts_v2` kind): SO-ISMCTS 50 iterations, c 0.7, `reveal=forget`, `verify=True`, `early_stop=True`, heuristic sub-decisions for both seats inside the simulations; rollouts uniform random (A1), the snapshot's ε-greedy linear policy with ε 0.1 (A2), or random cut after 20 steps and scored by the committed leaf evaluator (A3, `ismcts_v2_leaf_value.json`); the arm's search settings and the evaluator / rollout-weights SHA-256 enter the version hash ([phase-ismcts-v2-protocol.md](phase-ismcts-v2-protocol.md)); not yet rated on the held-out block (deferred, [results §7](phase-ismcts-v2-results.md#7-ladder-rows-120-held-out-block-deferred)) | heuristic / heuristic | no (register-only) |
 
 `random`, `bd_init`, `snapshot_det` and `snapshot_heur` also play a **mirror**
 (the player against itself) for calibration; ISMCTS rows do not (too costly).
 A `guided` row is a searching player like ISMCTS: it is costly (its pairings
 use `--search-games`), `verify` is on, and the table counts its searches.
 Adding the kind changed no other player's version hash (a test recomputes them
-with the pre-`guided` formula).
+with the pre-`guided` formula). The same holds for the
+`ismcts_v2` kind (#121): its rows are searching players too, and adding it
+changed no recorded version.
 
 **Information.** Every player decides through `choose_index(env, seat)` on its
 own seat's view, with `reveal=forget`. ISMCTS determinizes what its seat cannot

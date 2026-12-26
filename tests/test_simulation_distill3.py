@@ -354,7 +354,7 @@ def _version_before_guided(player) -> str:
 
 def test_guided_kind_leaves_every_other_players_version_unchanged():
     for player in ladder.REGISTRY.values():
-        if player.kind != "guided":
+        if player.kind not in ("guided", "ismcts_v2"):  # ismcts_v2: #121
             assert player.version == _version_before_guided(player), player.id
     guided = ladder.REGISTRY["guided50_heur"]
     assert guided.searching and guided.costly and guided.iterations == 50
