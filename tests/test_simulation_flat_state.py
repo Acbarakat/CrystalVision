@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("pettingzoo")
 pytest.importorskip("lupa")
 
-from crystalvision.simulation.engine import compiled  # noqa: E402
+from crystalvision.simulation.engine import compiled, state  # noqa: E402
 from crystalvision.simulation.engine.cards import load_card_database  # noqa: E402
 from crystalvision.simulation.engine.flat import blocks  # noqa: E402
 from crystalvision.simulation.engine.flat import declare  # noqa: E402
@@ -98,18 +98,27 @@ OTHER = {
     "str | None": "Fire",
     "list | None": [],
     "dict[str, int]": {"Fire": 3},
-    "Permanent | None": None,
 }
 
 
-def _other(field, permanent):
-    if field.name == "must_block_attacker":
+def _fields_of_a_permanent():
+    """Names and types from the source; the compiled class has no annotations."""
+    source = Path(state.__file__).read_text(encoding="utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.ClassDef) and node.name == "Permanent":
+            return {
+                item.target.id: ast.unparse(item.annotation)
+                for item in node.body
+                if isinstance(item, ast.AnnAssign)
+            }
+
+
+def _other(name, kind, permanent):
+    if name == "must_block_attacker":
         return permanent
-    if field.name == "damaged_by":
+    if name == "damaged_by":
         return [(permanent.entered_turn + 1, permanent)]
-    if field.type.startswith("list["):
-        return [(1, None, 1)]
-    return OTHER[field.type]
+    return [(1, None, 1)] if kind.startswith("list[") else OTHER[kind]
 
 
 def test_every_field_of_a_permanent_is_in_the_block(busy):
@@ -117,31 +126,31 @@ def test_every_field_of_a_permanent_is_in_the_block(busy):
     busy.state.turn = 1
     permanent, other = busy.state.players[0].forwards
     flags = []
-    for field in dataclasses.fields(Permanent):
-        if field.name == "card":
+    for name, kind in _fields_of_a_permanent().items():
+        if name == "card":
             continue
         ours = Bridge()
         before = ours.write(busy)[:]
-        old = getattr(permanent, field.name)
-        setattr(permanent, field.name, _other(field, other))
+        old = getattr(permanent, name)
+        setattr(permanent, name, _other(name, kind, other))
         after = ours.write(busy)
-        assert blocks.differences(before, after), field.name
+        assert blocks.differences(before, after), name
         row = at.S_PLAYERS + at.P_FIELD + at.F_FLAGS
         rare = at.RARE | at.MINOR | at.GRANTED
         if after[row] & rare:
-            flags.append(field.name)
+            flags.append(name)
         else:  # the value itself: it comes back
             game = clone(busy)
             theirs = Bridge()
             theirs.write(game)
             known = game.state.players[0].forwards
-            changed = getattr(known[0], field.name)
-            setattr(known[0], field.name, copy.copy(old))
-            if field.name == "damaged_by":
+            changed = getattr(known[0], name)
+            setattr(known[0], name, copy.copy(old))
+            if name == "damaged_by":
                 theirs.pairs = 0  # as if the core had added it
             theirs.read(game)
-            assert getattr(known[0], field.name) == changed, field.name
-        setattr(permanent, field.name, old)
+            assert getattr(known[0], name) == changed, name
+        setattr(permanent, name, old)
         assert blocks.differences(before, ours.write(busy)) == []
     assert len(flags) == 19
 
@@ -357,10 +366,21 @@ def test_the_shadow_check_notices_a_wrong_core():
 
 
 def test_the_shadow_check_notices_a_wrong_bridge(monkeypatch):
-    class Lazy(Bridge):
+    class Lazy:
+        """A bridge that does not read damage (compiled, it has no subclasses)."""
+
+        def __init__(self, like=None):
+            vars(self)["real"] = Bridge(like and like.real)
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+        def __setattr__(self, name, value):
+            setattr(self.real, name, value)
+
         def read(self, game):
             damage = [p.damage for p in game.state.players[0].forwards]
-            super().read(game)
+            self.real.read(game)
             for permanent, old in zip(game.state.players[0].forwards, damage):
                 permanent.damage = old
 

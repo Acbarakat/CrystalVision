@@ -1,6 +1,7 @@
 """The compiled engine: choosing, translating, and playing like Python (#128)."""
 
 import ast
+import importlib
 import json
 import subprocess
 import sys
@@ -303,6 +304,9 @@ def test_compiled_games_equal_python_games():
     assert results[0][:2] == [False, True] and results[1][:2] == [True, True]
     assert results[0][2:4] == results[1][2:4]
     assert results[1][3] == ["Attack(forward_index=1)"]
-    # What can be imported from a module does not depend on the engine.
+    # What can be imported from a module does not depend on the engine, but for
+    # names that are C constants and functions there.
+    flat = importlib.import_module(f"{compiled.PACKAGE}.engine.flat.layout")
+    in_c = {"annotations", "pointer", "identity", *vars(flat)}
     for name, known in results[0][4].items():
-        assert set(known) - set(results[1][4][name]) <= {"annotations"}, name
+        assert set(known) - set(results[1][4][name]) <= in_c, name
