@@ -1,6 +1,7 @@
 """The compiled engine: choosing, translating, and playing like Python (#128)."""
 
 import ast
+import importlib
 import json
 import subprocess
 import sys
@@ -131,6 +132,25 @@ class Game:
     assert "from package.engine._native import show_fields" in python
 
 
+def test_an_import_that_only_c_has_goes():
+    """``pointer`` comes from ``arrays.pxd``; ``cards`` is translated too."""
+    modules = {
+        "engine.flat.bridge": (
+            "from __future__ import annotations\n\nfrom ..cards import Card\n"
+            "from .arrays import pointer  # why\n",
+            "from ..cards cimport Card\nfrom .arrays cimport pointer\n",
+        ),
+        "engine.cards": (
+            "from __future__ import annotations\n\n\nclass Card:\n    pass\n",
+            "cdef class Card:\n    pass\n",
+        ),
+    }
+    bridge = translate.translate(modules)["engine.flat.bridge"]
+    python = bridge.python({}, "p")
+    assert "from ..cards import Card" in python and "arrays" not in python
+    assert python.splitlines()[3].strip() == "# why"
+
+
 def test_every_engine_module_translates():
     names = compiled.MODULES
     sources = {
@@ -220,7 +240,7 @@ def test_tuned_build_replaces_a_plain_one(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(build, "to_c", to_c)
     monkeypatch.setattr(build, "compile_c", compile_c)
     monkeypatch.setattr(build, "_train", train)
-    modules = len(compiled.MODULES) + len(compiled.HELPERS)
+    modules = len(compiled.EXTENSIONS)
 
     directory = build.build(jobs=1)
     assert compiled.is_built(directory) and not build.is_tuned(directory)
@@ -284,6 +304,9 @@ def test_compiled_games_equal_python_games():
     assert results[0][:2] == [False, True] and results[1][:2] == [True, True]
     assert results[0][2:4] == results[1][2:4]
     assert results[1][3] == ["Attack(forward_index=1)"]
-    # What can be imported from a module does not depend on the engine.
+    # What can be imported from a module does not depend on the engine, but for
+    # names that are C constants and functions there.
+    flat = importlib.import_module(f"{compiled.PACKAGE}.engine.flat.layout")
+    in_c = {"annotations", "pointer", "identity", *vars(flat)}
     for name, known in results[0][4].items():
-        assert set(known) - set(results[1][4][name]) <= {"annotations"}, name
+        assert set(known) - set(results[1][4][name]) <= in_c, name

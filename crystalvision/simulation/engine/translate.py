@@ -29,6 +29,7 @@ What :func:`write` changes:
 * a method that is not called but passed on (``selector = self.choose``)
   becomes ``getattr(self, "choose")``; Cython would forget ``self``;
 * an imported typed class stays a name of the module, which Cython would drop;
+* an import of a module that is only a ``.pxd`` in C goes (``flat/arrays.py``);
 * a dataclass gets a ``__repr__``; the one Cython writes fails in any thread
   but the one that imported the module;
 * ``object.__setattr__(x, "name", value)``, which sets an attribute past a
@@ -88,6 +89,8 @@ def merge(kinds) -> object:
 class World:
     """What the sources of all compiled modules say about their classes."""
 
+    #: their names, such as ``engine.rules``
+    modules: set[str] = field(default_factory=set)
     classes: set[str] = field(default_factory=set)
     typed: set[str] = field(default_factory=set)
     attributes: dict[tuple[str, str], object] = field(default_factory=dict)
@@ -1047,6 +1050,10 @@ class Module:
         """The rewritten ``.py``; ``functions``: C functions per module."""
         for node, module in self._loaded_imports():
             end = self._end(node)
+            if module not in self.world.modules and module in self._cimported():
+                # Only C has these names; the ``.pxd`` brings them.
+                self.edits.append((self._start(node), end, b""))
+                continue
             types = [
                 name.name
                 for name in node.names
@@ -1081,6 +1088,12 @@ class Module:
         # A typed class has no ``__dict__`` for slots to replace.
         text = text.replace("@dataclass(slots=True)\n", "@dataclass\n")
         return text + "\n\n" + "\n\n".join(self.lifted) + "\n"
+
+    def _cimported(self) -> set[str]:
+        """The modules of this package that the ``.pxd`` takes names from."""
+        found = re.findall(r"^from (\.+)(\S+) cimport", self.pxd, re.MULTILINE)
+        above = self.name.split(".")
+        return {".".join([*above[: -len(dots)], name]) for dots, name in found}
 
     def _loaded_imports(self) -> list[tuple[ast.ImportFrom, str]]:
         """The relative ``from ... import`` statements that run on import,
@@ -1141,7 +1154,7 @@ def _skipping_calls(trees: list[ast.Module]) -> set[str]:
 
 def translate(sources: dict[str, tuple[str, str]]) -> dict[str, Module]:
     """Translate modules, given as ``name -> (source, pxd)``."""
-    world = World()
+    world = World(modules=set(sources))
     trees = {name: ast.parse(source) for name, (source, _pxd) in sources.items()}
     for name, (_source, pxd) in sources.items():
         world.typed |= typed_classes(pxd)

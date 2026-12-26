@@ -57,11 +57,17 @@ MODULES = (
     "learning.guided",
     "learning.features",
     "learning.phase1_features",
+    "engine.flat.bridge",
 )
-#: Helpers that only exist compiled
-HELPERS = ("engine._native",)
+#: Modules in which every variable is a C ``int`` (``flat/declare.py``)
+NUMERIC = ("engine.flat.core",)
+#: Modules with a ``.pyx`` of their own; ``_native`` only exists compiled
+HELPERS = ("engine._native", "engine.flat.board")
+EXTENSIONS = (*MODULES, *NUMERIC, *HELPERS)
+#: What else the flat state is compiled from (``schema.py`` becomes C constants)
+FLAT_SOURCES = ("schema.py", "declare.py", "arrays.pxd")
 #: Change with anything in ``build.py`` that changes the machine code
-BUILD_VERSION = "1"
+BUILD_VERSION = "2"
 DIRECTIVES = {
     "language_level": "3",
     # ``x: int`` promises less than a C int: Lua hands the rules floats too.
@@ -80,8 +86,10 @@ def _path(name: str, suffix: str) -> Path:
 def source_files() -> list[Path]:
     """Every file the compiled modules are made from."""
     files = [_path(name, suffix) for name in MODULES for suffix in (".py", ".pxd")]
+    files += [_path(name, ".py") for name in NUMERIC]
     files += [_path(name, ".pyx") for name in HELPERS]
-    return [*files, ENGINE_DIR / "translate.py"]
+    flat = [ENGINE_DIR / "flat" / name for name in FLAT_SOURCES]
+    return [*files, *flat, ENGINE_DIR / "translate.py"]
 
 
 def digest() -> str:
@@ -114,7 +122,7 @@ def _extension(directory: Path, name: str) -> Path:
 
 
 def is_built(directory: Path) -> bool:
-    return all(_extension(directory, name).exists() for name in (*MODULES, *HELPERS))
+    return all(_extension(directory, name).exists() for name in EXTENSIONS)
 
 
 class _CompiledLoader(importlib.machinery.ExtensionFileLoader):
@@ -123,7 +131,7 @@ class _CompiledLoader(importlib.machinery.ExtensionFileLoader):
 
     def exec_module(self, module) -> None:
         name = module.__name__.removeprefix(f"{PACKAGE}.")
-        if name in MODULES:
+        if name != "engine._native":
             module.__file__ = str(_path(name, ".py"))
         super().exec_module(module)
 
@@ -133,7 +141,7 @@ class _CompiledFinder(importlib.abc.MetaPathFinder):
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
-        self.names = {f"{PACKAGE}.{name}": name for name in (*MODULES, *HELPERS)}
+        self.names = {f"{PACKAGE}.{name}": name for name in EXTENSIONS}
 
     def find_spec(self, fullname, path=None, target=None):
         name = self.names.get(fullname)

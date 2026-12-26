@@ -1,10 +1,10 @@
-"""Rules of the game on a block of numbers (phase 0 of the flat state).
+"""Rules of the game on a block of numbers.
 
-``S`` is a block (``blocks.py``) and ``T`` the printing table
+``S`` is a block (``bridge.py``) and ``T`` the printing table
 (``printings.py``); ``schema.py`` names their fields. ``out``, ``cp`` and ``who``
 are room for a result: legal actions, CP sources and attackers.
 
-This file is plain Python, and Cython compiles it as it is: ``build.py`` makes
+This file is plain Python, and Cython compiles it as it is: ``declare.py`` makes
 every parameter and variable a C ``int`` and the arrays C pointers. So it only
 adds, compares and moves numbers, and never makes an object. C does not check
 that a position is inside an array; the same games in Python do.
@@ -43,7 +43,7 @@ def read_sources(S, T, p, cp):
     backups = discards = 0
     for i in range(S[p + P_NFIELD + BACKUP]):
         f = p + P_FIELD + ZONE + i * F_SIZE
-        q = S[f + F_CARD] * Q_SIZE
+        q = (S[f + F_CARD] & PRINTING) * Q_SIZE
         if S[f + F_FLAGS] & DULL:
             made = 0
         elif T[q + Q_FLAGS] & ANY_CP:
@@ -53,7 +53,7 @@ def read_sources(S, T, p, cp):
         cp[3 + i] = made
         backups += made != 0
     for i in range(S[p + P_NHAND]):
-        made = T[(S[p + P_HAND + i] & CARD) * Q_SIZE + Q_CP]
+        made = T[(S[p + P_HAND + i] & PRINTING) * Q_SIZE + Q_CP]
         cp[3 + FIELD_MAX + i] = made
         discards += made != 0
     cp[0], cp[1], cp[2] = 1, backups, discards
@@ -105,7 +105,7 @@ def field_has(S, T, p, what):
     for z in range(3):
         for i in range(S[p + P_NFIELD + z]):
             f = p + P_FIELD + z * ZONE + i * F_SIZE
-            found |= T[S[f + F_CARD] * Q_SIZE + what]
+            found |= T[(S[f + F_CARD] & PRINTING) * Q_SIZE + what]
     return found
 
 
@@ -134,14 +134,14 @@ def find(S, uid):
 def is_forward(S, T, f):
     if S[f + F_FLAGS] & TEMPORARY_FORWARD:
         return True
-    return T[S[f + F_CARD] * Q_SIZE + Q_KIND] == FORWARD
+    return T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_KIND] == FORWARD
 
 
 def has_keyword(S, T, f, keyword, board):
     """1 or 0; ``LEFT_KEYWORD`` when a rule about keywords is on the board."""
     if S[f + F_SUPPRESSED] == S[S_TURN]:
         return 0
-    flags = T[S[f + F_CARD] * Q_SIZE + Q_FLAGS]
+    flags = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS]
     if S[f + F_FLAGS] & RARE or board & KEYWORD_RULE or flags & OWN_KEYWORD_RULE:
         return LEFT_KEYWORD
     return 1 if flags & keyword else 0
@@ -151,7 +151,7 @@ def own_power(S, T, f):
     """Power without what field abilities add."""
     power = S[f + F_OVERRIDE]
     if power == NONE:
-        power = T[S[f + F_CARD] * Q_SIZE + Q_POWER]
+        power = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_POWER]
     return power + S[f + F_BONUS]
 
 
@@ -181,7 +181,7 @@ def may_attack(S, T, f, board):
     if flags & RARE:
         return LEFT_RARE
     if S[f + F_ATTACKED] == S[S_TURN]:
-        if T[S[f + F_CARD] * Q_SIZE + Q_FLAGS] & LIMIT_RULE:
+        if T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS] & LIMIT_RULE:
             return LEFT_FIELD_RULE
         most = S[f + F_ATTACK_LIMIT]
         if S[f + F_ATTACKS] >= (most if most >= 1 else 1):
@@ -195,7 +195,7 @@ def parties(S, T, p, who, count, left, start, mask, shared, out, n):
     """Add every party of ``left`` more members that share an Element."""
     for i in range(start, count - left + 1):
         f = p + P_FIELD + who[i] * F_SIZE
-        both = shared & T[S[f + F_CARD] * Q_SIZE + Q_ELEMENTS]
+        both = shared & T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_ELEMENTS]
         if left == 1:
             if both:
                 out[n] = DO_PARTY | mask | 1 << who[i]
@@ -222,7 +222,7 @@ def attacks(S, T, p, mine, board, out, who, n):
         if may:
             out[n] = DO_ATTACK | i
             n += 1
-            flags = T[S[f + F_CARD] * Q_SIZE + Q_FLAGS]
+            flags = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS]
             if not flags & CANNOT_PARTY or S[f + F_SUPPRESSED] == S[S_TURN]:
                 who[count] = i
                 count += 1
@@ -269,7 +269,9 @@ def usable(S, T, seat, p, z, i, f, q, a, cp, board):
     if flags & (SPECIAL | SACRIFICE_BACKUP | DISCARD):
         hand, found = p + P_HAND, 0
         for x in range(S[p + P_NHAND] if flags & SPECIAL else 1):
-            if flags & SPECIAL and not share_name(T, (S[hand + x] & CARD) * Q_SIZE, q):
+            if flags & SPECIAL and not share_name(
+                T, (S[hand + x] & PRINTING) * Q_SIZE, q
+            ):
                 continue
             for y in range(S[p + P_NFIELD + BACKUP] if flags & SACRIFICE_BACKUP else 1):
                 if flags & OTHER_BACKUP and y == i and z == BACKUP:
@@ -278,7 +280,7 @@ def usable(S, T, seat, p, z, i, f, q, a, cp, board):
                     if flags & DISCARD:
                         name = T[a + A_NAME]
                         if name >= 0 and not has_name(
-                            T, (S[hand + k] & CARD) * Q_SIZE, name
+                            T, (S[hand + k] & PRINTING) * Q_SIZE, name
                         ):
                             continue
                         if flags & SPECIAL and x == k:
@@ -314,7 +316,9 @@ def name_free(S, T, p, q, mine):
     flags = T[q + Q_FLAGS]
     for z in range(3):
         for i in range(S[p + P_NFIELD + z]):
-            other = S[p + P_FIELD + z * ZONE + i * F_SIZE + F_CARD] * Q_SIZE
+            other = (
+                S[p + P_FIELD + z * ZONE + i * F_SIZE + F_CARD] & PRINTING
+            ) * Q_SIZE
             if not (T[other + Q_FLAGS] | flags) & GENERIC and share_name(T, q, other):
                 return 0
             if T[q + Q_LIGHT_DARK] >= 0 and T[other + Q_LIGHT_DARK] >= 0:
@@ -343,7 +347,7 @@ def legal(S, T, out, cp, who):
     n = unsure = 0
     cp[0] = 0
     for i in range(S[p + P_NHAND]):
-        q = (S[p + P_HAND + i] & CARD) * Q_SIZE
+        q = (S[p + P_HAND + i] & PRINTING) * Q_SIZE
         flags = T[q + Q_FLAGS]
         if T[q + Q_KIND] != SUMMON:
             if not (main and first) and not flags & BACK_ATTACK:
@@ -388,7 +392,7 @@ def legal(S, T, out, cp, who):
                 return LEFT_RARE
             if S[f + F_SUPPRESSED] == S[S_TURN]:
                 continue
-            q = S[f + F_CARD] * Q_SIZE
+            q = (S[f + F_CARD] & PRINTING) * Q_SIZE
             for j in range(T[q + Q_NABILITIES]):
                 may = usable(
                     S, T, seat, p, z, i, f, q, q + Q_ABILITIES + j * A_SIZE, cp, board
@@ -445,7 +449,7 @@ def take(S, count, cards, index):
 
 def enter(S, T, p, card, flags):
     """Put a new permanent on the field; returns where it is."""
-    z = T[card * Q_SIZE + Q_KIND]
+    z = T[(card & PRINTING) * Q_SIZE + Q_KIND]
     n = S[p + P_NFIELD + z]
     if n >= FIELD_MAX:
         S[S_OVERFLOW] = 1
@@ -487,7 +491,7 @@ def reacts(S, T, f, event):
     """Whether the permanent's own script reacts to what happens to it."""
     if S[f + F_FLAGS] & NO_AUTO or S[f + F_SUPPRESSED] == S[S_TURN]:
         return False
-    return T[S[f + F_CARD] * Q_SIZE + Q_EVENTS] & event != 0
+    return T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_EVENTS] & event != 0
 
 
 def anybody_reacts(S, T, event):
@@ -513,7 +517,7 @@ def settle(S, T, who):
             for z in range(3):
                 for i in range(S[p + P_NFIELD + z]):
                     f = p + P_FIELD + z * ZONE + i * F_SIZE
-                    q = S[f + F_CARD] * Q_SIZE
+                    q = (S[f + F_CARD] & PRINTING) * Q_SIZE
                     board |= T[q + Q_FLAGS]
                     damage = S[f + F_DAMAGE]
                     if damage <= 0:
@@ -774,7 +778,7 @@ def hit_player(S, T, who):
     card = take(S, p + P_NDECK, p + P_DECK, S[p + P_NDECK] - 1)
     put(S, p + P_NDAMAGE, p + P_DAMAGE, DAMAGE_MAX, card)
     damage = S[p + P_NDAMAGE]
-    if T[card * Q_SIZE + Q_FLAGS] & EX_BURST and (
+    if T[(card & PRINTING) * Q_SIZE + Q_FLAGS] & EX_BURST and (
         damage < S[S_DAMAGE_LIMIT] or S[S_EX_AT_LIMIT]
     ):
         return LEFT_EX_BURST
@@ -960,7 +964,7 @@ def attack_if_legal(S, T, who):
         may = may_attack(S, T, f, board)
         if may < 0:
             return may
-        shared &= T[S[f + F_CARD] * Q_SIZE + Q_ELEMENTS]
+        shared &= T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_ELEMENTS]
         if not may or not is_forward(S, T, f):
             legal_now = 0
     if party and (not shared or chosen >> S[p + P_NFIELD + FORWARD]):
@@ -1013,7 +1017,7 @@ def play_card(S, T, seat, code, cards):
     p = S_PLAYERS + seat * P_SIZE
     index, backups = code & 255, code >> 8 & 0xFFFF
     card = S[p + P_HAND + index] & CARD
-    q = card * Q_SIZE
+    q = (card & PRINTING) * Q_SIZE
     kind = T[q + Q_KIND]
     if kind == SUMMON:
         return LEFT_SUMMON
@@ -1040,7 +1044,10 @@ def play_card(S, T, seat, code, cards):
         for z in range(3):
             for i in range(S[p + P_NFIELD + z]):
                 g = p + P_FIELD + z * ZONE + i * F_SIZE
-                if g != f and T[S[g + F_CARD] * Q_SIZE + Q_LIGHT_DARK] >= 0:
+                if (
+                    g != f
+                    and T[(S[g + F_CARD] & PRINTING) * Q_SIZE + Q_LIGHT_DARK] >= 0
+                ):
                     return LEFT_LIMIT
     if reacts(S, T, f, ON_ENTER) or anybody_reacts(S, T, ON_ANY_ENTER):
         return LEFT_TRIGGER

@@ -25,8 +25,11 @@ from .compiled import (
     CACHE_SWITCH,
     C_FLAGS,
     DIRECTIVES,
+    ENGINE_DIR,
+    EXTENSIONS,
     HELPERS,
     MODULES,
+    NUMERIC,
     PACKAGE,
     ROOT,
     SWITCH,
@@ -35,6 +38,7 @@ from .compiled import (
     build_dir,
     is_built,
 )
+from .flat import declare
 from .translate import write
 
 #: Marks a build made with ``--tune``
@@ -58,19 +62,24 @@ def prepare(directory: Path) -> dict[str, Path]:
     own; returns the file Cython compiles for each module."""
     root = directory.joinpath(*PACKAGE.split("."))
     write(ROOT, MODULES, root, PACKAGE)
+    flat = root / "engine" / "flat"
+    (flat / "layout.pxd").write_text(declare.constants(), encoding="utf-8")
+    shutil.copy(ENGINE_DIR / "flat" / "arrays.pxd", flat)
+
+    def target(name: str, suffix: str) -> Path:
+        return root.joinpath(*name.split(".")).with_suffix(suffix)
+
+    for name in NUMERIC:
+        source = _path(name, ".py").read_text(encoding="utf-8")
+        target(name, ".pxd").write_text(declare.declarations(source), "utf-8")
+        target(name, ".py").write_text(declare.core(source), encoding="utf-8")
     for name in HELPERS:
-        text = _path(name, ".pyx").read_text(encoding="utf-8")
-        root.joinpath(*name.split(".")).with_suffix(".pyx").write_text(
-            text, encoding="utf-8"
-        )
+        shutil.copy(_path(name, ".pyx"), target(name, ".pyx"))
     folders = {path.parent for path in root.rglob("*.p*")} | {root, root.parent}
     for folder in folders:
         (folder / "__init__.py").touch()
     return {
-        name: root.joinpath(*name.split(".")).with_suffix(
-            ".pyx" if name in HELPERS else ".py"
-        )
-        for name in (*MODULES, *HELPERS)
+        name: target(name, ".pyx" if name in HELPERS else ".py") for name in EXTENSIONS
     }
 
 
@@ -105,8 +114,12 @@ def _train(directory: Path) -> None:
         CACHE_SWITCH: str(directory.parent),
         "PYTHONPATH": path,
     }
-    command = [sys.executable, "-m", f"{PACKAGE}.learning.bench", "exercise"]
-    _run(command, ROOT, environment)
+    for command in (
+        [f"{PACKAGE}.learning.bench", "exercise"],
+        # The flat state, which no game uses yet
+        [f"{PACKAGE}.engine.flat.shadow", "--games", "1", "--first", "1000"],
+    ):
+        _run([sys.executable, "-m", *command], ROOT, environment)
 
 
 def is_tuned(directory: Path) -> bool:
