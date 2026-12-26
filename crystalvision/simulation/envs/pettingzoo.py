@@ -672,6 +672,7 @@ class FFTCGAECEnv(AECEnv):
         if seed is not None:
             self.seed = seed
 
+        self.close()  # a renderer draws the one game it was made for
         selector_kwargs = {}
         if self.selectors is not None:
             if self.selectors.needs_reseed:
