@@ -490,6 +490,12 @@ SO-ISMCTS without a network, with better simulations. The modules live in
 
 The ladder has an `ismcts_v2` player kind (`ismcts50_v2_a1`, `_a2`, `_a3`).
 Protocol: [phase-ismcts-v2-protocol.md](phase-ismcts-v2-protocol.md).
+Results: [phase-ismcts-v2-results.md](phase-ismcts-v2-results.md). Against the
+snapshot, at n=300 per job (amended, so every claim is `PARTIAL`):
+- heuristic sub-decisions gave +18 points;
+- snapshot rollouts gave +12 points over A1;
+- truncated rollouts with the evaluator gave +15 points over A1, at a third of
+  A1's time per search.
 
 ### Visibility: reveal modes forget / persist / all (issue #19)
 

@@ -1,0 +1,34 @@
+{
+ "kept": {
+  "A0": 4500,
+  "A1": 4500,
+  "A2": 4500,
+  "A2_time": 4500,
+  "A3": 4500,
+  "A3_time": 4500,
+  "A4_10": 1500,
+  "A4_100": 1500,
+  "A4_25": 1500,
+  "snapshot_mirror": 4500
+ },
+ "excluded": {
+  "A0": 75,
+  "A1": 75,
+  "A2": 74,
+  "A2_time": 68,
+  "A3": 75,
+  "A3_time": 60,
+  "snapshot_mirror": 60
+ },
+ "unreadable": 5,
+ "excluded_safety": {
+  "aborted": 0,
+  "draw": 0,
+  "truncated": 0,
+  "crash": 0,
+  "overflow": 0,
+  "contamination": 0,
+  "known_kept": 0,
+  "unverified": 0
+ }
+}
