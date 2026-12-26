@@ -27,12 +27,20 @@ STABILIZATION (all opt-in; the defaults reproduce the original learner):
 from __future__ import annotations
 
 import json
+import math
 import random
 from pathlib import Path
 
 import numpy as np
 
 from .features import FEATURE_NAMES, FEATURE_SIZE, action_features, action_rows
+
+
+def best_indices(values: list[float]) -> list[int]:
+    """The positions of the highest values, equal ones up to rounding: for a few
+    numbers faster than ``np.flatnonzero(values >= values.max() - 1e-12)``."""
+    least = max(values) - 1e-12
+    return [index for index, value in enumerate(values) if value >= least]
 
 
 class LinearQAgent:
@@ -126,7 +134,8 @@ class LinearQAgent:
             self.last_q = float(self.last_features @ self.w)
             return 0
         phis, q = self.q_values(env, seat)
-        if not np.all(np.isfinite(q)):
+        values = q.tolist()
+        if not all(map(math.isfinite, values)):
             raise FloatingPointError(f"Non-finite Q-values: {q}")
         if self.training and self.rng.random() < self.current_epsilon():
             index = self.rng.randrange(len(actions))
@@ -134,13 +143,12 @@ class LinearQAgent:
             # Use averaged weights for evaluation if enabled
             if self.weight_average and self.w_avg is not None:
                 # Same features (the state has not changed), averaged weights.
-                q_avg = phis @ self.w_avg
-                best = np.flatnonzero(q_avg >= q_avg.max() - 1e-12)
+                best = best_indices((phis @ self.w_avg).tolist())
             else:
-                best = np.flatnonzero(q >= q.max() - 1e-12)
-            index = int(best[self.rng.randrange(len(best))])
+                best = best_indices(values)
+            index = best[self.rng.randrange(len(best))]
         self.last_features = phis[index]
-        self.last_q = float(q[index])
+        self.last_q = values[index]
         if self.training:
             self._episode.append(phis[index])
             # Apply weight averaging after each decision when training

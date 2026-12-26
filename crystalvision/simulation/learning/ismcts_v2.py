@@ -40,6 +40,7 @@ import numpy as np
 
 from ..envs.pettingzoo import first_player_of
 from .ismcts import ISMCTSPolicy
+from .linear_q import best_indices
 from .phase1_features import Phase1Featurizer
 from .policies import RandomPolicy, play_out
 
@@ -228,8 +229,8 @@ class EpsilonGreedyLinearPolicy:
             return self.rng.randrange(len(actions))
         feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
         q = feats.phis(actions) @ self.weights
-        best = np.flatnonzero(q >= q.max() - 1e-12)
-        return int(best[self.rng.randrange(len(best))])
+        best = best_indices(q.tolist())
+        return best[self.rng.randrange(len(best))]
 
     def observe_outcome(self, *_args, **_kwargs) -> None:
         return None
