@@ -23,7 +23,7 @@ from typing import Any
 
 from ..cards import Card
 from ..rules import Game
-from ..state import GameState, Permanent, PlayerState
+from ..state import PERMANENT, GameState, Permanent, PlayerState
 from .arrays import (
     common,
     copy_part,
@@ -75,6 +75,21 @@ def kept(old: Any, value: int) -> int | None:
     if value == NONE:
         return None
     return old if old == value else value
+
+
+def passing(keywords: dict, records: list, turn: int) -> bool:
+    """Whether these temporary keywords and effect records of a permanent all end
+    with this turn (``Game._finish_end_turn``)."""
+    for expires in keywords.values():
+        if expires > turn:
+            return False
+    for record in records:
+        if record.kind != "power" and (
+            record.duration == PERMANENT
+            or (record.expires_turn is not None and record.expires_turn > turn)
+        ):
+            return False
+    return True
 
 
 class Bridge:
@@ -217,7 +232,7 @@ class Bridge:
                 for item in zone:
                     permanent: Permanent = item
                     S[f + F_UID] = self.uid(permanent)
-                    self.write_permanent(S, permanent, f)
+                    self.write_permanent(S, permanent, f, state.turn)
                     f += F_SIZE
                 z += 1
         self.write_references(S, state)
@@ -266,7 +281,7 @@ class Bridge:
                             S[i] += SEEN << viewer
                         i += step
 
-    def write_permanent(self, S, permanent: Permanent, f) -> None:
+    def write_permanent(self, S, permanent: Permanent, f, turn) -> None:
         """A row, but for what refers to other permanents."""
         S[f + F_CARD] = self.code(permanent.card)
         S[f + F_ENTERED] = number(permanent.entered_turn)
@@ -304,8 +319,7 @@ class Bridge:
         if permanent.granted_triggers:
             flags |= GRANTED
         if (
-            permanent.temporary_keywords
-            or permanent.next_damage_reduction
+            permanent.next_damage_reduction
             or permanent.lost_keywords
             or permanent.granted_abilities
             or permanent.granted_uses_left
@@ -318,15 +332,22 @@ class Bridge:
         ):
             flags |= RARE
         if (
-            permanent.effect_records
-            or permanent.once_per_turn_used
-            or permanent.unselectable_elements
+            permanent.unselectable_elements
             or permanent.temporary_jobs
             or permanent.forward_restore_zone is not None
             or permanent.named_job is not None
             or permanent.named_job_turn is not None
         ):
             flags |= MINOR
+        # These are most of them, and most of these end with the turn.
+        keywords, records = permanent.temporary_keywords, permanent.effect_records
+        if keywords or records or permanent.once_per_turn_used:
+            if not flags & (RARE | MINOR) and passing(keywords, records, turn):
+                flags |= PASSING
+            if keywords:
+                flags |= RARE
+            if records or permanent.once_per_turn_used:
+                flags |= MINOR
         S[f + F_FLAGS] = flags
 
     def write_references(self, S, state: GameState) -> None:
@@ -516,6 +537,13 @@ class Bridge:
         p.state_trigger_pending = flags & TRIGGER_PENDING != 0
         p.auto_abilities_suppressed = flags & NO_AUTO != 0
         p.must_block_attacker = self.permanents.get(S[f + F_MUST_BLOCK])
+        if not flags & (RARE | MINOR):  # what was PASSING has ended
+            if p.temporary_keywords:
+                p.temporary_keywords = {}
+            if p.effect_records:
+                p.effect_records.clear()
+            if p.once_per_turn_used:
+                p.once_per_turn_used.clear()
 
     def read_dealt(self, S, B, state: GameState) -> None:
         """Who dealt damage to whom this turn. Usually there are more pairs than

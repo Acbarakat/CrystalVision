@@ -219,9 +219,10 @@ def layout() -> dict[str, int]:
         _numbered("TO_ATTACK TO_END_TURN NO_ATTACK"),
         # Flags of a permanent. RARE and MINOR: a field that the block does not
         # have is set, and the rules here do (RARE) or do not (MINOR) read it.
+        # PASSING: all that RARE and MINOR stand for ends with this turn.
         _bits(
             "DULL FROZEN TEMPORARY_FORWARD FORWARD_EXPIRES SKIPS_ACTIVATION "
-            "TRIGGER_PENDING NO_AUTO GRANTED RARE MINOR"
+            "TRIGGER_PENDING NO_AUTO GRANTED RARE MINOR PASSING"
         ),
         # Flags of a printing
         _bits(

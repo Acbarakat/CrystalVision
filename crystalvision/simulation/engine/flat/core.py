@@ -1149,8 +1149,13 @@ def clean_up(S, T):
         for z in range(3):
             for i in range(S[p + P_NFIELD + z]):
                 f = p + P_FIELD + z * ZONE + i * F_SIZE
-                if S[f + F_FLAGS] & (RARE | MINOR | GRANTED | FORWARD_EXPIRES):
+                flags = S[f + F_FLAGS]
+                if flags & (GRANTED | FORWARD_EXPIRES):
                     return LEFT_RARE
+                if flags & (RARE | MINOR):
+                    if not flags & PASSING:
+                        return LEFT_RARE
+                    S[f + F_FLAGS] = flags & ~(RARE | MINOR | PASSING)
                 S[f + F_DAMAGE] = S[f + F_BONUS] = 0
                 S[f + F_USED] = S[f + F_MUST_BLOCK] = NONE
                 if S[f + F_ATTACK_LIMIT] > 1:

@@ -35,6 +35,7 @@ from crystalvision.simulation.engine.replay import (  # noqa: E402
 )
 from crystalvision.simulation.engine.rules import IllegalAction  # noqa: E402
 from crystalvision.simulation.engine.state import (  # noqa: E402
+    AppliedEffect,
     Permanent,
     Phase,
     Step,
@@ -321,6 +322,58 @@ def test_effects_of_a_turn_end_after_the_discard_to_the_hand_limit():
     twin.apply(DiscardToHandLimit((0,)))
     assert game.turn_effects == [] and game.state.turn == 2
     assert state_digest(game) == state_digest(twin)
+
+
+@pytest.mark.parametrize(
+    "kind, expires, passes",
+    [
+        ("power", None, True),
+        ("keyword", 0, True),
+        ("keyword", 1, False),
+        ("other", None, True),
+    ],
+)
+def test_what_ends_with_the_turn_ends_on_the_block(kind, expires, passes):
+    env = _env()
+    game = env.game
+    turn = game.state.turn
+    _field(game, 0, "forwards", "1-001H")
+    changed = game.state.players[0].forwards[0]
+    changed.once_per_turn_used["x"] = turn
+    changed.temporary_keywords["Haste"] = turn + (expires or 0)
+    changed.effect_records.append(
+        AppliedEffect(
+            kind=kind, expires_turn=None if expires is None else turn + expires
+        )
+    )
+    bridge = Bridge()
+    bridge.write(game)
+    row = at.S_PLAYERS + at.P_FIELD
+    assert bool(bridge.block[row + at.F_FLAGS] & at.PASSING) == passes
+    ours, theirs = clone(env), clone(env)
+    theirs._block_play = None
+    counts = ours._block_play.counts = {}
+    while ours.game.state.turn == turn:
+        for one in (ours, theirs):
+            one.advance(len(one.legal_actions) - 1)
+        assert state_digest(ours.game) == state_digest(theirs.game)
+        for found in zip(*(_all_permanents(one.game) for one in (ours, theirs))):
+            assert found[0] == found[1]
+            assert found[0].effect_records == found[1].effect_records
+    left = {answer for _step, answer in counts if answer != at.DONE}
+    assert (at.LEFT_RARE in left) != passes, counts
+    left = ours.game.state.players[0].forwards[0]
+    assert bool(left.temporary_keywords) != passes
+    assert not left.once_per_turn_used
+
+
+def _all_permanents(game):
+    return [
+        permanent
+        for player in game.state.players
+        for zone in (player.forwards, player.backups, player.monsters)
+        for permanent in zone
+    ]
 
 
 def _field(game, seat, zone, *codes):

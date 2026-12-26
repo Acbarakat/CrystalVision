@@ -123,6 +123,8 @@ def _fields_of_a_permanent():
 def _other(name, kind, permanent):
     if name == "must_block_attacker":
         return permanent
+    if name == "effect_records":
+        return [state.AppliedEffect("keyword", expires_turn=3)]
     if name == "damaged_by":
         return [(permanent.entered_turn + 1, permanent)]
     return [(1, None, 1)] if kind.startswith("list[") else OTHER[kind]

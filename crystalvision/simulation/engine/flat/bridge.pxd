@@ -24,6 +24,7 @@ from .layout cimport *
 cpdef int number(object value) except? -1
 @cython.locals(known=long)
 cpdef object kept(object old, int value)
+cpdef bint passing(dict keywords, list records, object turn) except -1
 
 
 @cython.final
@@ -56,8 +57,8 @@ cdef class Bridge:
     cpdef object begin(self, Game game)
     @cython.locals(codes=dict, known=dict, seen=dict, last=list, reverse=bint, n=int, i=int, step=int, viewer=int)
     cdef object write_cards(self, int* S, object zone, int which, int count, int start, int most)
-    @cython.locals(flags=int)
-    cdef int write_permanent(self, int* S, Permanent permanent, int f) except -1
+    @cython.locals(flags=int, keywords=dict, records=list)
+    cdef int write_permanent(self, int* S, Permanent permanent, int f, object turn) except -1
     @cython.locals(permanent=Permanent, n=int, seat=int, z=int, p=int, f=int, _=int)
     cdef int write_references(self, int* S, GameState state) except -1
     @cython.locals(rules=GameRules, passed=int, intent=tuple)
