@@ -1,6 +1,6 @@
 # ISMCTS v2: heuristic sub-decisions, informed or truncated rollouts and a budget curve: pre-registered protocol (#121)
 
-**Status: pre-registered before any protocol game.** When this document was
+**Status: pre-registered before any protocol game; amended once during the run (§12: the analysis uses the complete n=300 subset, so every claim is at most `PARTIAL`).** When this document was
 committed, no game had been played on the held-out space of §4, and no ladder
 game with an ISMCTS v2 player. The document fixes the claims, gates, arms,
 budgets, T, ε, the leaf evaluator, seeds, sizes and analysis below.
@@ -519,3 +519,61 @@ Each claim gets one verdict, from `phase_ismcts_v2.verdict`:
   on non-protocol seeds. They were not looked at to choose any setting; the
   only output used was seconds per search.
 - **Throughput:** round 1 is the normal speed of this code. ISMCTS games take about 0.4 times as long as before #128 (A1 3.7–4.5 s per search in the pre-#128 timing pilot, 1.63 s now), as [speed.md](speed.md) reports.
+
+## 12. Amendment 1: analyze the complete n=300 subset (2026-12-25, during the run)
+
+**Decided by the owner at about 23:20 PST on 25 December, during the run,
+after the two disclosed interim looks. Committed before any subset analysis,
+replay or results document.**
+
+- **Why.** Other work is waiting for a formal #121 result and a merge. Finishing
+  n=500 needed about 17 more hours.
+- **The interim looks.** Both were made in my working session at the owner's
+  request:
+  - about 06:40 PST on 25 December, at 18,534 recorded games;
+  - about 21:57 PST on 25 December, at 34,729 recorded games.
+
+  Each computed per-arm win rates and game-level paired differences, and both
+  were reported in that session. This amendment was decided after them.
+
+### 12.1 What changes
+
+- **Games per job: 500 → 300.** The analysis uses exactly the games with
+  `g < 30` (`--games-per-order 30`): 5 opponent seeds × 2 seat orders × 30
+  games, the first 30 game indices of every block.
+  - **Full arms:** 4,500 games per full arm and for the control.
+  - **A4:** unchanged, 1,500 games per arm (`g < 10`).
+- **Completeness.** The run plays game index by game index, so this subset was
+  complete for every arm and job when the run was stopped (23:23 PST, 25
+  December).
+- **Excluded games.** Games recorded with `g ≥ 30` are excluded from every
+  analysis. Only their count and safety counters are reported.
+- **Mechanics.** The subset's game lines are copied unchanged into a new
+  output directory, and the raw run directory is kept intact. The registered
+  stages then run there with `--games-per-order 30`:
+  - `replay` under `PYTHONHASHSEED=0` and under `PYTHONHASHSEED=2`, on the
+    first recorded game of every (arm, job), as registered (`g = 0`);
+  - `analyze`.
+- **Power.** At n=300 the minimum detectable effect at 80% power is about 3.0
+  points (τ = 2) or 4.1 (τ = 4), against 2.6 and 3.7 at n=500.
+
+### 12.2 What does not change
+
+- Arms, settings, seeds, schedule and the opponent.
+- The analysis code (`355012f`).
+- The gate (§3), the mirror-only and equal-time rules (§5), and the 1.10 ratio
+  rule, which is now measured over the subset's games.
+
+### 12.3 Verdicts under the amendment
+
+Per §7, a deviation makes the affected claims `PARTIAL`. This amendment
+affects every claim.
+
+| Gate outcome on the subset | Reported verdict |
+| --- | --- |
+| Items 1–5 all hold | `PARTIAL (amended: n=300 after interim looks)` |
+| Item 1 or 2 fails, or a safety count is nonzero, or a replayed game differs | `FAIL`, as §7 |
+
+The runner's own gate output (its `PASS` / `PARTIAL` / `FAIL`) is reported
+next to the reported verdict.
+
