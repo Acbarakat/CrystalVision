@@ -5,8 +5,9 @@ Goal: every kind of game takes a tenth of the time of the original version
 
 **Status:** the owner accepted the plan and [its five recommendations](#decisions)
 on 25 December 2026. Phase 0 is done; [its result](#phase-0-result) is **go**.
-Phase 1 starts from `main` once PR #131 is merged. Nothing plays on the flat state
-yet.
+Phase 1 is done too, [in a simpler way than planned](#phase-1-result): a game can
+go to the block and back at any decision. No game uses the block yet; phase 2
+starts that.
 
 ## Summary
 
@@ -82,7 +83,9 @@ permanents and counters. The stack is in it too.
 - **One definition.** A schema file names every field. The offsets, the Cython
   types and the Python properties are generated from it.
 
-**Python objects become views.** `Permanent`, `PlayerState` and the zones keep
+**Python objects become views.** *Phase 1 measured this and
+[chose otherwise](#phase-1-result): the objects stay as they are, next to the
+block.* The plan was: `Permanent`, `PlayerState` and the zones keep
 their names and attributes, but read and write the block. Each permanent has one
 view per game, so `is` comparisons keep working. That matters because the UI, the
 LLM player and the tests use these objects: the tests alone create about 440
@@ -150,7 +153,7 @@ features, and nothing for Lua.
 | --- | --- | --- | --- | --- | --- |
 | today | PR #131 | 4.8–5.7x | 4.0–4.4x | 2.8x | – |
 | 0 | Schema, printing table, shadow check, **go/no-go measurement** | same | same | same | 2–3 h |
-| 1 | State moves into the block; objects become views | 5–6x | 4x | 2.8x | 4–6 h |
+| 1 | A game goes to the block and back (planned: objects become views) | same | same | same | 4–6 h |
 | 2 | Priority loop: legal actions, rule checks, trigger scan | 8–10x | 6–7x | 3.7x | 3–4 h |
 | 3 | Applying actions, payments, random generator, log, state digest | 15–20x | 11–15x | 7–8x | 5–8 h |
 | 4 | Card-script functions on the block | 17–28x | 14–22x | 7–10x | 4–6 h |
@@ -233,10 +236,63 @@ about 1 µs when the states differ. That does not matter for speed, and 15 to 25
 per live game is still possible, but only at the upper end.
 
 ```bash
-python -m crystalvision.simulation.engine.flat.build
+python -m crystalvision.simulation.engine.build
 python -m crystalvision.simulation.engine.flat.shadow --games 20
 python -m crystalvision.simulation.engine.flat.measure --games 8
 ```
+
+### Phase 1 result
+
+A game can now go to the block at any decision and come back after the block has
+played a move (`engine/flat/bridge.py`). Cards and permanents stay the same objects
+on the way, so `is` comparisons in the interface, the agents and the tests keep
+working. The core and the bridge are part of the engine's own build.
+`rules.py`, `abilities.py` and all other engine modules are unchanged.
+
+**The objects did not become views.** I measured three ways to connect the two:
+
+| Way | What it costs |
+| --- | --- |
+| Attributes that read the block (the plan) | Games on the Python engine take 16% to 24% longer, because a move reads about 250 fields and writes about 20 |
+| Objects that remember what changed | Copying a game takes twice as long in Python, and state, zones, copying and the translator all become more complicated |
+| **Write the whole state when it is needed** | Nothing for a game that does not use the block |
+
+The last one is also the simplest. It is only needed around a move that the block
+cannot play, and it is short next to such a move:
+
+| Mean time | Random | Snapshot |
+| --- | --- | --- |
+| Objects to block | 12.7 µs | 11.8 µs |
+| Block to objects | 8.7 µs | 8.1 µs |
+| A move that is left to the engine | 371 µs | 310 µs |
+
+Without a build, the way there and back takes 110 to 125 µs, next to 430 to 515 µs
+for a move that is left to the engine. The block saves about as much on a move it
+plays, so in Python the block may gain nothing before it can play most moves.
+Phase 2 has to measure that, and keep the Python engine on objects if it is so.
+
+**Exactness.** Every move was repeated on the block and read back into objects, and
+the game went on with these objects instead of the engine's. A whole game is then
+the same as on `main` only if nothing was lost on the way.
+
+| Check | Size | Different |
+| --- | --- | --- |
+| Whole games that go to the block and back, against `main` | 890 games, 454,428 moves, 195,712 of them followed by objects read back | **0** |
+| More games, compared move by move | 236,448 moves | **0** |
+| Traced games on both engines against `main` | 1,900 games | **0** |
+
+The first and last rows ran under `PYTHONHASHSEED` 0 and 2, half of the games each.
+So did the second, but for its ISMCTS10 games and 7,498 moves on the Python engine,
+which ran under 0. The full test suite passes on both engines.
+
+**Speed.** No kind of game is slower. What Cython compiles for the existing modules
+is the same text as on `main`, byte for byte.
+
+**What it changes for the next phases.** The block plays whole moves instead of
+single steps inside a move. So phase 2 can let games play on it right away, move by
+move, starting in the environment, which the freeze of `rules.py` allows. The moves
+it can play already are 48% (random) and 65% (snapshot) of all moves, and 32% and
+50% of the time for moves.
 
 ### Other kinds of games
 
@@ -264,9 +320,9 @@ output: 1 of 430 moves differed.
 | One process without a network | 132–181 MB | 58–71 MB | about 50–60 MB (**about 3x**) |
 | Extra worker in a pool (private) | 50–60 MB | 15–16 MB | about the same |
 
-- By phase, a live game's state, log and random generator (about 40 of the
-  103 KB) shrink in phases 1 and 3. Action objects and environment data go in
-  phases 2, 5 and 6.
+- A live game keeps its objects next to the block until nothing needs them, so its
+  state, log and random generator (about 40 of the 103 KB) shrink in phases 5 and
+  6. Action objects and environment data go in phases 2, 5 and 6.
 - A process cannot get 10x smaller while it uses Python (11 MB), numpy (14 MB),
   gymnasium (11 MB) and the card database (5 MB). A server that skips numpy and
   gymnasium could save about 25 MB of that.
@@ -291,7 +347,7 @@ output: 1 of 430 moves differed.
 | Applying actions gains less than assumed | Measured in phase 0, before the large work |
 | Rare rules (8% of points in the prototype) hide differences | Shadow check; anything not yet moved uses the old code |
 | A bug in raw memory access corrupts a game | Limits checked on every write; the same games in plain Python, which checks positions |
-| Views make the Python fallback slower in phases 1 and 2 | Measured per phase; the phase is not finished until that is fixed |
+| Going back to the objects costs more than it saves | Timed by `measure.py`; it only happens around a move that the block cannot play |
 | Rule or card changes at the same time cause conflicts | Short phases; see question 4 |
 | PR #130 (#121) also changes `ismcts.py` | Merge it before phase 5 |
 
@@ -315,17 +371,14 @@ These figures cover the engine only, not connections or storage.
 
 ## 5. PR #131
 
-**Merge it first, as the base.** The rewrite uses its translator, build, engine
-switch, cached builds and trace tools in every phase. It is also useful now:
-searches are about 5x faster than the original. Folding it into the rewrite would
-delay that and make one very large review.
+Merged first, as the base, on 26 December 2026. The rewrite uses its translator,
+build, engine switch, cached builds and trace tools in every phase. It was also
+useful at once: searches are about 5x faster than the original.
 
 Some of it is replaced later, mainly the compiled object classes. That is a small
 part.
 
-Still open on #131: the full-size before/after benchmarks. The current numbers
-come from small runs on a busy machine. They need the whole machine, so they can
-only run after the #121 experiment ends, around 14:30 PST on 26 December.
+Its full-size benchmarks are in [speed.md](speed.md).
 
 ## Decisions
 

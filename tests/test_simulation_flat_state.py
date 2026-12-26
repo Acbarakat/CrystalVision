@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("pettingzoo")
 pytest.importorskip("lupa")
 
-from crystalvision.simulation.engine import compiled, state  # noqa: E402
+from crystalvision.simulation.engine import state  # noqa: E402
 from crystalvision.simulation.engine.cards import load_card_database  # noqa: E402
 from crystalvision.simulation.engine.flat import blocks  # noqa: E402
 from crystalvision.simulation.engine.flat import declare  # noqa: E402
@@ -307,7 +307,7 @@ def test_what_a_block_cannot_say_is_refused(busy, change, said):
     assert blocks.differences(before, ours.write(busy)) == []
 
 
-@pytest.mark.skipif(compiled.active(), reason="C functions cannot be called one by one")
+@pytest.mark.python_engine  # C functions cannot be called one by one
 def test_an_overflow_is_reported_and_nothing_is_overwritten(game):
     from crystalvision.simulation.engine.flat import core
 
