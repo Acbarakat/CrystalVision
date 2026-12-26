@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from array import array
 
-from .. import rules
+from .. import cards, rules
 from ..cards import Card, card_info
+from ..scripting import get_registry
 from . import layout as at
 
 ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water", "Light", "Dark")
@@ -145,6 +146,10 @@ def _need(requirements) -> tuple[int, int, bool]:
     return (ELEMENTS.index(element) if element else 0), count, False
 
 
+class NotFlat(ValueError):
+    """The block has no way to say this."""
+
+
 class Printings:
     """The table for one script registry."""
 
@@ -152,6 +157,7 @@ class Printings:
         if not registry.power_grants_nonnegative:
             raise ValueError("core.py expects power grants that never lower power")
         self.registry = registry
+        self.epoch = cards._info_epoch  # changes when the scripts are read again
         self.table = array("i", bytes(4 * at.PRINTINGS_MAX * at.Q_SIZE))
         self.cards: list[Card | None] = [None]  # number 0 is no card
         self.abilities: list[tuple[str, ...]] = [()]
@@ -273,3 +279,19 @@ class Printings:
         name = ability.discard_cost_name
         row[at.A_NAME] = self._name(name.strip().lower()) if name else -1
         return row
+
+
+_table: Printings | None = None
+
+
+def current_printings() -> Printings:
+    """The table for the card scripts as they are now, shared by all games."""
+    global _table
+    registry = get_registry()
+    if (
+        _table is None
+        or _table.registry is not registry
+        or _table.epoch != cards._info_epoch
+    ):
+        _table = Printings(registry)
+    return _table

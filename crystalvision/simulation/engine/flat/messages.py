@@ -17,11 +17,11 @@ def lines(block: array, printings: Printings, names: tuple[str, str]) -> list[st
         entries.append(block[start : start + at.L_SIZE])
 
     def card(number: int) -> str:
-        found = printings.cards[number]
+        found = printings.cards[number & at.PRINTING]
         return f"{found.code} {found.name}"
 
     def code(number: int) -> str:
-        return printings.cards[number].code
+        return printings.cards[number & at.PRINTING].code
 
     def forward(number: int) -> str:
         return f"{card(number)} (Forward)"

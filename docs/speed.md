@@ -233,7 +233,8 @@ What to know when changing the engine:
   annotations, so a wrong annotation (`Permanent` for a value that can be a
   `Card`) raises `TypeError` in the compiled engine. The fields of the core
   classes are declared in the `.pxd` files next to the modules; a new field
-  needs a line there.
+  needs a line there. A new field of a permanent also needs a place in the flat
+  state (`engine/flat/bridge.py`); a test names the field that has none.
 - The compiled classes are fixed: their functions cannot be replaced and
   `Game` cannot be subclassed. Tests that do so carry
   `@pytest.mark.python_engine` and are skipped on the compiled engine.
