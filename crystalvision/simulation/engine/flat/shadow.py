@@ -30,6 +30,7 @@ import random
 import weakref
 from contextlib import contextmanager
 from dataclasses import replace
+from os.path import commonprefix
 
 from ...envs.pettingzoo import FFTCGAECEnv, SeededSelectors
 from .. import compiled
@@ -37,8 +38,9 @@ from ..abilities import ActivateAbility
 from ..actions import Payment, PlayCard
 from ..cards import Card, load_card_database
 from ..clone import clone
+from ..digest import game_text
 from ..heuristics import HeuristicPaymentAgent
-from ..replay import _game_summary, state_digest
+from ..replay import state_digest
 from ..scripting import get_registry
 from . import layout as at
 from .blocks import differences, encode
@@ -115,9 +117,13 @@ class Shadow:
         ours, theirs = twin.game, env.game
         found = []
         if state_digest(ours) != state_digest(theirs):
-            a, b = _game_summary(ours, ""), _game_summary(theirs, "")
-            found += [f"{x!r} != {y!r}" for x, y in zip(a, b) if x != y]
-            found += [] if found else ["random numbers, or the log"]
+            a, b = game_text(ours, "", ""), game_text(theirs, "", "")
+            if a == b:
+                found.append("random numbers, or the log")
+            else:
+                start = len(commonprefix([a, b]))
+                start = max(start - 200, 0)
+                found.append(f"{a[start:][:400]} != {b[start:][:400]}")
         if ours.state.log != theirs.state.log:
             found.append(f"log: {ours.state.log[-5:]} != {theirs.state.log[-5:]}")
         if _seen(ours) != _seen(theirs):

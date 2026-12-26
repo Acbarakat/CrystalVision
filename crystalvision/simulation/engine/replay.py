@@ -41,9 +41,6 @@ import os
 import tempfile
 from collections import deque
 from dataclasses import dataclass
-from enum import Enum
-from functools import lru_cache
-from operator import attrgetter
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
 
@@ -59,6 +56,7 @@ from .actions import (
     PlayCard,
 )
 from .cards import Card, deck_cards, load_card_database
+from .digest import game_text, stable
 from .rules import Game, GameRules, IllegalAction
 from .state import Permanent
 
@@ -272,202 +270,22 @@ def decode_choice(kind: str, args: tuple, record: dict) -> Any:
 # ----------------------------------------------------------------------
 # State digest
 # ----------------------------------------------------------------------
-_PLAIN = frozenset({type(None), bool, int, float, str})
-"""Exact types that :func:`_stable` returns unchanged (nearly every value)."""
-
-
-@lru_cache(maxsize=None)
-def _field_names(cls: type) -> tuple[str, ...]:
-    return tuple(f.name for f in dataclasses.fields(cls))
-
-
-def _stable(value: Any) -> Any:
-    """A repr-stable summary of a value (identities become card codes)."""
-    if type(value) in _PLAIN:
-        return value
-    if isinstance(value, Enum):
-        return value.value
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, Card):
-        return ("card", value.code)
-    if isinstance(value, Permanent):
-        return ("permanent", value.card.code)
-    if isinstance(value, (list, tuple)):
-        return tuple(_stable(item) for item in value)
-    if isinstance(value, (set, frozenset)):
-        return tuple(sorted((_stable(item) for item in value), key=repr))
-    if isinstance(value, dict):
-        return tuple(
-            sorted(((repr(key), _stable(item)) for key, item in value.items()))
-        )
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return (
-            type(value).__name__,
-            tuple(
-                [_stable(getattr(value, name)) for name in _field_names(type(value))]
-            ),
-        )
-    return type(value).__name__
-
-
-_PERMANENT_FIELDS = tuple(name for name in _field_names(Permanent) if name != "card")
-_permanent_values = attrgetter(*_PERMANENT_FIELDS)
-# Fields that hold a list or dict, nearly always empty, and the others.
-_CONTAINER_FIELDS = tuple(
-    field.name
-    for field in dataclasses.fields(Permanent)
-    if field.default_factory is not dataclasses.MISSING
-)
-_SCALAR_FIELDS = tuple(n for n in _PERMANENT_FIELDS if n not in _CONTAINER_FIELDS)
-_permanent_containers = attrgetter(*_CONTAINER_FIELDS)
-_permanent_scalars = attrgetter(*_SCALAR_FIELDS)
-_WRITTEN_ONCE = _PLAIN - {float}  # 0.0 and -0.0 are equal
-
-
-def _permanent_summary(permanent: Permanent) -> tuple:
-    return (
-        permanent.card.code,
-        tuple(
-            [
-                (
-                    name,
-                    # Nearly every other value is a list or dict with nothing in it.
-                    (
-                        value
-                        if type(value) in _PLAIN
-                        else (_stable(value) if value else ())
-                    ),
-                )
-                for name, value in zip(_PERMANENT_FIELDS, _permanent_values(permanent))
-            ]
-        ),
-    )
-
-
-def _written_permanent(permanent: Permanent) -> Any:
-    """:func:`_permanent_summary`, or its text when that is already known.
-
-    Few permanents change between two digests. The types are part of what is
-    looked up, because equal values can be written differently (1 and True).
-    """
-    if any(_permanent_containers(permanent)):
-        return _permanent_summary(permanent)
-    values = _permanent_scalars(permanent)
-    types = tuple(map(type, values))
-    if not _WRITTEN_ONCE.issuperset(types):
-        return _permanent_summary(permanent)
-    return _permanent_text(permanent.card.code, values, types)
-
-
-@lru_cache(maxsize=512)  # one text is 1 to 2 KB
-def _permanent_text(code: str, values: tuple, _types: tuple) -> _Written:
-    scalars = dict(zip(_SCALAR_FIELDS, values))
-    pairs = tuple([(name, scalars.get(name, ())) for name in _PERMANENT_FIELDS])
-    return _Written(repr((code, pairs)))
-
-
-def _codes(cards: Iterable[Card]) -> tuple[str, ...]:
-    return tuple([card.code for card in cards])
-
-
-def _game_summary(game: Game, rng_state: Any = None) -> tuple:
-    """Everything a digest covers but the log. ``rng_state`` stands in for
-    the random generator's state (:class:`StateHasher`)."""
-    state = game.state
-    players = tuple(
-        (
-            player.name,
-            _codes(player.deck),
-            _codes(player.hand),
-            _codes(player.break_zone),
-            _codes(player.damage_zone),
-            _codes(player.removed_from_game),
-            tuple([_written_permanent(p) for p in player.forwards]),
-            tuple([_written_permanent(p) for p in player.backups]),
-            tuple([_written_permanent(p) for p in player.monsters]),
-        )
-        for player in state.players
-    )
-    resolver = game.ability_resolver
-    return (
-        players,
-        state.turn,
-        state.turn_player,
-        _stable(state.phase),
-        _stable(state.step),
-        _stable(state.attacker),
-        _stable(state.blocker),
-        _stable(state.party),
-        state.response_player,
-        _stable(state.response_passed),
-        tuple(
-            (
-                item.kind,
-                item.controller,
-                item.label,
-                _stable(item.card),
-                _stable(item.source),
-                _stable(item.targets),
-                item.special,
-            )
-            for item in state.stack
-        ),
-        _stable(state.intent),
-        state.hand_discard_pending,
-        state.winner,
-        state.draw,
-        # (version, 625 integers, None): already as stable as it gets.
-        game.rng.getstate() if rng_state is None else rng_state,
-        tuple(game._mulligans),
-        game._started,
-        _stable(game.delayed_break_watches),
-        tuple(
-            (turn, controller) for turn, controller, *_rest in game.end_of_turn_effects
-        ),
-        _stable(game.rule_process_leavers),
-        _stable(game.cast_history),
-        _stable(game.turn_effects),
-        _stable(game.rules),
-        tuple(
-            (
-                item.definition.id,
-                item.controller,
-                _stable(item.source),
-                type(item.event).__name__,
-                _stable(item.target),
-            )
-            for item in resolver.stack
-        ),
-    )
-
-
-class _Written:
-    """A value whose ``repr`` was worked out before."""
-
-    __slots__ = ("text",)
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-    def __repr__(self) -> str:
-        return self.text
-
-
 class StateHasher:
     """State digests for one game that only ever grows its log.
 
     The log is hashed incrementally (each digest covers every log line so
     far), so digesting every revision of a long game stays cheap. So does
-    the random generator's state, by far the longest value of the summary:
-    it is written out again only after the game drew from it.
+    the random generator's state, by far the longest value of the text
+    (``digest.py``): it is written out again only after the game drew from it.
     """
 
     def __init__(self) -> None:
         self._log = hashlib.sha256()
         self._seen = 0
         self._rng_state: tuple | None = None
-        self._rng_text = _Written("")
+        self._rng_text = ""
+        self._rules: GameRules | None = None
+        self._rules_text = ""
 
     def digest(self, game: Game) -> str:
         log = game.state.log
@@ -480,9 +298,12 @@ class StateHasher:
         rng_state = game.rng.getstate()
         if rng_state != self._rng_state:
             self._rng_state = rng_state
-            self._rng_text = _Written(repr(rng_state))
-        summary = _game_summary(game, self._rng_text)
-        whole = hashlib.sha256(repr(summary).encode("utf-8"))
+            self._rng_text = repr(rng_state)
+        if game.rules is not self._rules:
+            self._rules = game.rules
+            self._rules_text = repr(stable(game.rules))
+        text = game_text(game, self._rng_text, self._rules_text)
+        whole = hashlib.sha256(text.encode("utf-8"))
         whole.update(self._log.digest())
         return whole.hexdigest()
 

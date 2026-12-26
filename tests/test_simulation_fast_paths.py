@@ -8,11 +8,14 @@ games against another checkout; these tests need only this one.
 """
 
 import copy
+import dataclasses
 import gc
+import hashlib
 import itertools
 import json
 import pickle
 import random
+from enum import Enum
 from types import SimpleNamespace
 
 import numpy as np
@@ -27,9 +30,10 @@ from crystalvision.simulation.decks import (  # noqa: E402
     load_deck_codes,
 )
 from crystalvision.simulation.engine import clone as clone_module  # noqa: E402
-from crystalvision.simulation.engine import memory, replay, rules  # noqa: E402
+from crystalvision.simulation.engine import digest, memory, replay, rules  # noqa: E402
 from crystalvision.simulation.engine.actions import PartyAttack, Payment  # noqa: E402
 from crystalvision.simulation.engine.cards import (  # noqa: E402
+    Card,
     card_info,
     load_card_database,
 )
@@ -41,6 +45,7 @@ from crystalvision.simulation.engine.clone import (  # noqa: E402
 from crystalvision.simulation.engine.rules import Phase  # noqa: E402
 from crystalvision.simulation.engine.scripting import get_registry  # noqa: E402
 from crystalvision.simulation.engine.state import (  # noqa: E402
+    AppliedEffect,
     FieldIndex,
     Permanent,
     field_index,
@@ -352,31 +357,159 @@ def test_spaces_are_built_on_first_use():
 # ----------------------------------------------------------------------
 # Digests
 # ----------------------------------------------------------------------
-def test_digests_match_the_plain_formula(monkeypatch):
-    """Field by field through ``_stable`` / ``_freeze``, no shortcuts."""
-
-    def summary(permanent):
+def _plain(value):
+    """``digest.stable`` without its shortcuts."""
+    if isinstance(value, Enum):
+        return value.value
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, Card):
+        return ("card", value.code)
+    if isinstance(value, Permanent):
+        return ("permanent", value.card.code)
+    if isinstance(value, (list, tuple)):
+        return tuple(_plain(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted((_plain(item) for item in value), key=repr))
+    if isinstance(value, dict):
+        return tuple(sorted((repr(key), _plain(item)) for key, item in value.items()))
+    if dataclasses.is_dataclass(value):
+        fields = dataclasses.fields(value)
         return (
-            permanent.card.code,
+            type(value).__name__,
+            tuple(_plain(getattr(value, field.name)) for field in fields),
+        )
+    return type(value).__name__
+
+
+def _plain_permanent(permanent):
+    names = [field.name for field in dataclasses.fields(Permanent)]
+    return (
+        permanent.card.code,
+        tuple(
+            (name, _plain(getattr(permanent, name))) for name in names if name != "card"
+        ),
+    )
+
+
+def _plain_text(game):
+    """What a digest hashes, as the tuple that it is the text of. Recorded games
+    hold such digests, so this must never change."""
+
+    def codes(cards):
+        return tuple(card.code for card in cards)
+
+    def zone(permanents):
+        return tuple(_plain_permanent(permanent) for permanent in permanents)
+
+    state = game.state
+    return repr(
+        (
             tuple(
-                (name, replay._stable(getattr(permanent, name)))
-                for name in replay._field_names(Permanent)
-                if name != "card"
+                (
+                    player.name,
+                    codes(player.deck),
+                    codes(player.hand),
+                    codes(player.break_zone),
+                    codes(player.damage_zone),
+                    codes(player.removed_from_game),
+                    zone(player.forwards),
+                    zone(player.backups),
+                    zone(player.monsters),
+                )
+                for player in state.players
+            ),
+            state.turn,
+            state.turn_player,
+            _plain(state.phase),
+            _plain(state.step),
+            _plain(state.attacker),
+            _plain(state.blocker),
+            _plain(state.party),
+            state.response_player,
+            _plain(state.response_passed),
+            tuple(
+                (
+                    item.kind,
+                    item.controller,
+                    item.label,
+                    _plain(item.card),
+                    _plain(item.source),
+                    _plain(item.targets),
+                    item.special,
+                )
+                for item in state.stack
+            ),
+            _plain(state.intent),
+            state.hand_discard_pending,
+            state.winner,
+            state.draw,
+            game.rng.getstate(),
+            tuple(game._mulligans),
+            game._started,
+            _plain(game.delayed_break_watches),
+            tuple(entry[:2] for entry in game.end_of_turn_effects),
+            _plain(game.rule_process_leavers),
+            _plain(game.cast_history),
+            _plain(game.turn_effects),
+            _plain(game.rules),
+            tuple(
+                (
+                    item.definition.id,
+                    item.controller,
+                    _plain(item.source),
+                    type(item.event).__name__,
+                    _plain(item.target),
+                )
+                for item in game.ability_resolver.stack
             ),
         )
+    )
 
+
+def test_digests_match_the_plain_formula(monkeypatch):
     hasher = replay.StateHasher()
 
     def check(env):
-        fast = hasher.digest(env.game), fingerprint(env.game)
+        game = env.game
+        log = hashlib.sha256("".join(f"{line}\n" for line in game.state.log).encode())
+        whole = hashlib.sha256(_plain_text(game).encode())
+        whole.update(log.digest())
+        assert hasher.digest(game) == whole.hexdigest() == replay.state_digest(game)
+        fast = fingerprint(game)
         with monkeypatch.context() as patch:
-            patch.setattr(replay, "_written_permanent", summary)
-            patch.setattr(replay, "_PLAIN", frozenset())
             patch.setattr(clone_module, "_PLAIN", frozenset())
-            slow = replay.StateHasher().digest(env.game), fingerprint(env.game)
-        assert fast == slow
+            assert fast == fingerprint(game)
 
     _play(*_env(TEST_SPACE + 60), check, limit=120)
+
+
+def test_a_digest_covers_rare_values():
+    """Those that ordinary games do not have, or hardly ever."""
+    env, _policies = _env(TEST_SPACE + 61)
+    game = env.game
+    player = game.state.players[0]
+    permanent = Permanent(player.deck[0])
+    player.forwards.append(permanent)
+    player.name = "A 'quoted\" name \\ é"
+    for change in (
+        {"temporary_keywords": {"Haste": 3, "Brave": 1}},
+        {"damaged_by": [(2, permanent)], "power_bonus": 0.5},
+        {"effect_records": [AppliedEffect("power", 1000, source_name="It's")]},
+        {"granted_triggers": [("attack", print, 3, player.deck[1])]},
+        {"must_block_attacker": permanent, "dull": True},
+    ):
+        for name, value in change.items():
+            setattr(permanent, name, value)
+        game.cast_history.append((1, 0, player.deck[2]))
+        game.state.party = [permanent]
+        game.rng.random()
+        found = digest.game_text(
+            game,
+            repr(game.rng.getstate()),
+            repr(digest.stable(game.rules)),
+        )
+        assert found == _plain_text(game)
 
 
 def test_known_text_of_a_permanent_is_only_used_for_the_same_values():
@@ -387,8 +520,8 @@ def test_known_text_of_a_permanent_is_only_used_for_the_same_values():
             permanent = Permanent(card, power_bonus=value, dull=bool(value))
             for given in ({}, {"Haste": 3}):
                 permanent.temporary_keywords = given
-                assert repr(replay._written_permanent(permanent)) == repr(
-                    replay._permanent_summary(permanent)
+                assert digest.permanent_text(permanent) == repr(
+                    _plain_permanent(permanent)
                 )
 
 

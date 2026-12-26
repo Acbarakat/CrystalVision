@@ -50,6 +50,7 @@ MODULES = (
     "engine.scripting",
     "engine.agents",
     "engine.heuristics",
+    "engine.digest",
     "envs.pettingzoo",
     "learning.policies",
     "learning.ismcts",
