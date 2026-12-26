@@ -100,9 +100,11 @@ def _as_bool(value: object) -> bool:
 def _categories(*values: object) -> tuple[str, ...]:
     result: list[str] = []
     for value in values:
-        text = str(value or "").strip()
-        if text and text.lower() not in ("none", "nan") and text not in result:
-            result.append(sys.intern(text))
+        # A multi-category row joins them: "DFF &middot; IX" (CR 5.2.2.2).
+        for part in str(value or "").replace("&middot;", "·").split("·"):
+            text = part.strip()
+            if text and text.lower() not in ("none", "nan") and text not in result:
+                result.append(sys.intern(text))
     return tuple(result)
 
 
@@ -425,6 +427,18 @@ def _build_database(
     printings = dict(standalone)
     for code, card in paired.items():
         printings.setdefault(code, card)
+    # Printings are one card, so a category on any of their rows belongs to all
+    # of them (some originals' rows lack a category their reprint row has).
+    categories: dict[str, tuple[str, ...]] = {}
+    for code, card in printings.items():
+        original = reprints.canonical_code(code)
+        categories[original] = _categories(
+            *categories.get(original, ()), *card.categories
+        )
+    for code, card in printings.items():
+        merged = categories[reprints.canonical_code(code)]
+        if card.categories != merged:
+            printings[code] = replace(card, categories=merged)
     cards: list[Card] = []
     for code, card in printings.items():
         original = reprints.canonical_code(code)
