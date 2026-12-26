@@ -10,6 +10,8 @@ from __future__ import annotations
 from array import array
 from operator import is_
 
+from . import layout
+
 identity = id
 
 
@@ -17,12 +19,37 @@ def pointer(block: array) -> array:
     return block
 
 
-def copy_block(to: array, block: array) -> None:
+def copy_part(to: array, block: array, start: int, count: int) -> None:
+    to[start : start + count] = block[start : start + count]
+
+
+def copy_state(to: array, block: array) -> None:
+    """Copy a block; what lies beyond the end of a zone need not be the same."""
     to[:] = block
 
 
-def copy_part(to: array, block: array, start: int, count: int) -> None:
-    to[start : start + count] = block[start : start + count]
+def copy_player(to: array, block: array, p: int) -> None:
+    """The part of a block at ``p``, as :func:`copy_state`."""
+    copy_part(to, block, p, layout.P_SIZE)
+
+
+def same_player(a: array, b: array, p: int) -> bool:
+    """Whether a player has the same in both blocks. False also if it is only what
+    lies beyond the end of a zone that differs."""
+    return equal(a, b, p, layout.P_SIZE)
+
+
+def common(ours: list | None, theirs: list, last: bool) -> int:
+    """How many objects at the start of two lists, or at their end, are the same."""
+    if ours is None:
+        return 0
+    pairs = zip(reversed(ours), reversed(theirs)) if last else zip(ours, theirs)
+    count = 0
+    for a, b in pairs:
+        if a is not b:
+            break
+        count += 1
+    return count
 
 
 def equal(a: array, b: array, start: int, count: int) -> bool:

@@ -547,6 +547,12 @@ def _object_copier(cls: type, slots: tuple[str, ...], has_dict: bool):
     return copy_slotted_object
 
 
+def copy_attributes(value: Any, memo: dict) -> Any:
+    """A copy of an object whose whole state is its ``__dict__``, for a
+    ``clone_for`` method that has something to do before."""
+    return _object_copier(type(value), (), True)(value, memo)
+
+
 def _typed_attributes(cls: type) -> tuple[str, ...]:
     """The C attributes of a typed class of the compiled engine; none for any
     other class (attributes in ``__dict__`` or ``__slots__``)."""

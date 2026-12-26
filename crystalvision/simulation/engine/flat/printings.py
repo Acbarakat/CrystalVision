@@ -9,6 +9,7 @@ all games of the process.
 from __future__ import annotations
 
 from array import array
+from functools import lru_cache
 
 from .. import cards, rules
 from ..abilities import ActivateAbility
@@ -145,9 +146,10 @@ def _order(values) -> int:
     )
 
 
-def _need(requirements) -> tuple[int, int, bool]:
+@lru_cache(maxsize=None)
+def need(requirements: tuple[str, ...]) -> tuple[int, int, bool]:
     """The Element and count of CP a cost needs, and whether it needs more."""
-    single = rules._single_element_need(tuple(requirements))
+    single = rules._single_element_need(requirements)
     if single is None:
         return 0, 0, True
     element, count = single
@@ -198,7 +200,7 @@ class Printings:
         info, text = card_info(card, self.registry), card.text or ""
         if not self.registry.power_grants_nonnegative:
             raise ValueError("core.py expects power grants that never lower power")
-        element, count, odd = _need(info.requirements)
+        element, count, odd = need(tuple(info.requirements))
         flags, events = 0, 0
         for key in info.keys:
             if key.startswith("@"):
@@ -245,6 +247,7 @@ class Printings:
         row[at.Q_KIND] = KINDS[card.card_type]
         row[at.Q_POWER] = int(card.power or 0)
         row[at.Q_COST] = info.base_cost
+        row[at.Q_PRICE] = int(card.cost)
         row[at.Q_NEED] = element
         row[at.Q_COUNT] = count
         row[at.Q_LIGHT_DARK] = (
@@ -263,7 +266,7 @@ class Printings:
         return row
 
     def _ability(self, ability) -> list[int]:
-        element, count, odd = _need(ability.cp_cost)
+        element, count, odd = need(tuple(ability.cp_cost))
         row = [0] * at.A_SIZE
         row[at.A_FLAGS] = _bits(
             (

@@ -5,7 +5,18 @@ cimport cython
 from ..cards cimport Card
 from ..rules cimport Game, GameRules
 from ..state cimport GameState, Permanent, PlayerState
-from .arrays cimport copy_block, copy_part, equal, identity, pointer, refill, same
+from .arrays cimport (
+    common,
+    copy_part,
+    copy_player,
+    copy_state,
+    equal,
+    identity,
+    pointer,
+    refill,
+    same,
+    same_player,
+)
 from .layout cimport *
 
 
@@ -13,6 +24,7 @@ from .layout cimport *
 cpdef int number(object value) except? -1
 @cython.locals(known=long)
 cpdef object kept(object old, int value)
+cpdef bint passing(dict keywords, list records, object turn) except -1
 
 
 @cython.final
@@ -34,16 +46,19 @@ cdef class Bridge:
     cpdef int code(self, Card card) except -1
     cdef int uid(self, Permanent permanent) except? -1
     cdef int remember(self, int uid, Permanent permanent) except -1
+    @cython.locals(S=cython.p_int, seat=int, z=int, p=int, f=int, _=int)
+    cpdef object meet(self)
+    cpdef object renew_printings(self)
     @cython.locals(known=int, permanent=Permanent, S=cython.p_int)
     cpdef object forget(self)
     @cython.locals(state=GameState, player=PlayerState, permanent=Permanent, S=cython.p_int, seat=int, p=int, w=int, z=int, f=int)
-    cpdef object write(self, Game game)
+    cpdef object write(self, Game game, bint renew=*)
     @cython.locals(S=cython.p_int, B=cython.p_int)
     cpdef object begin(self, Game game)
-    @cython.locals(codes=dict, known=dict, seen=dict, last=list, reverse=bint, n=int, i=int, step=int, first=int, viewer=int)
+    @cython.locals(codes=dict, known=dict, seen=dict, last=list, reverse=bint, n=int, i=int, step=int, viewer=int)
     cdef object write_cards(self, int* S, object zone, int which, int count, int start, int most)
-    @cython.locals(flags=int)
-    cdef int write_permanent(self, int* S, Permanent permanent, int f) except -1
+    @cython.locals(flags=int, keywords=dict, records=list)
+    cdef int write_permanent(self, int* S, Permanent permanent, int f, object turn) except -1
     @cython.locals(permanent=Permanent, n=int, seat=int, z=int, p=int, f=int, _=int)
     cdef int write_references(self, int* S, GameState state) except -1
     @cython.locals(rules=GameRules, passed=int, intent=tuple)

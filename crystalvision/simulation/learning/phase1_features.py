@@ -106,18 +106,30 @@ class Phase1Featurizer:
     def phis(self, actions) -> np.ndarray:
         """phi(s, a) of every action, one per row."""
         out = np.zeros((len(actions), PHASE1_FEATURE_SIZE), dtype=np.float64)
-        out[:, :HAND_START] = action_rows(self.game, self.seat, actions, self.base)
-        hand = self.hand_values
-        mine, theirs = self.deck
-        for row, action in enumerate(actions):
-            out[row, DECK_START] = mine
-            out[row, DECK_START + 1] = theirs
-            for slot, value in hand.items():
-                out[row, HAND_START + slot] = value
-            if isinstance(action, (PlayCard, DiscardOne)):
-                slot = self.hand_slots[action.hand_index]
-                if slot is not None:
-                    out[row, HAND_START + slot] = hand[slot] - 1.0 / 3.0
-            elif isinstance(action, ATTACK_ACTIONS):
-                out[row, DECK_START + 2] = self.summons
+        rows = action_rows(self.game, self.seat, actions, self.base)
+        _fill(out, rows, actions, self)
         return out
+
+
+def _fill(out, rows: list, actions, featurizer: Phase1Featurizer) -> None:
+    """Write the features that are not 0 into ``out``."""
+    hand = featurizer.hand_values
+    mine, theirs = featurizer.deck
+    row = 0
+    for action, phi in zip(actions, rows):
+        column = 0
+        for value in phi:
+            if value:
+                out[row, column] = value
+            column += 1
+        out[row, DECK_START] = mine
+        out[row, DECK_START + 1] = theirs
+        for slot, value in hand.items():
+            out[row, HAND_START + slot] = value
+        if isinstance(action, (PlayCard, DiscardOne)):
+            slot = featurizer.hand_slots[action.hand_index]
+            if slot is not None:
+                out[row, HAND_START + slot] = hand[slot] - 1.0 / 3.0
+        elif isinstance(action, ATTACK_ACTIONS):
+            out[row, DECK_START + 2] = featurizer.summons
+        row += 1

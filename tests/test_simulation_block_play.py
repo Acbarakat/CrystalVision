@@ -3,6 +3,7 @@
 import copy
 import dataclasses
 import pickle
+import random
 
 import pytest
 
@@ -15,21 +16,27 @@ from crystalvision.simulation.engine.actions import (  # noqa: E402
     Attack,
     Block,
     DiscardToHandLimit,
+    PartyAttack,
     Pass,
     PlayCard,
 )
+from crystalvision.simulation.engine.agents import RandomAgent  # noqa: E402
 from crystalvision.simulation.engine.cards import load_card_database  # noqa: E402
 from crystalvision.simulation.engine.clone import clone, fingerprint  # noqa: E402
 from crystalvision.simulation.engine.flat import core, play, shadow  # noqa: E402
 from crystalvision.simulation.engine.flat import layout as at  # noqa: E402
 from crystalvision.simulation.engine.flat.bridge import Bridge  # noqa: E402
 from crystalvision.simulation.engine.flat.printings import NotFlat  # noqa: E402
+from crystalvision.simulation.engine.heuristics import (  # noqa: E402
+    HeuristicPaymentAgent,
+)
 from crystalvision.simulation.engine.replay import (  # noqa: E402
     GameRecorder,
     state_digest,
 )
 from crystalvision.simulation.engine.rules import IllegalAction  # noqa: E402
 from crystalvision.simulation.engine.state import (  # noqa: E402
+    AppliedEffect,
     Permanent,
     Phase,
     Step,
@@ -105,6 +112,25 @@ def test_searches_are_the_same_as_without_the_block(monkeypatch):
     assert found["on"] == found["off"]
 
 
+def test_a_simulation_changes_nothing_of_the_game():
+    env = _env()
+    _play(env, 60)
+    policy = ismcts.ISMCTSPolicy(iterations=2, seed=3)
+
+    def everything():
+        kept = {k: v for k, v in vars(env).items() if k not in ("_game", "_block_play")}
+        return pickle.dumps((fingerprint(env.game), kept))
+
+    before = everything()
+    sim = policy._simulation_env(env, 0, random.Random(5))
+    assert sim.game.rng is not env.game.rng
+    assert sim.payment_agent is not env.payment_agent
+    assert sim._cumulative_rewards is not env._cumulative_rewards
+    policy._rollout(sim, random.Random(6), 0)
+    assert sim.over
+    assert everything() == before
+
+
 @pytest.mark.parametrize("workload", ["random", "snapshot"])
 def test_every_move_is_the_engines(workload):
     """Also: most steps are played on the block, so this checks something."""
@@ -112,9 +138,101 @@ def test_every_move_is_the_engines(workload):
     checked = shadow.Shadow()
     shadow.play(checked, [workload], 1)
     assert checked.moves > 200 and not checked.failures
+    assert checked.played_out == (5 if workload == "random" else 0)
     for step in range(len(play.STEPS) + 1):  # payments too
         total = sum(n for (what, _), n in checked.steps.items() if what == step)
         assert checked.steps[step, at.DONE] > 0.75 * total > 0
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_random_moves_are_those_of_random_policies(silent):
+    """Whole games at once and one move at a time, with cards of all sets."""
+    for index in range(8):
+        env = shadow.any_env(index)
+        moves = clone(env)
+        ends = []
+        for each, limit in ((env, 5000), (moves, 0)):
+            each.simulate() if silent else each.play_trusted()
+            policies = [RandomPolicy(index), RandomPolicy(-index)]
+            steps = 0
+            while not each.over:
+                before = steps
+                if limit:
+                    rngs = [policy.rng for policy in policies]
+                    steps = each.random_moves(*rngs, steps, limit)
+                if steps == before:
+                    seat = each.decision_player
+                    each.advance(policies[seat].choose_index(each, seat))
+                    steps += 1
+            if silent:
+                each.game.state.log = []
+            draws = [policy.rng.random() for policy in policies]
+            ends.append((steps, each.winner, state_digest(each.game), draws))
+        assert ends[0] == ends[1]
+
+
+def test_random_moves_stop_at_the_limit():
+    ends = []
+    for at_once in (True, False):
+        env = _env()
+        env.play_trusted()
+        policies = [RandomPolicy(5), RandomPolicy(6)]
+        steps = 0
+        for limit in range(3, 90, 3):
+            while steps < limit:
+                before = steps
+                if at_once:
+                    steps = env.random_moves(
+                        policies[0].rng, policies[1].rng, steps, limit
+                    )
+                    assert before <= steps <= limit
+                if steps == before:
+                    seat = env.decision_player
+                    env.advance(policies[seat].choose_index(env, seat))
+                    steps += 1
+        ends.append((state_digest(env.game), env.legal_actions))
+    assert ends[0] == ends[1]
+
+
+# ----------------------------------------------------------------------
+# Objects that are only brought up to date when somebody asks for the game
+# ----------------------------------------------------------------------
+def test_the_facts_of_a_game_whose_objects_are_behind():
+    env, plain = _env(), _env()
+    env.play_trusted()
+    plain._block_play = None
+    policies = [[RandomPolicy(1), RandomPolicy(2)] for _ in range(2)]
+    behind = 0
+    while not plain.over:
+        for each, chosen in zip((env, plain), policies):
+            seat = each.decision_player
+            each.advance(chosen[seat].choose_index(each, seat))
+        behind += env._block_play.behind
+        assert (env.over, env.winner) == (plain.over, plain.winner)
+        assert env.decision_player == plain.decision_player
+        hand = plain.game.state.players[1].hand
+        assert [env.hand_card(1, i) for i in range(len(hand))] == list(hand)
+        if behind % 5 == 0:
+            assert state_digest(env.game) == state_digest(plain.game)
+            assert not env._block_play.behind
+    assert behind > 50
+    assert state_digest(env.game) == state_digest(plain.game)
+
+
+@pytest.mark.parametrize("copied", [clone, copy.deepcopy])
+def test_a_copy_of_an_environment_whose_game_is_behind(copied):
+    env, plain = _env(), _env()
+    env.play_trusted()
+    states = _play(plain, 40)
+    policies = [RandomPolicy(1), RandomPolicy(2)]
+    for _ in range(40):
+        seat = env.decision_player
+        env.advance(policies[seat].choose_index(env, seat))
+    assert env._block_play.behind
+    made = copied(env)
+    assert state_digest(made.game) == states[-1]
+    assert made.legal_actions == plain.legal_actions
+    assert _play(made, 40, 9) == _play(plain, 40, 9) == _play(env, 40, 9)
 
 
 # ----------------------------------------------------------------------
@@ -207,6 +325,58 @@ def test_effects_of_a_turn_end_after_the_discard_to_the_hand_limit():
     assert state_digest(game) == state_digest(twin)
 
 
+@pytest.mark.parametrize(
+    "kind, expires, passes",
+    [
+        ("power", None, True),
+        ("keyword", 0, True),
+        ("keyword", 1, False),
+        ("other", None, True),
+    ],
+)
+def test_what_ends_with_the_turn_ends_on_the_block(kind, expires, passes):
+    env = _env()
+    game = env.game
+    turn = game.state.turn
+    _field(game, 0, "forwards", "1-001H")
+    changed = game.state.players[0].forwards[0]
+    changed.once_per_turn_used["x"] = turn
+    changed.temporary_keywords["Haste"] = turn + (expires or 0)
+    changed.effect_records.append(
+        AppliedEffect(
+            kind=kind, expires_turn=None if expires is None else turn + expires
+        )
+    )
+    bridge = Bridge()
+    bridge.write(game)
+    row = at.S_PLAYERS + at.P_FIELD
+    assert bool(bridge.block[row + at.F_FLAGS] & at.PASSING) == passes
+    ours, theirs = clone(env), clone(env)
+    theirs._block_play = None
+    counts = ours._block_play.counts = {}
+    while ours.game.state.turn == turn:
+        for one in (ours, theirs):
+            one.advance(len(one.legal_actions) - 1)
+        assert state_digest(ours.game) == state_digest(theirs.game)
+        for found in zip(*(_all_permanents(one.game) for one in (ours, theirs))):
+            assert found[0] == found[1]
+            assert found[0].effect_records == found[1].effect_records
+    left = {answer for _step, answer in counts if answer != at.DONE}
+    assert (at.LEFT_RARE in left) != passes, counts
+    left = ours.game.state.players[0].forwards[0]
+    assert bool(left.temporary_keywords) != passes
+    assert not left.once_per_turn_used
+
+
+def _all_permanents(game):
+    return [
+        permanent
+        for player in game.state.players
+        for zone in (player.forwards, player.backups, player.monsters)
+        for permanent in zone
+    ]
+
+
 def _field(game, seat, zone, *codes):
     """Permanents from an earlier turn, instead of those in ``zone``."""
     cards = load_card_database()
@@ -224,7 +394,7 @@ def _both(env, action):
     twin.apply(action)
     assert state_digest(game) == state_digest(twin)
     assert game.legal_actions() == twin.legal_actions()
-    actions = game.take_settled_actions()
+    actions = env._block_play.actions()
     assert actions is None or actions == twin.legal_actions()
     return twin.legal_actions()
 
@@ -240,6 +410,49 @@ def test_a_backup_with_the_elements_of_the_other_field_pays_for_abilities():
     abilities = [a for a in _both(env, Attack(0)) if isinstance(a, ActivateAbility)]
     assert [a.source.zone for a in abilities] == ["forwards"]
     assert set(env._block_play.counts) == {(step, at.DONE) for step in range(4)}
+
+
+@pytest.mark.parametrize("count", [9, 11, 12, 14])
+def test_more_parties_than_there_is_room_for(count):
+    """The engine then lists the actions."""
+    env = _env()
+    game = env.game
+    _field(game, 0, "forwards", *["1-016C"] * count)
+    game.state.players[0].hand.extend(game.state.players[0].deck[:30])
+    actions = _both(env, RandomAgent(1).choose_payment(game, PlayCard(0, None)))
+    while game.decision_player == 1:
+        actions = _both(env, Pass())
+    parties = sum(type(action) is PartyAttack for action in actions)
+    able = sum(type(action) is Attack for action in actions)
+    assert able >= count - 1  # the card may dull one
+    assert parties == 2**able - able - 1
+    counts = env._block_play.counts
+    assert ((3, at.LEFT_OVERFLOW) in counts) == (parties > at.OUT_MAX - at.OUT_REST)
+
+
+@pytest.mark.parametrize("agent", [RandomAgent, HeuristicPaymentAgent])
+def test_a_backup_with_the_elements_of_the_other_field_pays_for_cards(agent):
+    """The block does not know its Elements, so the agent has to look itself."""
+    env = _env()
+    game = env.game
+    _field(game, 0, "backups", "1-103C", "1-099C")
+    _field(game, 1, "forwards", "1-069C", "1-096C")
+    cards = load_card_database()
+    game.state.players[0].hand[:] = [cards.get(c) for c in ("1-092C", "1-099C")]
+    env.play_trusted()
+    player, seat = env._block_play, game.decision_player
+    player.bridge.write(game)
+    seen = []
+    for dull in (False, True):
+        game.state.players[0].backups[0].dull = dull
+        player.bridge.write(game)
+        agents = agent(3), agent(3)
+        alone = player.choose_payment(game, seat, at.DO_PLAY, agents[0])
+        seen.append(alone)
+        paid = player.pay(game, PlayCard(0), agent(3)).payment
+        chosen = agents[1].choose_payment(game, PlayCard(0)).payment
+        assert (paid.backups, paid.discards) == (chosen.backups, chosen.discards)
+    assert seen == [False, True]
 
 
 def test_a_party_member_that_left_still_protects_the_others():
@@ -377,7 +590,7 @@ def test_the_shadow_check_notices_a_wrong_core(monkeypatch):
     enter = core.enter
     monkeypatch.setattr(core, "enter", lambda S, T, p, c, f: enter(S, T, p, c, at.DULL))
     bench.warm_up()
-    with pytest.raises(shadow.Different, match="PlayCard"):
+    with pytest.raises(shadow.Different, match=r"Different: .*'dull', True"):
         shadow.play(shadow.Shadow(), ["random"], 1)
 
 
@@ -386,8 +599,8 @@ def test_the_shadow_check_notices_a_wrong_payment(monkeypatch):
     """The payments are all there, but in another order."""
     pick = core.pick_backups
 
-    def reverse(S, T, p, q, index, total, left, *rest):
-        return pick(S, T, p, q, index, total, S[p + at.P_NFIELD + 1] - left, *rest)
+    def reverse(S, T, p, left, *rest):
+        return pick(S, T, p, S[p + at.P_NFIELD + 1] - left, *rest)
 
     calls = []
 
@@ -402,7 +615,7 @@ def test_the_shadow_check_notices_a_wrong_payment(monkeypatch):
 
     monkeypatch.setattr(core, "pick_backups", once)
     bench.warm_up()
-    with pytest.raises(shadow.Different, match="payments for PlayCard"):
+    with pytest.raises(shadow.Different, match="payments for|played out"):
         shadow.play(shadow.Shadow(), ["random"], 2)
 
 

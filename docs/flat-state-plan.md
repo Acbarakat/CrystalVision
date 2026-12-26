@@ -8,7 +8,9 @@ on 25 December 2026. Phase 0 is done; [its result](#phase-0-result) is **go**.
 Phase 1 is done too, [in a simpler way than planned](#phase-1-result): a game can
 go to the block and back at any decision. With [phase 2](#phase-2-result), games of
 the environment play on the block when the engine is compiled. The plain Python
-engine stays on its objects, because the block makes it slower.
+engine stays on its objects, because the block makes it slower. With
+[phase 3](#phase-3-result), agents and simulations choose, pay and play on the block
+too, and searches and random games pass 10x. Next is phase 4, the card scripts.
 
 ## Summary
 
@@ -395,9 +397,94 @@ python -m crystalvision.simulation.engine.flat.shadow --workloads any --games 20
 CRYSTALVISION_BLOCK_PLAY=off python -m crystalvision.simulation.learning.bench time
 ```
 
+### Phase 3 result
+
+What surrounds a move now runs on the block as well. `rules.py` and `abilities.py` are
+unchanged.
+
+- **Random moves.** The rollouts of a search, and games of two random policies,
+  choose, pay and play on the block. They draw the same random numbers as before.
+- **Objects on demand.** A game's objects are brought up to date when somebody asks
+  the environment for `env.game`, not after every move. A rollout never asks.
+- **Payments.** The block now also finds those of the heuristic agent, for abilities,
+  and for cards whose cost the board changes.
+- **End of turn.** Effects that end with the turn end on the block. They were behind
+  nine of ten turns that the engine had to finish.
+- **Copies.** Those between block and objects only take what is in use. Those for a
+  simulation leave out what it never reads.
+- **Log and state digest.** Both are written by compiled code.
+- **Snapshot players** no longer value a move that is the only legal one, or count
+  cards for a report that nobody gets. A game with a logger still records both.
+
+| Steps played on the block | Random, phase 2 | Now | Snapshot, phase 2 | Now |
+| --- | --- | --- | --- | --- |
+| The action itself | 86% | 87% | 90% | 90% |
+| Passes | 85% | 87% | 88% | 90% |
+| Payments (now also for abilities and the heuristic agent) | 92% | over 99% | 96% | over 99% |
+
+**Speed, compiled.** Time per game against `main` (phase 2) and the original, all on
+the same games, with tuned builds and a core for each process. Random and snapshot
+games are medians of five runs of 150 games. The others are medians of three runs of 5
+games (ISMCTS10: 10, network: 150), and one run for the original.
+
+| Players | Original | `main` | Now | Than `main` | Than the original |
+| --- | --- | --- | --- | --- | --- |
+| ISMCTS10 v snapshot | 20.2 s | 2.53 s | 1.91 s | **1.33x** | **10.6x** |
+| ISMCTS50 v snapshot | 108 s | 12.5 s | 9.43 s | **1.32x** | **11.5x** |
+| ISMCTS50, heuristic sub-decisions | 136 s | 17.9 s | 11.7 s | **1.53x** | **11.7x** |
+| ISMCTS50 v2, arm A2 | | 11.1 s | 8.97 s | **1.24x** | |
+| ISMCTS50 v2, arm A3 | | 4.36 s | 3.39 s | **1.29x** | |
+| random v random | 124 ms | 17.9 ms | 11.5 ms | **1.56x** | **10.8x** |
+| random, heuristic sub-decisions | 133 ms | 20.9 ms | 12.8 ms | **1.63x** | **10.4x** |
+| snapshot v snapshot | 73.7 ms | 19.2 ms | 10.9 ms | **1.76x** | **6.8x** |
+| snapshot, heuristic sub-decisions | 70.6 ms | 19.9 ms | 11.7 ms | **1.70x** | **6.0x** |
+| network v snapshot | 224 ms | 107 ms | 99.5 ms | 1.08x | 2.3x |
+| guided ISMCTS50 v snapshot | 17.2 s | 7.15 s | 6.57 s | 1.09x | 2.6x |
+
+Other runs of the same comparison gave 9.5x to 10.8x for random games, 6.0x to 6.8x
+for snapshot games and 10.6x to 11.7x for searches.
+
+Searches and random games are now past 10x. That is still less than the plan expected
+of this phase (15x to 20x for searches, 11x to 15x for random and 7x to 8x for snapshot
+games). It counted on everything that applies an action. But a step with a card script
+is still played by the engine as a whole, with its payment, targets and triggers.
+These steps come with phase 4.
+
+Command-line games (6.1x), recorded games (4.6x) and replays (4.1x) hardly gain. They
+call `Game.apply` themselves and so stay on the objects. Compiled digests make recorded
+games and replays about 1.06x faster.
+
+**Memory.** Little changes, and it stays far from a tenth. A process needs 64 to 73 MB
+instead of the 134 to 181 MB of the original, **2.1x to 2.5x** less. A game in progress
+takes 149 KB, against 172 KB on `main` and 285 KB for the original, **1.9x** less.
+[More about that](#memory) is below.
+
+**The plain Python engine** still plays on objects by default. It is as fast as on
+`main`, and 1.1x to 1.3x faster in snapshot games.
+
+**Exactness.**
+
+| Check | Size | Different |
+| --- | --- | --- |
+| Traced games against `main`, compiled engine | 950 games, 2,666 searches | **0** |
+| Traced games against `main`, Python engine, block off and on | 1,800 games, 2,180 searches | **0** |
+| Every move on the engine and on the block, new random and snapshot games | 840,275 moves | **0** |
+| The same for ISMCTS10 games, simulated moves included | 3,907,974 moves | **0** |
+| The same for random decks from all sets | 3,600 games, 388,587 moves | **0** |
+
+All of them ran on the final version. The last three rows now compare whole payments,
+not only which cards pay. New random games were in addition played out a second time in
+one go and compared at the end. The full test suite passes on both engines.
+
+**What is left.** In a search, about half of the time goes to steps that the engine
+plays because of a card script (half of that is Lua), 14% to keeping block and objects
+in step, 10% to the code around the block, and 5% each to copies and to the search
+itself. The first two shrink in phase 4. In snapshot games, the features of the player
+take about 40%, which is phase 5.
+
 ### Other kinds of games
 
-| Kind | Today | After the rewrite |
+| Kind | Before the rewrite | After the rewrite |
 | --- | --- | --- |
 | Recorded game | 4.0x | 16–29x (phase 3 writes the state digests in Cython) |
 | Verified replay | 3.8x | 15–27x |
@@ -417,13 +504,15 @@ output: 1 of 430 moves differed.
 
 | | Original | Today | After the rewrite |
 | --- | --- | --- | --- |
-| One live game | 285 KB | 103 KB | about 15–25 KB (**11–19x**) |
+| One live game | 285 KB | 149 KB | about 15–25 KB (**11–19x**) |
 | One process without a network | 132–181 MB | 58–71 MB | about 50–60 MB (**about 3x**) |
 | Extra worker in a pool (private) | 50–60 MB | 15–16 MB | about the same |
 
-- A live game keeps its objects next to the block until nothing needs them, so its
-  state, log and random generator (about 40 of the 103 KB) shrink in phases 5 and
-  6. Action objects and environment data go in phases 2, 5 and 6.
+- A live game keeps its objects next to the block until nothing needs them. Until
+  then it takes more, not less: it was 103 KB before phase 2. Of the 149 KB, the block
+  and what belongs to it take about 45, and script objects that wait for Lua's garbage
+  collector 37. The rest is the state, the cards of the decks, the log and the random
+  generators. All of that shrinks in phases 5 and 6.
 - A process cannot get 10x smaller while it uses Python (11 MB), numpy (14 MB),
   gymnasium (11 MB) and the card database (5 MB). A server that skips numpy and
   gymnasium could save about 25 MB of that.

@@ -163,7 +163,8 @@ class FrozenSnapshotPolicy:
         self._agent._episode = value
 
     def choose_index(self, env, seat: int) -> int:
-        return self._agent.choose_index(env, seat)
+        # Not ``choose_index``: that also counts cards for a learner's report.
+        return self._agent._choose(env, seat)
 
     def observe_outcome(self, *_args, **_kwargs) -> None:
         # A frozen opponent never learns from the game outcome.

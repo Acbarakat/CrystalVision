@@ -46,6 +46,21 @@ log = logging.getLogger(__name__)
 
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "cards"
 
+#: How much garbage the card-script runtime may keep when a game or a search asks
+#: for a collection. A collection takes half a millisecond, a short game 15.
+GARBAGE_KB = 128
+_FULL_GC = """
+(function()
+  local kept = collectgarbage("count")
+  return function(garbage)
+    if collectgarbage("count") - kept >= garbage then
+      collectgarbage("collect")
+      kept = collectgarbage("count")
+    end
+  end
+end)()
+"""
+
 # A script that calls a ``ctx:choose_*`` target helper (not ``choose_element``,
 # which is a value, not a target) has targets to declare when its Summon or
 # ability goes on the stack (CR 11.3.3, 11.6.5, 11.8.9). "Select" effects
@@ -454,19 +469,20 @@ class LuaCardRegistry:
         # `_full_gc`, per-game `full_gc()` calls; restore automatic Lua GC.
         # Upstream GH#293 + GH#294 fixed; `0b06b96`.
         self._runtime.execute('collectgarbage("stop")')
-        self._full_gc = self._runtime.eval('function() collectgarbage("collect") end')
+        self._full_gc = self._runtime.eval(_FULL_GC)
         self._scripts: dict[str, CardScript] = {}
         self.reload()
 
     def full_gc(self) -> None:
-        """Run one full garbage collection on the card-script Lua runtime.
+        """Run one full garbage collection on the card-script Lua runtime, once
+        there is enough garbage (``GARBAGE_KB``) for it to be worth the time.
 
         ``Game.__init__`` calls this once per game, before the game runs any
         script. The runtime's automatic GC is stopped (lupa <= 2.8
         workaround; see ``__init__``). Until this runs, the Lua garbage stays
         in memory: dead wrappers, and the Python objects they keep alive.
         """
-        self._full_gc()
+        self._full_gc(GARBAGE_KB)
 
     def __len__(self) -> int:
         """Number of script files loaded (reprint aliases not counted)."""

@@ -9,6 +9,25 @@ from ..engine.draws import pick
 from ..envs.pettingzoo import PartyAdd, PartyDeclare, PartyStart
 
 
+def play_out(env, policies, steps: int, limit: int) -> int:
+    """Let ``policies`` play until the game is over or ``limit`` steps were made,
+    ``steps`` of them before. Returns the steps so far.
+
+    ``env.advance`` plays the moves, so nobody may read PettingZoo's bookkeeping
+    (``agent_selection``, rewards) afterwards."""
+    first, second = policies
+    random_only = type(first) is type(second) is RandomPolicy
+    while not env.over and steps < limit:
+        if random_only:
+            steps = env.random_moves(first.rng, second.rng, steps, limit)
+            if env.over or steps >= limit:
+                break
+        seat = env.decision_player
+        env.advance(policies[seat].choose_index(env, seat))
+        steps += 1
+    return steps
+
+
 class RandomPolicy:
     """RandomAgent's choice rule on the env's base actions.
 

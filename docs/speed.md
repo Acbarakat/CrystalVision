@@ -6,18 +6,20 @@ to the original version (f987977). The one exception is opt-in:
 
 The target was a tenth of the time and a tenth of the memory. With the
 [compiled engine](#the-compiled-engine) and [games on the block](#games-on-the-block)
-the largest searches come close; the other games and memory do not:
+searches and random games take a tenth of the time. The other games do not yet, and
+memory is far from it:
 
-- searches are **8.1x to 9.0x faster**, random games **6.2x to 6.6x**, linear-Q
-  snapshot games **3.6x to 3.8x**, and rendered frames 13x;
-- games with a network player are **2.1x** (raw network) and **2.3x** (guided
+- searches are **10.6x to 11.7x faster**, random games **10.4x to 10.8x**, linear-Q
+  snapshot games **6.0x to 6.8x**, and rendered frames 13x;
+- games with a network player are **2.3x** (raw network) and **2.6x** (guided
   search) faster one at a time, and **3.6x** and **5.0x** with batching;
-- a process without torch needs **2.1x to 2.5x less memory**, and a pool of 12
-  workers **3.0x to 5.1x less**.
+- command-line games are **6.1x** faster, recorded games **4.6x** and replays **4.1x**;
+- a process without torch needs **2.1x to 2.5x less memory**, a pool of 12
+  workers **3.0x to 5.1x less**, and a game in progress **1.9x less**.
 
 The changes before the compiled engine (#129) made games 1.6x to 2.8x faster, the
 compiled engine and the smaller savings with it another 1.2x to 2.1x, and games on
-the block 1.3x to 1.6x, but only up to 1.1x with a network player.
+the block 1.6x to 2.4x, but only up to 1.2x with a network player.
 [What is left](#what-is-left-on-the-way-to-10x) says what the rest would take.
 
 ## Results
@@ -28,8 +30,9 @@ cores in WSL, Python 3.12.3):
 - **original:** f987977, before any of this work;
 - **before:** 24cd2ae, `main` just before the compiled engine;
 - **now:** the compiled engine, tuned build, before games moved to the block. What
-  that adds is [measured in the plan](flat-state-plan.md#phase-2-result). The
-  numbers at the top include it, except for frames, batching and pools.
+  that adds is measured in the plan, for [phase 2](flat-state-plan.md#phase-2-result)
+  and [phase 3](flat-state-plan.md#phase-3-result). The numbers at the top include
+  both, except for frames, batching and pools.
 
 Six processes ran at a time, each on a physical core of its own, with the
 versions mixed. Short games are medians of three runs. Single runs were within
@@ -91,11 +94,13 @@ the process has to itself.
 | 10 | 1025 | 1946 | 4440 | **4.3x** | 49 MB | 24 MB | 23 MB |
 | 100 | 949 | 2383 | 4693 | **4.9x** | 71 MB | 35 MB | 34 MB |
 
-One game in progress takes 103 KB of Python memory instead of 285 KB (measured
-with 100 live games after 60 decisions each), and a new game 35 KB instead of
-54 KB. On the Python engine these are 167 KB and 78 KB, more than the 111 KB and
-43 KB before, because every copy of a card in a deck now has a larger attribute
-dictionary there.
+On the block, 100 games make about 5,000 decisions per second. One game in progress
+takes 149 KB of Python memory instead of 285 KB (measured with 100 live games after
+60 decisions each), but a new game takes 68 KB instead of 54 KB. Without the block
+these were 103 KB and 35 KB: a game now has its objects and its block. Of the 149 KB,
+37 are objects of card scripts that Lua has not collected yet
+([more](#many-games-in-one-process)). On the Python engine the numbers are 169 KB and
+78 KB, because every copy of a card in a deck has a larger attribute dictionary there.
 
 ### A pool of workers
 
@@ -239,9 +244,16 @@ The [plan](flat-state-plan.md#phase-2-result) says how, how it was checked and w
 gains. Games that call `Game.apply` themselves (the command line, the interface,
 recorded games and replays) do not use it yet.
 
-A program with its own loop around `FFTCGAECEnv` gains most when it sets
-`env.trusted = True` after each reset, as `play_game` does. It then promises to pick
-only from the legal actions and to change nothing in the game itself.
+A program with its own loop around `FFTCGAECEnv` gains most when it calls
+`env.play_trusted()` after each reset, as `play_game` does. It then promises to pick
+only from the legal actions and to change nothing in the game itself. The objects of
+the game are then brought up to date only when somebody asks for `env.game`, so:
+
+- take `env.game` again after every move instead of keeping it in a variable;
+- ask `env.over`, `env.winner`, `env.decision_player` and `env.hand_card(seat, index)`
+  where that is all you need: they answer without the objects;
+- move with `env.advance(index)` if you do not need the rewards and terminations of
+  PettingZoo.
 
 `CRYSTALVISION_BLOCK_PLAY` chooses:
 
@@ -331,8 +343,8 @@ Two limits remain for a server:
 - the Lua runtime is one per process and not thread-safe, so step the games of
   one process from one thread and use processes for more cores;
 - automatic Lua garbage collection is off (a workaround for lupa 2.8, see
-  `engine/scripting.py`). Garbage is collected when a game is created. A server
-  that goes for hours without creating one should call
+  `engine/scripting.py`). Garbage is collected when a game is created and 128 KB
+  of it are there. A server that goes for hours without creating one should call
   `get_registry().full_gc()` now and then (under 1 ms).
 
 ## What made the difference
@@ -357,8 +369,12 @@ Two limits remain for a server:
 | Names and activations read from the printed text are kept per card | `engine/abilities.py` |
 | Heuristic payments are scored before they are built, so only the chosen one is | `engine/heuristics.py`, `engine/agents.py` |
 | Features are collected in Python lists and become one array at the end | `learning/encoder.py`, `learning/features.py`, `learning/phase1_features.py` |
-| Most steps of a move in the environment are played on one block of numbers | `engine/flat/` ([plan](flat-state-plan.md)) |
-| Frames are copied one colour plane at a time; a state digest rewrites only the permanents that changed, and the random state only after a draw | `engine/render.py`, `engine/replay.py` |
+| Most steps of a move in the environment are played on one block of numbers, and so are the choices and payments of random players | `engine/flat/` ([plan](flat-state-plan.md)) |
+| Objects are brought up to date only when somebody asks for the game | `envs/pettingzoo.py`, `engine/flat/play.py` |
+| A copy for a simulation leaves out what the simulation never reads | `envs/pettingzoo.py` (`replaced_in_simulations`) |
+| Snapshot players do not value a move that is the only legal one, unless the game is logged | `learning/linear_q.py`, `learning/phase1.py` |
+| Lua's garbage is collected when there is enough of it, not for every game | `engine/scripting.py` |
+| Frames are copied one colour plane at a time; a state digest rewrites only the permanents that changed, and the random state only after a draw | `engine/render.py`, `engine/digest.py`, `engine/replay.py` |
 
 ## Tried and not kept
 
@@ -375,20 +391,21 @@ Two limits remain for a server:
 
 ## What is left on the way to 10x
 
-A search's profile is flat in both engines, so tuning single functions gives
-little. In the compiled engine, 60% of the time goes to Python's own runtime:
-making, reading and freeing lists, dicts and tuples, at hundreds of places. The
-engine's own machine code takes about a third, and Lua 4%. What remains:
+Searches and random games are there. For the others, the [plan](flat-state-plan.md)
+moves the rest of the game to the block:
 
-- **Game state in C data.** Zones, permanents and actions are still Python
-  objects, because the rules, the card scripts and the tools all read them. The
-  next step in speed needs another data model for all of these. That is a
-  rewrite, not tuning, and it is [under way](flat-state-plan.md): the environment
-  already plays most steps of a move on one block of numbers.
+- **Card scripts.** About half of the time of a search goes to the triggers, Summons
+  and abilities that the engine still plays on objects, half of that to Lua. This is
+  phase 4 of the plan.
+- **Snapshot players.** About 40% of their time goes to the features they compute from
+  objects. This is phase 5.
+- **Recorded games, replays, the command line and the interface** play on objects,
+  because they call `Game.apply` themselves. This is phase 5 too.
 - **Memory.** Python with numpy and the card database takes about 50 MB before
   the first game, so a tenth of the original 136 MB is out of reach for one
   process. Many games per process and forked workers share it: a live game adds
-  about 0.1 MB, a worker 15 to 23 MB.
+  about 0.15 MB, a worker 15 to 23 MB. A live game has its objects and its block
+  now. It gets much smaller only when the objects go.
 - **torch.** One process with a network player spends nearly all its memory on
   it. Batching moves that to one process for all games.
 - **Fewer simulated decisions**, with shorter rollouts or a leaf evaluator. That

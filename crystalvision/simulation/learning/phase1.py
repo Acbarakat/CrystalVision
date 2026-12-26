@@ -87,19 +87,23 @@ class CardTrackingMixin:
 
     def _track(self, env, seat, index):
         bucket = "train" if self.training else "eval"
-        actions = env.legal_actions
-        action = actions[index]
+        actions, game = env.legal_actions, env.game
+        action, players = actions[index], game.state.players
         kind = type(action).__name__
         if kind in ("PlayCard", "DiscardOne"):
-            code = env.game.state.players[seat].hand[action.hand_index].code
+            code = players[seat].hand[action.hand_index].code
             counts = self.card_log.setdefault(f"{bucket}_{kind}", {})
             counts[code] = counts.get(code, 0) + 1
-        known = opponent_hand_known(env.game, seat, env.reveal_modes[seat])
-        log = self.reveal_log.setdefault(bucket, dict.fromkeys(REVEAL_LOG_KEYS, 0))
+        known = opponent_hand_known(game, seat, env.reveal_modes[seat])
+        log = self.reveal_log.get(bucket)
+        if log is None:
+            log = self.reveal_log[bucket] = dict.fromkeys(REVEAL_LOG_KEYS, 0)
         log["decisions"] += 1
-        log["opp_hand_cards"] += len(env.game.state.players[1 - seat].hand)
+        log["opp_hand_cards"] += len(players[1 - seat].hand)
+        if not known:
+            return
         log["known_cards"] += len(known)
-        log["known_nonempty"] += bool(known)
+        log["known_nonempty"] += 1
         if any(card.card_type == "Summon" for card in known):
             log["known_summons_nonzero"] += 1
             attack = [isinstance(a, ATTACK_ACTIONS) for a in actions]
@@ -139,9 +143,13 @@ class Phase1LinearQAgent(CardTrackingMixin, LinearQAgent):
         return phis, phis @ weights
 
     def _choose(self, env, seat):
-        if len(env.legal_actions) == 1:
+        actions = env.legal_actions
+        if len(actions) == 1:
+            if not env.logged:
+                self.last_features = self.last_q = None
+                return 0
             feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
-            self.last_features = feats.phi(env.legal_actions[0])
+            self.last_features = feats.phi(actions[0])
             self.last_q = float(self.last_features @ self.w)
             return 0
         return LinearQAgent.choose_index(self, env, seat)

@@ -12,7 +12,7 @@ import numpy as np
 from ..engine.rules import GameRules
 from ..envs.pettingzoo import FFTCGAECEnv, SeededSelectors
 from .features import state_features
-from .policies import RandomPolicy
+from .policies import RandomPolicy, play_out
 
 MAX_STEPS = 5000
 
@@ -95,14 +95,17 @@ def play_game(
     env.reset(seed=seed)
     # Policies pick from the environment's own legal actions and only look at the
     # game, so it need not check each action or how the game stands now.
-    env.trusted = True
-    game = env.game
+    env.play_trusted()
+    env.logged = logger is not None
     steps = 0
-    while not game.over and steps < MAX_STEPS:
+    if logger is None and all(type(policy) is RandomPolicy for policy in policies):
+        steps = play_out(env, policies, steps, MAX_STEPS)
+    while not env.over and steps < MAX_STEPS:
         actions = env.legal_actions
         if not actions:
             break
-        seat = env.possible_agents.index(env.agent_selection)
+        seat = env.decision_player
+        env.agent_selection = env.possible_agents[seat]
         policy = policies[seat]
         index = policy.choose_index(env, seat)
         if logger is not None:
@@ -111,7 +114,7 @@ def play_game(
                 step=steps,
                 seat=seat,
                 agent=policy.name,
-                state=[round(float(v), 4) for v in state_features(game, seat)],
+                state=[round(float(v), 4) for v in state_features(env.game, seat)],
                 action=repr(actions[index]),
                 action_index=index,
                 legal_actions=[repr(a) for a in actions],
@@ -119,8 +122,10 @@ def play_game(
                 reveal_mode=reveal_mode,
                 went_first=first_player == seat,
             )
-        env.step(index)
+        # Without PettingZoo's rewards and terminations: the winner is read below.
+        env.advance(index)
         steps += 1
+    game = env.game
     winner = game.state.winner
     result = GameResult(
         seed=seed,

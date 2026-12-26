@@ -84,65 +84,93 @@ def can_pay(S, T, p, cp, total, element, needed, capped, not_b, not_b2, not_c, n
     return reachable(total, needed, backups, backups_of, discards, discards_of, capped)
 
 
-def payments(S, T, p, index, wanted, out, who):
-    """Count the payments for the card at ``index`` in hand that
-    ``Game.payment_rows_for_action`` lists, in its order, and write the sources of
-    number ``wanted`` into ``out``: Backups and discards, as bits.
-
-    Returns a ``LEFT_...`` code for a cost that depends on more than the card.
-    """
+def card_payments(S, T, p, index, out, who):
+    """Count the payments for the card at ``index`` in hand (:func:`payments`)."""
     q = (S[p + P_HAND + index] & PRINTING) * Q_SIZE
     board = field_has(S, T, S_PLAYERS, Q_FLAGS)
     board |= field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)
+    out[PAY_TOTAL], out[PAY_NEED] = T[q + Q_COST], T[q + Q_NEED]
+    out[PAY_OF] = T[q + Q_COUNT]
     if T[q + Q_FLAGS] & (OWN_COST | ODD_NEED) or board & (FIELD_COST | SUMMON_COST):
+        cost = ask(ASK_COST, p, index)
+        if cost & ODD_COST:
+            return LEFT_COST
+        out[PAY_TOTAL], out[PAY_NEED] = cost & 255, cost >> 8 & 15
+        out[PAY_OF] = cost >> 12
+    out[PAY_CARD], out[PAY_BACKUP], out[PAY_ABILITY] = index, NONE, NONE
+    return payments(S, T, p, out, who)
+
+
+def ability_payments(S, T, p, z, i, j, out, who):
+    """Count the payments for ability ``j`` of a Character (:func:`payments`)."""
+    f = p + P_FIELD + z * ZONE + i * F_SIZE
+    q = (S[f + F_CARD] & PRINTING) * Q_SIZE
+    a = q + Q_ABILITIES + j * A_SIZE
+    if T[a + A_FLAGS] & (ODD | X_COST):
         return LEFT_COST
+    if S[f + F_FLAGS] & RARE:
+        return LEFT_RARE
+    out[PAY_TOTAL], out[PAY_NEED] = T[a + A_COST], T[a + A_NEED]
+    out[PAY_OF] = T[a + A_COUNT]
+    out[PAY_CARD], out[PAY_BACKUP] = NONE, i if z == BACKUP else NONE
+    out[PAY_ABILITY], out[PAY_NAMES] = a, q
+    return payments(S, T, p, out, who)
+
+
+def payments(S, T, p, out, who):
+    """Count the payments that ``Game.payment_rows_for_action`` lists, in its order.
+    ``out`` (``PAY_``) says for what, and which one to write down: number ``WANTED``,
+    or with ``CHEAPEST``, number ``WANTED`` of those that ``HeuristicPaymentAgent``
+    likes best.
+
+    Returns a ``LEFT_...`` code for a cost that depends on more than the block."""
     for i in range(S[p + P_NFIELD + BACKUP]):
-        if S[p + P_FIELD + ZONE + i * F_SIZE + F_FLAGS] & RARE:
-            return LEFT_RARE
-    out[0], out[1], out[2], out[3] = 0, wanted, 0, 0
-    if S[p + P_NHAND] > HAND_BITS:
+        f = p + P_FIELD + ZONE + i * F_SIZE
+        q = (S[f + F_CARD] & PRINTING) * Q_SIZE
+        if not S[f + F_FLAGS] & DULL and not T[q + Q_FLAGS] & ANY_CP:
+            if S[f + F_FLAGS] & RARE or not T[q + Q_ELEMENTS]:  # as read_sources
+                return LEFT_RARE
+    if S[p + P_NHAND] > HAND_BITS or out[PAY_TOTAL] >= CP_MAX:
         return LEFT_LIMIT
+    out[PAY_COUNT] = out[PAY_TIES] = 0
     for i in range(8):
         who[i] = 0  # how much CP of each Element there is
-    total = T[q + Q_COST]
     for backups in range(S[p + P_NFIELD + BACKUP] + 1):
-        if backups <= total + 1:
-            if pick_backups(S, T, p, q, index, total, backups, 0, 0, out, who):
+        if backups <= out[PAY_TOTAL] + 1:
+            if pick_backups(S, T, p, backups, 0, 0, out, who):
                 break
-    return out[0]
+    return out[PAY_COUNT]
 
 
-def pick_backups(S, T, p, q, index, total, left, start, chosen, out, who):
+def pick_backups(S, T, p, left, start, chosen, out, who):
     """Every choice of ``left`` more Backups. These return whether to stop."""
     if not left:
-        return pick_elements(S, T, p, q, index, total, chosen, 0, 0, out, who)
+        return pick_elements(S, T, p, chosen, 0, 0, out, who)
     for i in range(start, S[p + P_NFIELD + BACKUP]):
-        if not S[p + P_FIELD + ZONE + i * F_SIZE + F_FLAGS] & DULL:
-            mask = chosen | 1 << i
-            if pick_backups(S, T, p, q, index, total, left - 1, i + 1, mask, out, who):
-                return True
+        if i != out[PAY_BACKUP]:
+            if not S[p + P_FIELD + ZONE + i * F_SIZE + F_FLAGS] & DULL:
+                mask = chosen | 1 << i
+                if pick_backups(S, T, p, left - 1, i + 1, mask, out, who):
+                    return True
     return False
 
 
-def pick_elements(S, T, p, q, index, total, chosen, i, made, out, who):
+def pick_elements(S, T, p, chosen, i, made, out, who):
     """Every choice of an Element for each chosen Backup from ``i`` on."""
     while chosen >> i and not chosen >> i & 1:
         i += 1
     if not chosen >> i:
-        for discards in range(S[p + P_NHAND]):
-            if total <= made + 2 * discards <= total + 1:
-                if pick_discards(
-                    S, T, p, q, index, total, chosen, discards, 0, 0, made, out, who
-                ):
+        for discards in range(S[p + P_NHAND] + 1):
+            if out[PAY_TOTAL] <= made + 2 * discards <= out[PAY_TOTAL] + 1:
+                if pick_discards(S, T, p, chosen, discards, 0, 0, made, out, who):
                     return True
         return False
     other = (S[p + P_FIELD + ZONE + i * F_SIZE + F_CARD] & PRINTING) * Q_SIZE
     order = 0x654321 if T[other + Q_FLAGS] & ANY_CP else T[other + Q_ORDER]
     while order:
+        out[PAY_MADE + made] = (order & 15) - 1
         who[(order & 15) - 1] += 1
-        stop = pick_elements(
-            S, T, p, q, index, total, chosen, i + 1, made + 1, out, who
-        )
+        stop = pick_elements(S, T, p, chosen, i + 1, made + 1, out, who)
         who[(order & 15) - 1] -= 1
         if stop:
             return True
@@ -150,38 +178,35 @@ def pick_elements(S, T, p, q, index, total, chosen, i, made, out, who):
     return False
 
 
-def pick_discards(S, T, p, q, index, total, chosen, left, start, cards, made, out, who):
+def pick_discards(S, T, p, chosen, left, start, cards, made, out, who):
     """Every choice of ``left`` more hand cards to discard."""
     if not left:
-        return pick_made(S, T, p, q, total, chosen, cards, 0, made, out, who)
+        return pick_made(S, T, p, chosen, cards, 0, made, out, who)
     for i in range(start, S[p + P_NHAND]):
-        if i != index and T[(S[p + P_HAND + i] & PRINTING) * Q_SIZE + Q_CP]:
+        if i != out[PAY_CARD] and T[(S[p + P_HAND + i] & PRINTING) * Q_SIZE + Q_CP]:
             mask = cards | 1 << i
-            if pick_discards(
-                S, T, p, q, index, total, chosen, left - 1, i + 1, mask, made, out, who
-            ):
+            if pick_discards(S, T, p, chosen, left - 1, i + 1, mask, made, out, who):
                 return True
     return False
 
 
-def pick_made(S, T, p, q, total, chosen, cards, i, made, out, who):
+def pick_made(S, T, p, chosen, cards, i, made, out, who):
     """Every choice of an Element for each discarded card from ``i`` on; then every
-    way to spend ``total`` of the CP, which is as much or one more."""
+    way to spend the total of the CP, which is as much or one more."""
     while cards >> i and not cards >> i & 1:
         i += 1
     if cards >> i:
         order = T[(S[p + P_HAND + i] & PRINTING) * Q_SIZE + Q_CP_ORDER]
         while order:
+            out[PAY_MADE + made] = out[PAY_MADE + made + 1] = (order & 15) - 1
             who[(order & 15) - 1] += 2
-            stop = pick_made(
-                S, T, p, q, total, chosen, cards, i + 1, made + 2, out, who
-            )
+            stop = pick_made(S, T, p, chosen, cards, i + 1, made + 2, out, who)
             who[(order & 15) - 1] -= 2
             if stop:
                 return True
             order >>= 4
         return False
-    count, have = T[q + Q_COUNT], who[T[q + Q_NEED]]
+    total, count, have = out[PAY_TOTAL], out[PAY_OF], who[out[PAY_NEED]]
     if count and have < count or not total and made:
         return False
     ways = 1
@@ -189,13 +214,107 @@ def pick_made(S, T, p, q, total, chosen, cards, i, made, out, who):
         ways = -1 if count and have == count else 0
         for element in range(8):
             ways += who[element] > 0
-    for _ in range(ways):
-        if out[0] == out[1]:
-            out[2], out[3] = chosen, cards
-        out[0] += 1
-        if out[0] >= 256 or out[0] > out[1] >= 0:
+    for way in range(ways):
+        out[PAY_WAY] = way
+        if out[PAY_ABILITY] == NONE:
+            if pay_with(S, T, p, chosen, cards, NONE, NONE, NONE, out):
+                return True
+        elif pick_extras(S, T, p, chosen, cards, out):
             return True
     return False
+
+
+def pick_extras(S, T, p, chosen, cards, out):
+    """Every choice of what else an ability costs, as in :func:`usable`."""
+    a, hand = out[PAY_ABILITY], p + P_HAND
+    flags, name = T[a + A_FLAGS], T[a + A_NAME]
+    for x in range(S[p + P_NHAND] if flags & SPECIAL else 1):
+        if flags & SPECIAL:
+            if not share_name(T, (S[hand + x] & PRINTING) * Q_SIZE, out[PAY_NAMES]):
+                continue
+            if cards >> x & 1:
+                continue
+        for y in range(S[p + P_NFIELD + BACKUP] if flags & SACRIFICE_BACKUP else 1):
+            if flags & SACRIFICE_BACKUP:
+                if flags & OTHER_BACKUP and y == out[PAY_BACKUP] or chosen >> y & 1:
+                    continue
+            for k in range(S[p + P_NHAND] if flags & DISCARD else 1):
+                if flags & DISCARD:
+                    if cards >> k & 1 or flags & SPECIAL and x == k:
+                        continue
+                    q = (S[hand + k] & PRINTING) * Q_SIZE
+                    if name >= 0 and not has_name(T, q, name):
+                        continue
+                if pay_with(
+                    S,
+                    T,
+                    p,
+                    chosen,
+                    cards,
+                    x if flags & SPECIAL else NONE,
+                    y if flags & SACRIFICE_BACKUP else NONE,
+                    k if flags & DISCARD else NONE,
+                    out,
+                ):
+                    return True
+    return False
+
+
+def pay_with(S, T, p, chosen, cards, special, sacrifice, discarded, out):
+    """Count a payment, and write it down if it is the one that is wanted."""
+    number = out[PAY_COUNT]
+    if out[PAY_CHEAPEST]:
+        score = 0  # how many cards it discards, what they cost, how many Backups
+        for i in range(S[p + P_NHAND]):
+            if cards >> i & 1 or i == special or i == discarded:
+                q = (S[p + P_HAND + i] & PRINTING) * Q_SIZE
+                score += (1 << 20) + (T[q + Q_PRICE] << 8)
+        for i in range(S[p + P_NFIELD + BACKUP]):
+            score += chosen >> i & 1
+        if score < out[PAY_BEST]:
+            out[PAY_BEST], out[PAY_TIES] = score, 0
+        number = NONE
+        if score == out[PAY_BEST]:
+            number = out[PAY_TIES]
+            out[PAY_TIES] += 1
+    if number == out[PAY_WANTED]:
+        out[PAY_BACKUPS], out[PAY_DISCARDS] = chosen, cards
+        out[PAY_SPECIAL], out[PAY_SACRIFICE] = special, sacrifice
+        out[PAY_DISCARD] = discarded
+        spend(out, chosen, cards)
+        if number or not out[PAY_CHEAPEST]:  # a cheaper one may follow number 0
+            return True
+    out[PAY_COUNT] += 1
+    return out[PAY_COUNT] >= PAYMENTS_MAX
+
+
+def spend(out, chosen, cards):
+    """Write down the Element of each CP of this payment: first of the Backups, then
+    two for each discarded card. The one that expires gets 8 more."""
+    made = 0
+    while chosen:
+        made += chosen & 1
+        chosen >>= 1
+    while cards:
+        made += 2 * (cards & 1)
+        cards >>= 1
+    left, seen, needed = out[PAY_WAY], 0, 0
+    for i in range(made):
+        out[PAY_CP + i] = out[PAY_MADE + i]
+        needed += out[PAY_MADE + i] == out[PAY_NEED]
+    if made <= out[PAY_TOTAL]:
+        return
+    for i in range(made - 1, -1, -1):  # as ``Game._spend_options`` finds them
+        element = out[PAY_MADE + i]
+        if seen >> element & 1:
+            continue
+        seen |= 1 << element
+        if out[PAY_OF] and element == out[PAY_NEED] and needed == out[PAY_OF]:
+            continue
+        if left == 0:
+            out[PAY_CP + i] += 8
+            return
+        left -= 1
 
 
 # ----------------------------------------------------------------------
@@ -295,6 +414,56 @@ def has_priority_point(S):
     return False
 
 
+def decider(S):
+    """The seat that decides now (``Game.decision_player``)."""
+    if S[S_STEP] == BLOCKER_DECLARATION:
+        return 1 - S[S_TURN_PLAYER]
+    if S[S_PRIORITY] != NONE and has_priority_point(S):
+        return S[S_PRIORITY]
+    return S[S_TURN_PLAYER]
+
+
+def last_chance(S, seat):
+    """Whether ``seat`` is about to lose to an attack that it may still block:
+    where ``RandomAgent._avoid_lethal_pass`` looks at its actions."""
+    step, phase = S[S_STEP], S[S_PHASE]
+    if step != BLOCKER_DECLARATION and step != ATTACK_RESPONSE:
+        if step != NONE or S[S_INTENT] != TO_ATTACK:
+            return False
+        if phase != MAIN_1 and phase != ATTACK:
+            return False
+    if seat == S[S_TURN_PLAYER]:
+        return False
+    return S[S_PLAYERS + seat * P_SIZE + P_NDAMAGE] >= S[S_DAMAGE_LIMIT] - 1
+
+
+def count_kind(out, n, kind):
+    """How many of the first ``n`` actions are of a kind."""
+    found = 0
+    for i in range(n):
+        if out[i] & ~CARD == kind:
+            found += 1
+    return found
+
+
+def find_kind(out, n, kind, wanted):
+    """The place of the action that comes after ``wanted`` others of its kind."""
+    for i in range(n):
+        if out[i] & ~CARD == kind:
+            if wanted == 0:
+                return i
+            wanted -= 1
+    return NONE
+
+
+def monster_abilities(out, n):
+    """Whether an ability of a Monster is among the first ``n`` actions."""
+    for i in range(n):
+        if out[i] & ~CARD == DO_ABILITY and (out[i] & CARD) >> 16 == 2:
+            return True
+    return False
+
+
 # ----------------------------------------------------------------------
 # Legal actions
 # ----------------------------------------------------------------------
@@ -324,7 +493,7 @@ def parties(S, T, p, who, count, left, start, mask, shared, out, n):
             if both:
                 out[n] = DO_PARTY | mask | 1 << who[i]
                 n += 1
-        elif n < OUT_MAX - 2 * FIELD_MAX:
+        elif n < OUT_MAX - OUT_REST:
             n = parties(
                 S, T, p, who, count, left - 1, i + 1, mask | 1 << who[i], both, out, n
             )
@@ -484,10 +653,14 @@ def legal(S, T, out, cp, who):
             if not name_free(S, T, p, i, mine):
                 continue
         if flags & (OWN_COST | ODD_NEED) or mine & FIELD_COST or board & SUMMON_COST:
-            may = ask(ASK_COST, p, i)
+            cost = ask(ASK_COST, p, i)
+            need, count = cost >> 8 & 15, cost >> 12
         else:
             cost, need, count = T[q + Q_COST], T[q + Q_NEED], T[q + Q_COUNT]
-            may = can_pay(S, T, p, cp, cost, need, count, True, -1, -1, i, -1)
+        if cost & ODD_COST:
+            may = cost & 1
+        else:
+            may = can_pay(S, T, p, cp, cost & 255, need, count, True, -1, -1, i, -1)
         if may:
             out[n] = DO_PLAY | i
             n += 1
@@ -552,6 +725,8 @@ def declarations(S, T, out, who):
 # ----------------------------------------------------------------------
 def say(S, code, a, b, c):
     """Add a log entry (``messages.py`` words it)."""
+    if S[S_QUIET]:
+        return
     n = S[S_NLOG]
     if n >= LOG_MAX:
         S[S_OVERFLOW] = 1
@@ -1007,8 +1182,13 @@ def clean_up(S, T):
         for z in range(3):
             for i in range(S[p + P_NFIELD + z]):
                 f = p + P_FIELD + z * ZONE + i * F_SIZE
-                if S[f + F_FLAGS] & (RARE | MINOR | GRANTED | FORWARD_EXPIRES):
+                flags = S[f + F_FLAGS]
+                if flags & (GRANTED | FORWARD_EXPIRES):
                     return LEFT_RARE
+                if flags & (RARE | MINOR):
+                    if not flags & PASSING:
+                        return LEFT_RARE
+                    S[f + F_FLAGS] = flags & ~(RARE | MINOR | PASSING)
                 S[f + F_DAMAGE] = S[f + F_BONUS] = 0
                 S[f + F_USED] = S[f + F_MUST_BLOCK] = NONE
                 if S[f + F_ATTACK_LIMIT] > 1:
@@ -1185,13 +1365,7 @@ def play_card(S, T, seat, code, cards):
 def act(S, T, code, cards, who):
     """Do what the action says, before priority is settled again."""
     kind = code & ~CARD
-    step = S[S_STEP]
-    seat = S[S_TURN_PLAYER]
-    if step == BLOCKER_DECLARATION:
-        seat = 1 - seat
-    elif step != ATTACK_DECLARATION and S[S_PRIORITY] != NONE:
-        if has_priority_point(S):
-            seat = S[S_PRIORITY]
+    step, seat = S[S_STEP], decider(S)
     if kind == DO_PLAY:
         S[S_INTENT] = NONE
         return play_card(S, T, seat, code, cards)

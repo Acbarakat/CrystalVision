@@ -17,7 +17,11 @@ import pytest
 
 pytest.importorskip("lupa")
 
-from crystalvision.simulation.engine.scripting import LuaCardRegistry, get_registry
+from crystalvision.simulation.engine.scripting import (
+    GARBAGE_KB,
+    LuaCardRegistry,
+    get_registry,
+)
 from crystalvision.simulation.learning.decks import starter_decks
 from crystalvision.simulation.learning.harness import play_game
 from crystalvision.simulation.learning.policies import RandomPolicy
@@ -76,6 +80,21 @@ def test_only_full_gc_releases_objects_scripts_dropped(tmp_path):
     assert alive() is not None  # no automatic GC: the dead wrapper keeps it
     registry.full_gc()
     assert alive() is None  # its __gc ran inside full_gc
+
+
+def test_full_gc_waits_until_there_is_enough_garbage(tmp_path):
+    registry = LuaCardRegistry(tmp_path)
+    runtime = registry._runtime
+    count = runtime.eval('function() return collectgarbage("count") end')
+    runtime.execute(f"garbage = string.rep('x', 1024 * {GARBAGE_KB} // 2)")
+    runtime.execute("garbage = nil")
+    before = count()
+    registry.full_gc()
+    assert count() >= before
+    runtime.execute(f"garbage = string.rep('y', 1024 * {GARBAGE_KB})")
+    runtime.execute("garbage = nil")
+    registry.full_gc()
+    assert count() < before
 
 
 @pytest.mark.python_engine

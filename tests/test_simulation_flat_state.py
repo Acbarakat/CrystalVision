@@ -123,6 +123,8 @@ def _fields_of_a_permanent():
 def _other(name, kind, permanent):
     if name == "must_block_attacker":
         return permanent
+    if name == "effect_records":
+        return [state.AppliedEffect("keyword", expires_turn=3)]
     if name == "damaged_by":
         return [(permanent.entered_turn + 1, permanent)]
     return [(1, None, 1)] if kind.startswith("list[") else OTHER[kind]
@@ -290,6 +292,39 @@ def test_reading_makes_new_permanents(busy):
     made = player.forwards[2]
     assert made.card is card and made.entered_turn == 7
     assert ours.permanents[block[at.S_NEXT_UID]] is made
+
+
+@pytest.mark.parametrize("zone", ["deck", "hand", "break_zone"])
+def test_a_zone_is_written_from_its_first_change(game, zone):
+    ours = Bridge()
+    ours.write(game)
+    cards = getattr(game.state.players[0], zone)
+    others = game.state.players[0].deck[:4]
+    for change in (
+        lambda: cards.extend(others),
+        lambda: cards.insert(0, others[0]),
+        lambda: cards.insert(len(cards) // 2, others[1]),
+        lambda: cards.reverse(),
+        lambda: cards.pop(),
+        lambda: cards.pop(0),
+        lambda: cards.__setitem__(1, others[3]),
+        lambda: cards.clear(),
+        lambda: cards.extend(others),
+    ):
+        change()
+        block = ours.write(game)
+        expected = Bridge(ours).write(game)
+        assert blocks.differences(expected, block) == []
+
+
+def test_a_zone_that_could_not_be_written_is_written_again(game):
+    ours = Bridge()
+    before = ours.write(game)[:]
+    changed = clone(game)
+    changed.state.players[0].hand[-1] = None
+    with pytest.raises((NotFlat, AttributeError, TypeError)):
+        ours.write(changed)
+    assert blocks.differences(before, ours.write(game)) == []
 
 
 def test_a_bridge_follows_the_card_scripts(game, monkeypatch):

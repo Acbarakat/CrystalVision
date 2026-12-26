@@ -113,6 +113,32 @@ def test_snapshot_without_the_chosen_vector_is_an_error(tmp_path):
         phase2g.load_snapshot(path)
 
 
+def test_only_a_logged_game_values_forced_moves(snapshot):
+    """And the logger does not change the game."""
+
+    class Logger:
+        def __init__(self):
+            self.moves, self.end = [], None
+
+        def decision(self, **told):
+            self.moves.append((len(told["legal_actions"]), told["q"]))
+
+        def game(self, **told):
+            self.end = told
+
+    decks = starter_decks()
+    decks = {"a": decks["2016_FFX"], "b": decks["2016_FFXIII"]}
+    results, logger = [], Logger()
+    for told in (None, logger):
+        policies = [phase2g.FrozenSnapshotPolicy(snapshot[0], seed) for seed in (5, 6)]
+        results.append(play_game(decks, ("a", "b"), policies, 3, logger=told))
+        assert not hasattr(policies[0].agent, "card_log")
+    assert results[0] == results[1]
+    assert len(logger.moves) == results[0].steps and logger.end is not None
+    assert any(count == 1 for count, _ in logger.moves)
+    assert all(isinstance(q, float) for _, q in logger.moves)
+
+
 def test_frozen_snapshot_is_immutable_and_never_trains(snapshot):
     source_file_hash = hashlib.sha256(
         Path(phase2g.DEFAULT_SNAPSHOT).read_bytes()

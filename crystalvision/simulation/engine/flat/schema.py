@@ -18,6 +18,7 @@ REMOVED_MAX = 100
 FIELD_MAX = 16  # rows of Forwards, of Backups and of Monsters
 DEALT_MAX = 64
 LOG_MAX = 64
+CP_MAX = 32  # of one payment
 PRINTINGS_MAX = 1 << 13
 COPIES_MAX = 1 << 11  # cards in one game
 ABILITIES_MAX = 4
@@ -94,6 +95,30 @@ def layout() -> dict[str, int]:
         ("FIELD", 3 * zone),
     )
     entry = _fields("L_", "TURN", "CODE", "A", "B", "C")
+    # What ``core.payments`` counts, and the payment that it was asked for
+    paid = _fields(
+        "PAY_",
+        "TOTAL",
+        "NEED",  # an Element
+        "OF",  # as much CP of it
+        "CARD",  # place in hand of the card that is played
+        "BACKUP",  # place of the Backup whose ability is used
+        "ABILITY",  # its row of the printing table, NONE for a card
+        "NAMES",  # the row of its card
+        "CHEAPEST",  # whether only the cheapest payments count
+        "WANTED",  # the number of the payment to write down
+        "COUNT",
+        "BEST",  # how expensive the cheapest one is
+        "TIES",  # how many are
+        "BACKUPS",  # bits
+        "DISCARDS",  # bits
+        "SPECIAL",  # place in hand, as DISCARD
+        "SACRIFICE",
+        "DISCARD",
+        "WAY",  # which of the CP expires, if any: number WAY of those that may
+        ("MADE", CP_MAX),  # the Element of each CP while payments are counted
+        ("CP", CP_MAX),  # the same of the payment that is written down
+    )
     state = _fields(
         "S_",
         "TURN",
@@ -116,6 +141,7 @@ def layout() -> dict[str, int]:
         "PYTHON_EFFECTS",  # effects that only the engine's Python lists hold
         "NEXT_UID",
         "OVERFLOW",
+        "QUIET",  # nobody reads the log
         # Rules of this game
         "DAMAGE_LIMIT",
         "HAND_LIMIT",
@@ -147,6 +173,7 @@ def layout() -> dict[str, int]:
         "CP",  # Elements it can be discarded for
         "ORDER",  # its Elements in printed order: index + 1, four bits each
         "CP_ORDER",
+        "PRICE",  # its printed cost, which COST may exceed
         "NNAMES",
         "NABILITIES",
         ("NAMES", NAMES_MAX),
@@ -196,9 +223,10 @@ def layout() -> dict[str, int]:
         _numbered("TO_ATTACK TO_END_TURN NO_ATTACK"),
         # Flags of a permanent. RARE and MINOR: a field that the block does not
         # have is set, and the rules here do (RARE) or do not (MINOR) read it.
+        # PASSING: all that RARE and MINOR stand for ends with this turn.
         _bits(
             "DULL FROZEN TEMPORARY_FORWARD FORWARD_EXPIRES SKIPS_ACTIVATION "
-            "TRIGGER_PENDING NO_AUTO GRANTED RARE MINOR"
+            "TRIGGER_PENDING NO_AUTO GRANTED RARE MINOR PASSING"
         ),
         # Flags of a printing
         _bits(
@@ -230,6 +258,7 @@ def layout() -> dict[str, int]:
         {"ZONE": zone},
         player,
         entry,
+        paid,
         state,
         ability,
         printing,
@@ -243,9 +272,15 @@ def layout() -> dict[str, int]:
             "FIELD_MAX": FIELD_MAX,
             "DEALT_MAX": DEALT_MAX,
             "LOG_MAX": LOG_MAX,
+            "CP_MAX": CP_MAX,
             "PRINTINGS_MAX": PRINTINGS_MAX,
             "ABILITIES_MAX": ABILITIES_MAX,
             "NAMES_MAX": NAMES_MAX,
-            "OUT_MAX": 4096,  # legal actions, at most
+            # Legal actions, at most, and how many of them may follow the last
+            # party that is looked for: more parties, cards, abilities and a pass
+            "OUT_MAX": 1400,
+            "OUT_REST": 2 * FIELD_MAX + HAND_MAX + 3 * FIELD_MAX * ABILITIES_MAX + 2,
+            "PAYMENTS_MAX": 256,  # as many as ``Game.payment_rows_for_action`` lists
+            "ODD_COST": 1 << 20,  # ASK_COST: whether it can be paid, not the cost
         },
     )
