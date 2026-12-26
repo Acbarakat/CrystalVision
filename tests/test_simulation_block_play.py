@@ -18,12 +18,16 @@ from crystalvision.simulation.engine.actions import (  # noqa: E402
     Pass,
     PlayCard,
 )
+from crystalvision.simulation.engine.agents import RandomAgent  # noqa: E402
 from crystalvision.simulation.engine.cards import load_card_database  # noqa: E402
 from crystalvision.simulation.engine.clone import clone, fingerprint  # noqa: E402
 from crystalvision.simulation.engine.flat import core, play, shadow  # noqa: E402
 from crystalvision.simulation.engine.flat import layout as at  # noqa: E402
 from crystalvision.simulation.engine.flat.bridge import Bridge  # noqa: E402
 from crystalvision.simulation.engine.flat.printings import NotFlat  # noqa: E402
+from crystalvision.simulation.engine.heuristics import (  # noqa: E402
+    HeuristicPaymentAgent,
+)
 from crystalvision.simulation.engine.replay import (  # noqa: E402
     GameRecorder,
     state_digest,
@@ -334,6 +338,31 @@ def test_a_backup_with_the_elements_of_the_other_field_pays_for_abilities():
     assert set(env._block_play.counts) == {(step, at.DONE) for step in range(4)}
 
 
+@pytest.mark.parametrize("agent", [RandomAgent, HeuristicPaymentAgent])
+def test_a_backup_with_the_elements_of_the_other_field_pays_for_cards(agent):
+    """The block does not know its Elements, so the agent has to look itself."""
+    env = _env()
+    game = env.game
+    _field(game, 0, "backups", "1-103C", "1-099C")
+    _field(game, 1, "forwards", "1-069C", "1-096C")
+    cards = load_card_database()
+    game.state.players[0].hand[:] = [cards.get(c) for c in ("1-092C", "1-099C")]
+    env.play_trusted()
+    player, seat = env._block_play, game.decision_player
+    player.bridge.write(game)
+    seen = []
+    for dull in (False, True):
+        game.state.players[0].backups[0].dull = dull
+        player.bridge.write(game)
+        agents = agent(3), agent(3)
+        alone = player.choose_payment(game, seat, at.DO_PLAY, agents[0])
+        seen.append(alone)
+        paid = player.pay(game, PlayCard(0), agent(3)).payment
+        chosen = agents[1].choose_payment(game, PlayCard(0)).payment
+        assert (paid.backups, paid.discards) == (chosen.backups, chosen.discards)
+    assert seen == [False, True]
+
+
 def test_a_party_member_that_left_still_protects_the_others():
     env = _env()
     state = env.game.state
@@ -478,8 +507,8 @@ def test_the_shadow_check_notices_a_wrong_payment(monkeypatch):
     """The payments are all there, but in another order."""
     pick = core.pick_backups
 
-    def reverse(S, T, p, q, index, total, left, *rest):
-        return pick(S, T, p, q, index, total, S[p + at.P_NFIELD + 1] - left, *rest)
+    def reverse(S, T, p, left, *rest):
+        return pick(S, T, p, S[p + at.P_NFIELD + 1] - left, *rest)
 
     calls = []
 
@@ -494,7 +523,7 @@ def test_the_shadow_check_notices_a_wrong_payment(monkeypatch):
 
     monkeypatch.setattr(core, "pick_backups", once)
     bench.warm_up()
-    with pytest.raises(shadow.Different, match="payments for PlayCard"):
+    with pytest.raises(shadow.Different, match="payments for|played out"):
         shadow.play(shadow.Shadow(), ["random"], 2)
 
 

@@ -9,8 +9,10 @@ from .arrays cimport copy_block, pointer
 from .asking cimport Asked
 from .bridge cimport Bridge
 from .core cimport (
+    ability_payments,
     act,
     calm,
+    card_payments,
     count_kind,
     decider,
     declarations,
@@ -67,7 +69,7 @@ cdef class BlockPlay(Asked):
     cpdef bint discarding(self, Game game) except -1
     @cython.locals(S=cython.p_int, seat=int, played=int)
     cpdef int random_moves(self, Game game, object first, object second, object agent, int steps, int limit) except -1
-    @cython.locals(S=cython.p_int, out=cython.p_int, paid=cython.p_int, n=int, steps=int, parties=int, i=int, chosen=int, blocks=int, code=int, cards=int, kind=int, count=int)
+    @cython.locals(S=cython.p_int, out=cython.p_int, paid=cython.p_int, n=int, steps=int, parties=int, i=int, chosen=int, blocks=int, code=int, cards=int, kind=int)
     cdef int random_move(self, Game game, int seat, object rng, object agent, int most) except -1
     @cython.locals(S=cython.p_int, hand=int, count=int, cards=int, i=int, left=int, place=int)
     cdef int random_discards(self, Game game, int seat, object rng, int most) except -1
@@ -76,11 +78,13 @@ cdef class BlockPlay(Asked):
     cdef bint step(self, int what, int a, int b) except -1
     cdef int checked(self, int answer) except? -1
     cdef int count(self, int step, int answer) except -1
-    @cython.locals(seat=int, count=int)
+    @cython.locals(seat=int)
     cpdef object pay(self, Game game, object action, object agent)
-    @cython.locals(S=cython.p_int, T=cython.p_int, p=int)
-    cpdef int payment(self, int seat, int index, int wanted) except? -1
-    @cython.locals(paid=cython.p_int)
+    @cython.locals(S=cython.p_int, T=cython.p_int, paid=cython.p_int, cheapest=bint, wanted=int)
+    cpdef bint choose_payment(self, Game game, int seat, int code, object agent) except -1
+    @cython.locals(S=cython.p_int, T=cython.p_int, paid=cython.p_int, who=cython.p_int, chosen=int, p=int, count=int, z=int, i=int)
+    cpdef int payments(self, Game game, int seat, int code, bint cheapest, int wanted) except? -1
+    @cython.locals(paid=cython.p_int, i=int)
     cpdef object sources(self)
     @cython.locals(S=cython.p_int, T=cython.p_int, out=cython.p_int, n=int)
     cdef object choose(self, Game game, int seat)
@@ -97,6 +101,8 @@ cdef class BlockPlay(Asked):
 cpdef int bits(object places, bint ordered) except -1
 @cython.locals(i=int)
 cpdef tuple places(int chosen)
+@cython.locals(element=int, count=int)
+cdef int cost_of(Game game, int seat, int index) except? -1
 @cython.locals(code=int)
 cpdef tuple encoded(Game game, object action, object printings)
 @cython.locals(kind=int, chosen=int)

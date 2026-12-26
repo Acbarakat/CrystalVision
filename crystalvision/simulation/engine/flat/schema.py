@@ -94,6 +94,27 @@ def layout() -> dict[str, int]:
         ("FIELD", 3 * zone),
     )
     entry = _fields("L_", "TURN", "CODE", "A", "B", "C")
+    # What ``core.payments`` counts, and the payment that it was asked for
+    paid = _fields(
+        "PAY_",
+        "TOTAL",
+        "NEED",  # an Element
+        "OF",  # as much CP of it
+        "CARD",  # place in hand of the card that is played
+        "BACKUP",  # place of the Backup whose ability is used
+        "ABILITY",  # its row of the printing table, NONE for a card
+        "NAMES",  # the row of its card
+        "CHEAPEST",  # whether only the cheapest payments count
+        "WANTED",  # the number of the payment to write down
+        "COUNT",
+        "BEST",  # how expensive the cheapest one is
+        "TIES",  # how many are
+        "BACKUPS",  # bits
+        "DISCARDS",  # bits
+        "SPECIAL",  # place in hand, as DISCARD
+        "SACRIFICE",
+        "DISCARD",
+    )
     state = _fields(
         "S_",
         "TURN",
@@ -148,6 +169,7 @@ def layout() -> dict[str, int]:
         "CP",  # Elements it can be discarded for
         "ORDER",  # its Elements in printed order: index + 1, four bits each
         "CP_ORDER",
+        "PRICE",  # its printed cost, which COST may exceed
         "NNAMES",
         "NABILITIES",
         ("NAMES", NAMES_MAX),
@@ -231,6 +253,7 @@ def layout() -> dict[str, int]:
         {"ZONE": zone},
         player,
         entry,
+        paid,
         state,
         ability,
         printing,
@@ -248,5 +271,7 @@ def layout() -> dict[str, int]:
             "ABILITIES_MAX": ABILITIES_MAX,
             "NAMES_MAX": NAMES_MAX,
             "OUT_MAX": 4096,  # legal actions, at most
+            "PAYMENTS_MAX": 256,  # as many as ``Game.payment_rows_for_action`` lists
+            "ODD_COST": 1 << 20,  # ASK_COST: whether it can be paid, not the cost
         },
     )

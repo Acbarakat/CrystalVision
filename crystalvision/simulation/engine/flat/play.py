@@ -42,6 +42,7 @@ from ..actions import (
 from ..agents import RandomAgent
 from ..cards import Card
 from ..draws import pick
+from ..heuristics import HeuristicPaymentAgent, SeatPayments
 from ..rules import RESPONSE_WINDOWS, Game
 from ..scripting import get_registry
 from ..state import GameState, Permanent, Step
@@ -50,8 +51,10 @@ from .asking import Asked, answers
 from .blocks import ZONES, decode_attack, encode
 from .bridge import Bridge, number
 from .core import (
+    ability_payments,
     act,
     calm,
+    card_payments,
     count_kind,
     decider,
     declarations,
@@ -66,7 +69,7 @@ from .core import (
     settle,
 )
 from .layout import *  # noqa: F403
-from .printings import NotFlat, elements
+from .printings import NotFlat, elements, need
 
 SWITCH = "CRYSTALVISION_BLOCK_PLAY"
 KEYWORDS = {HASTE: "Haste", BRAVE: "Brave", FIRST_STRIKE: "First Strike"}
@@ -120,7 +123,7 @@ class BlockPlay(Asked):
         #: actions from the engine or made of the codes
         self.n = 0
         self.listed: list | None = None
-        self.paid = array("i", bytes(4 * 8))  # what ``core.payments`` answers
+        self.paid = array("i", bytes(4 * PAY_SIZE))  # for ``core.payments``
         self.cp = array("i", bytes(4 * (3 + FIELD_MAX + HAND_MAX)))
         self.who = array("i", bytes(4 * 6 * FIELD_MAX))
         #: Whether the block was the state of the game after the last move
@@ -468,21 +471,24 @@ class BlockPlay(Asked):
         code, cards, action = out[chosen], 0, None
         kind = code & ~CARD
         if kind == DO_PLAY:
-            count = 0
-            if type(agent) is RandomAgent:
-                count = self.payment(seat, code & CARD, -1)
-            if count > 0:
-                self.payment(seat, code & CARD, pick(agent.rng, count))
+            if self.choose_payment(game, seat, code, agent):
                 paid = pointer(self.paid)
-                code |= paid[2] << 8
-                cards = paid[3]
+                code |= paid[PAY_BACKUPS] << 8
+                cards = paid[PAY_DISCARDS]
             else:
                 self.refresh(game)
                 action = agent.choose_payment(game, PLAYS[code & CARD])
                 code, cards = self.numbers(game, action)
         elif kind == DO_ABILITY:
-            self.refresh(game)
-            action = agent.choose_payment(game, self.action(seat, code))
+            action = self.action(seat, code)
+            # The log says what an ability was paid with, and ``paid`` does not.
+            if self.quiet and self.choose_payment(game, seat, code, agent):
+                action = ActivateAbility(
+                    action.ability_id, action.source, None, self.sources()
+                )
+            else:
+                self.refresh(game)
+                action = agent.choose_payment(game, action)
             code = 0
         self.current = False
         self.play(game, action, seat, code, cards, True)
@@ -513,27 +519,63 @@ class BlockPlay(Asked):
     # ------------------------------------------------------------------
     def pay(self, game: Game, action: Any, agent: Any) -> Any:
         """``agent.choose_payment(game, action)`` while the block is the state of
-        the game. A card that a random agent pays for gets the same payment, but
-        it only says which cards pay: enough to play it, not to show it."""
-        if isinstance(action, PlayCard) and type(agent) is RandomAgent:
+        the game. The payment for a card only says which cards pay: enough to play
+        it, not to show it."""
+        if isinstance(action, PlayCard):
             seat = decider(pointer(self.bridge.block))
-            count = self.payment(seat, action.hand_index, -1)
-            if count > 0:
-                self.payment(seat, action.hand_index, pick(agent.rng, count))
+            if self.choose_payment(game, seat, DO_PLAY | action.hand_index, agent):
                 return PlayCard(action.hand_index, self.sources())
         self.refresh(game)
         return agent.choose_payment(game, action)
 
-    def payment(self, seat: int, index: int, wanted: int) -> int:
-        """``core.payments``: how many there are for a card in hand."""
+    def choose_payment(self, game: Game, seat: int, code: int, agent: Any) -> bool:
+        """Write the payment that ``agent`` chooses for a card or an ability into
+        ``paid``, with the same draw. Returns False, without one, if the agent has
+        to choose it itself."""
+        if type(agent) is SeatPayments:
+            agent = agent.agents[seat]
+        cheapest = type(agent) is HeuristicPaymentAgent
+        if not cheapest and type(agent) is not RandomAgent:
+            return False
+        if self.payments(game, seat, code, cheapest, 0 if cheapest else NONE) < 1:
+            return False
+        paid = pointer(self.paid)
+        if cheapest and paid[PAY_TIES] == 1:
+            return True
+        wanted = pick(agent.rng, paid[PAY_TIES if cheapest else PAY_COUNT])
+        if wanted or not cheapest:  # number 0 is there already
+            S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
+            paid[PAY_WANTED] = wanted
+            payments(S, T, S_PLAYERS + seat * P_SIZE, paid, pointer(self.who))
+        return True
+
+    def payments(
+        self, game: Game, seat: int, code: int, cheapest: bool, wanted: int
+    ) -> int:
+        """``core.payments`` for a card or an ability: how many there are."""
         S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
+        paid, who, chosen = pointer(self.paid), pointer(self.who), code & CARD
+        paid[PAY_CHEAPEST], paid[PAY_WANTED], paid[PAY_BEST] = cheapest, wanted, 1 << 30
         p = S_PLAYERS + seat * P_SIZE
-        return payments(S, T, p, index, wanted, pointer(self.paid), pointer(self.who))
+        self.game, self.steady = game, 1
+        answers(self)
+        if code & ~CARD == DO_PLAY:
+            count = card_payments(S, T, p, chosen, paid, who)
+        else:
+            z, i = chosen >> 16, chosen >> 8 & 255
+            count = ability_payments(S, T, p, z, i, chosen & 255, paid, who)
+        self.game = None
+        return self.checked(count)
 
     def sources(self) -> Payment:
-        """The payment that :meth:`payment` was asked for."""
+        """The payment that :meth:`payments` was asked for."""
         paid = pointer(self.paid)
-        return Payment(places(paid[2]), places(paid[3]))
+        backups, discards = places(paid[PAY_BACKUPS]), places(paid[PAY_DISCARDS])
+        extras = [
+            None if paid[i] == NONE else paid[i]
+            for i in (PAY_SPECIAL, PAY_SACRIFICE, PAY_DISCARD)
+        ]
+        return Payment(backups, discards, (), (), (), *extras)
 
     # ------------------------------------------------------------------
     # Legal actions
@@ -605,7 +647,7 @@ class BlockPlay(Asked):
         seat = (a - S_PLAYERS) // P_SIZE
         player = state.players[seat]
         if what == ASK_COST:
-            return 1 if game._hand_play_actions(seat, hand_index=b) else 0
+            return cost_of(game, seat, b)
         if what == ASK_LIGHT_DARK:
             return 1 if game._light_dark_play_allowed(player, player.hand[b]) else 0
         if what == ASK_LOCKED:
@@ -719,6 +761,18 @@ def engine_act(game: Game, action: Any, seat: int) -> None:
     else:
         state.intent = ("end_turn",)
         game._priority_pass(seat)
+
+
+def cost_of(game: Game, seat: int, index: int) -> int:
+    """What a card in hand costs now: the CP, 256 times the Element and 4096 times
+    how much of it. ``ODD_COST`` if it is not that simple; it says then whether the
+    player can pay it."""
+    spec = game.card_payment_spec(game.state.players[seat].hand[index], index, seat)
+    element, count, odd = need(spec.required_elements)
+    if odd or count > spec.required_total or spec.cp_backup_element is not None:
+        options = game.payment_options_for_spec(spec, limit=1, player_index=seat)
+        return ODD_COST | (1 if options else 0)
+    return spec.required_total | element << 8 | count << 12
 
 
 def state_triggers(game: Game) -> bool:

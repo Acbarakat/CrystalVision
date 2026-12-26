@@ -29,16 +29,19 @@ import collections
 import random
 import weakref
 from contextlib import contextmanager
+from dataclasses import replace
 
 from ...envs.pettingzoo import FFTCGAECEnv, SeededSelectors
 from .. import compiled
+from ..abilities import ActivateAbility
 from ..actions import Payment, PlayCard
 from ..cards import Card, load_card_database
 from ..clone import clone
+from ..heuristics import HeuristicPaymentAgent
 from ..replay import _game_summary, state_digest
 from ..scripting import get_registry
 from . import layout as at
-from .blocks import differences
+from .blocks import differences, encode
 from .bridge import Bridge
 from .play import STEPS, BlockPlay
 from .printings import ELEMENTS, NotFlat
@@ -135,25 +138,41 @@ class Shadow:
             raise Different("\n".join(found))
 
     def payments(self, game, player, actions) -> list[str]:
-        """Differences in the payments for the cards that may be played."""
-        found = []
+        """Differences in the payments for the current actions, and in the one that
+        ``HeuristicPaymentAgent`` chooses."""
+        found, seat = [], game.decision_player
         for action in actions:
-            if not isinstance(action, PlayCard):
+            if not isinstance(action, (PlayCard, ActivateAbility)):
                 continue
-            seat, index = game.decision_player, action.hand_index
-            count = player.payment(seat, index, -1)
+            try:
+                code = encode(game, action, player.bridge.printings)[0]
+            except NotFlat:  # an ability that another card gave it
+                continue
+            count = player.payments(game, seat, code, False, at.NONE)
             self.steps[PAYMENTS, min(count, at.DONE)] += 1
             if count < 0:
                 continue
             ours = []
             for wanted in range(count):
-                player.payment(seat, index, wanted)
+                player.payments(game, seat, code, False, wanted)
                 ours.append(player.sources())
-            rows = game.payment_rows_for_action(PlayCard(index))
-            theirs = [Payment(backups, discards) for backups, discards, *_ in rows]
+            rows = [Payment(*row) for row in game.payment_rows_for_action(action)]
+            theirs = [_sources(row) for row in rows]
             if ours != theirs:
                 found.append(f"payments for {action}: {ours} != {theirs}")
+            agents = [HeuristicPaymentAgent(self.moves) for _ in range(2)]
+            if rows and player.choose_payment(game, seat, code, agents[0]):
+                cheapest = agents[1].choose_payment(game, action).payment
+                if player.sources() != _sources(cheapest):
+                    found.append(f"cheapest: {player.sources()} != {cheapest}")
+                if agents[0].rng.random() != agents[1].rng.random():
+                    found.append("cheapest: random numbers")
         return found
+
+
+def _sources(payment: Payment) -> Payment:
+    """What ``BlockPlay.sources`` says about a payment."""
+    return replace(payment, backup_elements=(), discard_elements=(), spent_cp=())
 
 
 class _Ahead:
