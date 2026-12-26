@@ -1,0 +1,409 @@
+"""Games on the flat state (#128): ``engine/flat/play.py`` and its shadow check."""
+
+import copy
+import dataclasses
+import pickle
+
+import pytest
+
+pytest.importorskip("pettingzoo")
+pytest.importorskip("lupa")
+
+from crystalvision.simulation.engine import compiled  # noqa: E402
+from crystalvision.simulation.engine.abilities import ActivateAbility  # noqa: E402
+from crystalvision.simulation.engine.actions import (  # noqa: E402
+    Attack,
+    DiscardToHandLimit,
+    Pass,
+    PlayCard,
+)
+from crystalvision.simulation.engine.cards import load_card_database  # noqa: E402
+from crystalvision.simulation.engine.clone import clone, fingerprint  # noqa: E402
+from crystalvision.simulation.engine.flat import core, play, shadow  # noqa: E402
+from crystalvision.simulation.engine.flat import layout as at  # noqa: E402
+from crystalvision.simulation.engine.flat.bridge import Bridge  # noqa: E402
+from crystalvision.simulation.engine.flat.printings import NotFlat  # noqa: E402
+from crystalvision.simulation.engine.replay import (  # noqa: E402
+    GameRecorder,
+    state_digest,
+)
+from crystalvision.simulation.engine.rules import IllegalAction  # noqa: E402
+from crystalvision.simulation.engine.state import (  # noqa: E402
+    Permanent,
+    Phase,
+    Step,
+)
+from crystalvision.simulation.envs.pettingzoo import (  # noqa: E402
+    FFTCGAECEnv,
+    SeededSelectors,
+)
+from crystalvision.simulation.learning import bench, ismcts, ladder  # noqa: E402
+from crystalvision.simulation.learning.policies import RandomPolicy  # noqa: E402
+
+SEED = 42_000_100
+
+
+@pytest.fixture(autouse=True)
+def on(monkeypatch):
+    monkeypatch.setenv(play.SWITCH, "on")
+
+
+def _env(condition="starter_mix", seed=SEED):
+    decks, pair, _label = ladder.ext.game_decks(condition, seed, seed)
+    env = FFTCGAECEnv(
+        [decks[pair[0]], decks[pair[1]]],
+        seed=seed,
+        reveal_all={0: "forget", 1: "forget"},
+        action_mode="base",
+        selectors=SeededSelectors(seed),
+        first_player=0,
+    )
+    env.reset(seed=seed)
+    return env
+
+
+def _play(env, moves, seed=1):
+    """Random moves; returns the state after each."""
+    policies = [RandomPolicy(seed), RandomPolicy(seed + 1)]
+    states = []
+    for _ in range(moves):
+        if env.game.over:
+            break
+        seat = env.possible_agents.index(env.agent_selection)
+        env.advance(policies[seat].choose_index(env, seat))
+        states.append(state_digest(env.game))
+        env.agent_selection = env.possible_agents[env.game.decision_player]
+    return states
+
+
+# ----------------------------------------------------------------------
+# The same games
+# ----------------------------------------------------------------------
+@pytest.mark.parametrize("workload", ["random_heur", "snapshot"])
+def test_whole_games_are_the_same_as_without_the_block(workload, monkeypatch):
+    """Every decision, digest, log line and random number of the whole game."""
+    bench.warm_up()
+    tasks = bench.tasks_for(workload, 1)
+    ours = [bench._strip(bench.trace(task)) for task in tasks]
+    monkeypatch.setenv(play.SWITCH, "off")
+    assert ours == [bench._strip(bench.trace(task)) for task in tasks]
+
+
+def test_searches_are_the_same_as_without_the_block(monkeypatch):
+    found = {}
+    for switch in ("on", "off"):
+        monkeypatch.setenv(play.SWITCH, switch)
+        env = _env()
+        _play(env, 40)
+        assert (env._block_play is None) == (switch == "off")
+        seat = env.game.decision_player
+        policy = ismcts.ISMCTSPolicy(iterations=8, seed=5, verify=True)
+        index = policy.choose_index(env, seat)
+        found[switch] = index, policy.last_root, policy.stats["sim_steps"]
+        assert policy.stats["contamination"] == 0
+    assert found["on"] == found["off"]
+
+
+@pytest.mark.parametrize("workload", ["random", "snapshot"])
+def test_every_move_is_the_engines(workload):
+    """Also: most steps are played on the block, so this checks something."""
+    bench.warm_up()
+    checked = shadow.Shadow()
+    shadow.play(checked, [workload], 1)
+    assert checked.moves > 200 and not checked.failures
+    for step in range(len(play.STEPS) + 1):  # payments too
+        total = sum(n for (what, _), n in checked.steps.items() if what == step)
+        assert checked.steps[step, at.DONE] > 0.75 * total > 0
+
+
+# ----------------------------------------------------------------------
+# When a game is played on the block, and when not
+# ----------------------------------------------------------------------
+def test_the_switch(monkeypatch):
+    for value, answer in (("on", True), ("off", False), ("auto", compiled.active())):
+        monkeypatch.setenv(play.SWITCH, value)
+        assert play.plays_on_block() == answer
+    monkeypatch.delenv(play.SWITCH)
+    assert play.plays_on_block() == compiled.active()
+    monkeypatch.setenv(play.SWITCH, "yes")
+    with pytest.raises(ValueError, match="auto, on or off"):
+        play.plays_on_block()
+
+
+def test_the_game_may_be_changed_between_moves():
+    """The interface, a test or a script does that; only a search promises not to."""
+    env = _env()
+    _play(env, 30)
+    twin = clone(env)
+    twin._block_play = None
+    for game in (env.game, twin.game):
+        player = game.state.players[game.decision_player]
+        player.damage_zone.append(player.deck.pop())
+        player.hand.append(player.break_zone.pop() if player.break_zone else None)
+        if player.hand[-1] is None:
+            player.hand.pop()
+    for each in (env, twin):
+        each._actions = each.game.legal_actions()
+    assert _play(env, 60) == _play(twin, 60)
+
+
+def test_an_illegal_action_changes_nothing():
+    env = _env()
+    _play(env, 20)
+    game, player = env.game, env._block_play
+    before = fingerprint(game)
+    with pytest.raises(IllegalAction):
+        player.apply(game, Attack(15))
+    unpaid = next(a for a in game.legal_actions() if isinstance(a, PlayCard))
+    with pytest.raises(IllegalAction):
+        player.apply(game, unpaid)
+    assert fingerprint(game) == before
+    twin = clone(env)
+    twin._block_play = None
+    assert _play(env, 40) == _play(twin, 40)
+
+
+def test_a_recorded_game_is_played_by_the_engine():
+    env = _env()
+    env._block_play.counts = {}
+    recorder = GameRecorder.attach(env.game)
+    _play(env, 10)
+    assert recorder.steps
+    assert env._block_play.counts == {}
+    recorder.detach()
+    _play(env, 10)
+    assert env._block_play.counts
+
+
+def test_a_state_without_a_block_is_played_by_the_engine():
+    env = _env()
+    _play(env, 60)
+    game = env.game
+    forwards = [p for player in game.state.players for p in player.forwards]
+    forwards[0].damage = 0.5
+    twin = clone(env)
+    twin._block_play = None
+    env._block_play.counts = counts = {}
+    assert _play(env, 1) == _play(twin, 1) and counts == {}
+    assert _play(env, 80) == _play(twin, 80)
+    assert counts  # the damage is gone after the turn
+
+
+def test_effects_of_a_turn_end_after_the_discard_to_the_hand_limit():
+    """The engine keeps them in lists of its own, so it has to end the turn."""
+    env = _env()
+    game = env.game
+    player = game.state.players[game.state.turn_player]
+    while len(player.hand) <= game.rules.hand_limit:
+        player.hand.append(player.deck.pop())
+    game.state.phase = Phase.END
+    game.state.hand_discard_pending = True
+    game.turn_effects.append((game.state.turn, 0, "damage_increase", {}, None))
+    twin = clone(game)
+    env._block_play.apply(game, DiscardToHandLimit((0,)))
+    twin.apply(DiscardToHandLimit((0,)))
+    assert game.turn_effects == [] and game.state.turn == 2
+    assert state_digest(game) == state_digest(twin)
+
+
+def _field(game, seat, zone, *codes):
+    """Permanents from an earlier turn, instead of those in ``zone``."""
+    cards = load_card_database()
+    permanents = [Permanent(cards.get(code), entered_turn=0) for code in codes]
+    getattr(game.state.players[seat], zone)[:] = permanents
+    return permanents
+
+
+def _both(env, action):
+    """The legal actions after ``action``, which the engine alone must also give."""
+    game = env.game
+    twin = clone(game)
+    env._block_play.counts = {}
+    env._block_play.apply(game, action)
+    twin.apply(action)
+    assert state_digest(game) == state_digest(twin)
+    assert game.legal_actions() == twin.legal_actions()
+    actions = game.take_settled_actions()
+    assert actions is None or actions == twin.legal_actions()
+    return twin.legal_actions()
+
+
+def test_a_backup_with_the_elements_of_the_other_field_pays_for_abilities():
+    env = _env()
+    game = env.game
+    _field(game, 0, "forwards", "1-116L")  # Prishe: an ability for 1 Earth CP
+    _field(game, 0, "backups", "1-103C")  # Kimahri: the opponent's Elements
+    _field(game, 1, "forwards", "1-069C", "1-096C")
+    for player in game.state.players:
+        player.hand[:] = []
+    abilities = [a for a in _both(env, Attack(0)) if isinstance(a, ActivateAbility)]
+    assert [a.source.zone for a in abilities] == ["forwards"]
+    assert set(env._block_play.counts) == {(step, at.DONE) for step in range(4)}
+
+
+def test_a_party_member_that_left_still_protects_the_others():
+    env = _env()
+    state = env.game.state
+    knight, geomancer, thief = _field(
+        env.game, 0, "forwards", "1-165C", "1-168C", "1-069C"
+    )
+    state.phase, state.step = Phase.ATTACK, Step.BLOCK_RESPONSE
+    state.party, state.attacker = [knight, geomancer, thief], knight
+    (state.blocker,) = _field(env.game, 1, "forwards", "1-201S")
+    state.players[0].hand.append(state.players[0].forwards.pop(0).card)
+    state.response_player, state.response_passed = 1, {0}
+    _both(env, Pass())
+    assert geomancer in state.players[0].forwards and geomancer.damage == 0
+
+
+def test_other_rules_are_played_by_the_engine():
+    env = _env()
+    env.game.rules = dataclasses.replace(env.game.rules, max_backups=4)
+    twin = clone(env)
+    twin._block_play = None
+    env._block_play.counts = counts = {}
+    assert _play(env, 80) == _play(twin, 80) and counts
+    env.game.rules = twin.game.rules = dataclasses.replace(
+        env.game.rules, enforce_field_limits=False
+    )
+    counts.clear()
+    assert _play(env, 20) == _play(twin, 20) and not counts
+
+
+# ----------------------------------------------------------------------
+# Copies
+# ----------------------------------------------------------------------
+def test_a_copy_of_a_game_has_a_block_of_its_own():
+    env = _env()
+    _play(env, 30)
+    before = fingerprint(env.game)
+    sim = clone(env)
+    sim.simulate()
+    assert sim._block_play is not env._block_play
+    assert sim._block_play.game is None
+    lines = len(sim.game.state.log)
+    plain = clone(env)
+    plain._block_play = None
+    plain.simulate()
+    actions, states = [], []
+    for each in (sim, plain):
+        policies = [RandomPolicy(3), RandomPolicy(4)]
+        for _ in range(60):
+            if each.game.over:
+                break
+            seat = each.game.decision_player
+            actions.append(list(each._actions))
+            index = policies[seat].choose_index(each, seat)
+            each.advance(index)
+            each.agent_selection = each.possible_agents[each.game.decision_player]
+        states.append(each.game)
+    half = len(actions) // 2
+    assert actions[:half] == actions[half:]
+    ours, theirs = states
+    # A simulation leaves out most of its log, which nobody reads.
+    assert lines <= len(ours.state.log) < len(theirs.state.log)
+    ours.state.log, theirs.state.log = [], []
+    assert state_digest(ours) == state_digest(theirs)
+    assert fingerprint(env.game) == before
+
+
+@pytest.mark.parametrize(
+    "copied", [copy.copy, copy.deepcopy, lambda p: pickle.loads(pickle.dumps(p))]
+)
+def test_other_copies_start_empty(copied):
+    env = _env()
+    _play(env, 10)
+    env._block_play.current = True
+    made = copied(env._block_play)
+    assert type(made) is play.BlockPlay
+    assert not made.current and made.bridge.cards == [None]
+
+
+# ----------------------------------------------------------------------
+# Errors
+# ----------------------------------------------------------------------
+@pytest.mark.python_engine
+def test_an_error_in_a_question_is_raised(monkeypatch):
+    env = _env()
+    player = env._block_play
+
+    def broken(*_args):
+        raise RuntimeError("from a script")
+
+    monkeypatch.setattr(play, "has_keyword", broken)
+    monkeypatch.setattr(
+        core, "may_attack", lambda *a: core.ask(at.ASK_KEYWORD, a[2], at.HASTE)
+    )
+    with pytest.raises(RuntimeError, match="from a script"):
+        _play(env, 200)
+    assert player.error is None and player.game is None and not player.current
+    assert player.bridge.cards != [None]  # but nothing of the game is left
+    assert not player.bridge.permanents
+
+
+@pytest.mark.python_engine
+def test_an_answer_that_is_no_number_leaves_the_step_to_the_engine(monkeypatch):
+    env = _env()
+    game = env.game
+    _field(game, 0, "forwards", "1-116L")
+    for player in game.state.players:
+        player.hand[:] = []
+
+    def half(_value):
+        raise NotFlat("half a point of power")
+
+    monkeypatch.setattr(play, "number", half)
+    monkeypatch.setattr(core, "usable", lambda *a: core.ask(at.ASK_POWER, a[7], 0))
+    _both(env, Attack(0))
+    assert env._block_play.counts[3, at.LEFT_LIMIT]
+
+
+@pytest.mark.python_engine
+def test_the_shadow_check_notices_a_wrong_core(monkeypatch):
+    """A core that lets a permanent enter dull."""
+    enter = core.enter
+    monkeypatch.setattr(core, "enter", lambda S, T, p, c, f: enter(S, T, p, c, at.DULL))
+    bench.warm_up()
+    with pytest.raises(shadow.Different, match="PlayCard"):
+        shadow.play(shadow.Shadow(), ["random"], 1)
+
+
+@pytest.mark.python_engine
+def test_the_shadow_check_notices_a_wrong_payment(monkeypatch):
+    """The payments are all there, but in another order."""
+    pick = core.pick_backups
+
+    def reverse(S, T, p, q, index, total, left, *rest):
+        return pick(S, T, p, q, index, total, S[p + at.P_NFIELD + 1] - left, *rest)
+
+    calls = []
+
+    def once(*args):
+        if len(calls) % 2 == 0:
+            calls.append(1)
+            try:
+                return reverse(*args)
+            finally:
+                calls.append(1)
+        return pick(*args)
+
+    monkeypatch.setattr(core, "pick_backups", once)
+    bench.warm_up()
+    with pytest.raises(shadow.Different, match="payments for PlayCard"):
+        shadow.play(shadow.Shadow(), ["random"], 2)
+
+
+@pytest.mark.python_engine
+def test_the_shadow_check_notices_a_wrong_bridge(monkeypatch):
+    """A bridge that does not read damage."""
+    read = Bridge.read_permanent
+
+    def lazy(self, S, permanent, f):
+        damage = permanent.damage
+        read(self, S, permanent, f)
+        permanent.damage = damage
+
+    monkeypatch.setattr(Bridge, "read_permanent", lazy)
+    bench.warm_up()
+    with pytest.raises(shadow.Different, match="forwards"):
+        shadow.play(shadow.Shadow(), ["random"], 2)

@@ -1,4 +1,4 @@
-"""The flat game state (#128): its layout, its rules, the bridge, the shadow check."""
+"""The flat game state (#128): its layout, the bridge and what its rules may use."""
 
 import ast
 import copy
@@ -16,8 +16,7 @@ from crystalvision.simulation.engine.cards import load_card_database  # noqa: E4
 from crystalvision.simulation.engine.flat import blocks  # noqa: E402
 from crystalvision.simulation.engine.flat import declare  # noqa: E402
 from crystalvision.simulation.engine.flat import layout as at  # noqa: E402
-from crystalvision.simulation.engine.flat import messages, schema, shadow  # noqa: E402
-from crystalvision.simulation.engine.flat.board import Board  # noqa: E402
+from crystalvision.simulation.engine.flat import messages, schema  # noqa: E402
 from crystalvision.simulation.engine.flat.bridge import Bridge  # noqa: E402
 from crystalvision.simulation.engine.flat.printings import (  # noqa: E402
     KEYS,
@@ -28,7 +27,6 @@ from crystalvision.simulation.engine.clone import clone, fingerprint  # noqa: E4
 from crystalvision.simulation.engine.rules import Game  # noqa: E402
 from crystalvision.simulation.engine.scripting import get_registry  # noqa: E402
 from crystalvision.simulation.engine.state import Permanent  # noqa: E402
-from crystalvision.simulation.learning import bench  # noqa: E402
 
 FLAT = Path(blocks.__file__).parent
 
@@ -60,7 +58,8 @@ def test_names_are_used_once_and_records_do_not_overlap():
 
 
 def test_every_card_has_a_row(printings):
-    """Also proves that no script key or handler is unknown to the table."""
+    """Also proves that no script key or handler is unknown to the table, which
+    would leave every game with that card to the engine."""
     cards = list(load_card_database().cards.values())
     numbers = {printings.number(card) for card in cards}
     assert 0 not in numbers
@@ -70,12 +69,20 @@ def test_every_card_has_a_row(printings):
         assert printings.table[row + at.Q_POWER] == (card.power or 0)
 
 
-def test_an_unknown_script_key_is_an_error(printings, monkeypatch):
+def test_a_card_that_the_core_does_not_know_has_no_row(monkeypatch):
+    """Something new in a script: the engine plays games with it."""
     monkeypatch.delitem(KEYS, "must_attack")
-    fresh = Printings(get_registry())
-    with pytest.raises(KeyError, match="must_attack"):
-        for card in load_card_database().cards.values():
+    fresh, cards = Printings(get_registry()), load_card_database().cards.values()
+    refused = []
+    for card in cards:
+        try:
             fresh.number(card)
+        except NotFlat as error:
+            refused.append(str(error))
+    assert refused and all("must_attack" in text for text in refused)
+    monkeypatch.setattr(get_registry(), "power_grants_nonnegative", False)
+    with pytest.raises(NotFlat, match="never lower power"):
+        Printings(get_registry()).number(load_card_database().get("1-001H"))
 
 
 # ----------------------------------------------------------------------
@@ -146,8 +153,7 @@ def test_every_field_of_a_permanent_is_in_the_block(busy):
             known = game.state.players[0].forwards
             changed = getattr(known[0], name)
             setattr(known[0], name, copy.copy(old))
-            if name == "damaged_by":
-                theirs.pairs = 0  # as if the core had added it
+            theirs.synced[:] = before  # as if the core had made the change
             theirs.read(game)
             assert getattr(known[0], name) == changed, name
         setattr(permanent, name, old)
@@ -245,6 +251,30 @@ def test_reading_moves_the_same_objects(busy):
     assert blocks.differences(expected, Bridge(ours).write(busy)) == []
 
 
+def test_a_step_can_be_taken_back(busy):
+    """The objects follow the block back, and a permanent that was never on the
+    field is forgotten."""
+    ours = Bridge()
+    ours.write(busy)
+    before, block = fingerprint(busy), ours.block
+    first = busy.state.players[0].forwards[0]
+    was, new = block[:], block[at.S_NEXT_UID]
+    row = at.S_PLAYERS + at.P_FIELD
+    block[row + at.F_UID] = new
+    block[row + at.F_DAMAGE] = 4000
+    block[at.S_NEXT_UID] += 1
+    block[at.S_TURN] += 1
+    ours.read(busy)
+    assert busy.state.players[0].forwards[0] is ours.permanents[new] is not first
+    assert fingerprint(busy) != before
+    block[:] = was
+    ours.forget()
+    ours.read(busy)
+    assert busy.state.players[0].forwards[0] is first
+    assert fingerprint(busy) == before
+    assert new not in ours.permanents and ours.next_uid == new
+
+
 def test_reading_makes_new_permanents(busy):
     ours = Bridge()
     ours.write(busy)
@@ -321,75 +351,6 @@ def test_an_overflow_is_reported_and_nothing_is_overwritten(game):
     assert block == before
 
 
-# ----------------------------------------------------------------------
-# Real games
-# ----------------------------------------------------------------------
-@pytest.mark.parametrize("workload", ["random", "snapshot"])
-def test_the_core_plays_like_the_engine(workload):
-    bench.warm_up()
-    checked = shadow.Shadow()
-    shadow.play(checked, [workload], 1)
-    lists = checked.results.pop("legal actions the same")
-    assert checked.results["the same"] > 0.4 * checked.results.total()
-    assert lists > 100
-
-
-@pytest.mark.parametrize("workload", ["random_heur", "snapshot"])
-def test_a_game_that_goes_to_the_block_and_back_is_the_same(workload):
-    """Every decision, digest and random number of the whole game."""
-    bench.warm_up()
-    tasks = bench.tasks_for(workload, 1)
-    plain = [bench._strip(bench.trace(task)) for task in tasks]
-    checked = shadow.Shadow()
-    with shadow.shadowed(checked):
-        assert [bench._strip(bench.trace(task)) for task in tasks] == plain
-    assert not checked.failures and checked.went_on > 100
-
-
-class _Forgetful(Board):
-    """A core that forgets the last card a player drew."""
-
-    def play(self, code, cards=0):
-        before = self.block[at.S_PLAYERS + at.P_NHAND]
-        answer = super().play(code, cards)
-        if self.block[at.S_PLAYERS + at.P_NHAND] > before:
-            self.block[at.S_PLAYERS + at.P_NHAND] -= 1
-        return answer
-
-
-def test_the_shadow_check_notices_a_wrong_core():
-    bench.warm_up()
-    checked = shadow.Shadow()
-    checked.board = _Forgetful
-    with pytest.raises(shadow.Different, match="hand of 0"):
-        shadow.play(checked, ["random"], 1)
-
-
-def test_the_shadow_check_notices_a_wrong_bridge(monkeypatch):
-    class Lazy:
-        """A bridge that does not read damage (compiled, it has no subclasses)."""
-
-        def __init__(self, like=None):
-            vars(self)["real"] = Bridge(like and like.real)
-
-        def __getattr__(self, name):
-            return getattr(self.real, name)
-
-        def __setattr__(self, name, value):
-            setattr(self.real, name, value)
-
-        def read(self, game):
-            damage = [p.damage for p in game.state.players[0].forwards]
-            self.real.read(game)
-            for permanent, old in zip(game.state.players[0].forwards, damage):
-                permanent.damage = old
-
-    monkeypatch.setattr(shadow, "Bridge", Lazy)
-    bench.warm_up()
-    with pytest.raises(shadow.Different, match="forwards of 0"):
-        shadow.play(shadow.Shadow(), ["random"], 2)
-
-
 def test_an_unknown_log_entry_is_an_error(printings):
     block = array("i", bytes(4 * at.S_SIZE))
     block[at.S_NLOG] = 1
@@ -403,7 +364,7 @@ def test_the_core_only_uses_numbers():
     names of the schema besides its own."""
     source = (FLAT / "core.py").read_text(encoding="utf-8")
     functions = {n.name for n in ast.parse(source).body if hasattr(n, "name")}
-    known = {*schema.layout(), *functions, "range"}
+    known = {*schema.layout(), *functions, "range", "ask"}
     for function in ast.parse(source).body:
         if not isinstance(function, ast.FunctionDef):
             continue

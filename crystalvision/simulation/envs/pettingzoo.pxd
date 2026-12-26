@@ -7,6 +7,7 @@ from crystalvision.simulation.engine.state cimport GameState, Permanent, PlayerS
 from crystalvision.simulation.engine.rules cimport Game, GameRules
 from crystalvision.simulation.engine.actions cimport DiscardToHandLimit, PartyAttack, PlayCard
 from crystalvision.simulation.engine.abilities cimport ActivateAbility
+from crystalvision.simulation.engine.flat.play cimport BlockPlay
 
 
 @cython.final

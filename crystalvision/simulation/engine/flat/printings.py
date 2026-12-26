@@ -11,6 +11,7 @@ from __future__ import annotations
 from array import array
 
 from .. import cards, rules
+from ..abilities import ActivateAbility
 from ..cards import Card, card_info
 from ..scripting import get_registry
 from . import layout as at
@@ -26,7 +27,7 @@ WINDOWS = {None: 0, "": 0, "attack_declaration": 1, "block_response": 2}
 OTHER_WINDOW = 3
 
 #: Script keys -> flags of the printing. 0: the rules in ``core.py`` need not
-#: know. A key that is missing here is an error, so that none is overlooked.
+#: know. The engine plays games with a key that is missing here.
 KEYS = {
     "activated": 0,  # these four are rows of their own
     "activated2": 0,
@@ -133,8 +134,15 @@ def _bits(flags) -> int:
     return sum(flag for flag, holds in flags if holds)
 
 
-def _elements(values) -> int:
+def elements(values) -> int:
     return sum(1 << ELEMENTS.index(value) for value in set(values))
+
+
+def _order(values) -> int:
+    return sum(
+        ELEMENTS.index(value) + 1 << 4 * i
+        for i, value in enumerate(dict.fromkeys(values))
+    )
 
 
 def _need(requirements) -> tuple[int, int, bool]:
@@ -154,13 +162,13 @@ class Printings:
     """The table for one script registry."""
 
     def __init__(self, registry) -> None:
-        if not registry.power_grants_nonnegative:
-            raise ValueError("core.py expects power grants that never lower power")
         self.registry = registry
         self.epoch = cards._info_epoch  # changes when the scripts are read again
         self.table = array("i", bytes(4 * at.PRINTINGS_MAX * at.Q_SIZE))
         self.cards: list[Card | None] = [None]  # number 0 is no card
         self.abilities: list[tuple[str, ...]] = [()]
+        #: what ``play.py`` made of the numbers of an ability
+        self.actions: dict[int, ActivateAbility] = {}
         self._numbers: dict[Card, int] = {}
         self._names: dict[str, int] = {}
 
@@ -172,10 +180,13 @@ class Printings:
         return self._names.setdefault(name, len(self._names))
 
     def _add(self, card: Card) -> int:
-        row = self._row(card)
         number = len(self.cards)
         if number >= at.PRINTINGS_MAX:
-            raise ValueError("Too many printings: raise PRINTINGS_MAX")
+            raise NotFlat("Too many printings: raise PRINTINGS_MAX")
+        try:
+            row = self._row(card)
+        except (KeyError, ValueError) as error:  # a script does something new
+            raise NotFlat(f"No row for {card.code}: {error}") from error
         self.table[number * at.Q_SIZE : (number + 1) * at.Q_SIZE] = array("i", row)
         self.cards.append(card)
         info = card_info(card, self.registry)
@@ -185,6 +196,8 @@ class Printings:
 
     def _row(self, card: Card) -> list[int]:
         info, text = card_info(card, self.registry), card.text or ""
+        if not self.registry.power_grants_nonnegative:
+            raise ValueError("core.py expects power grants that never lower power")
         element, count, odd = _need(info.requirements)
         flags, events = 0, 0
         for key in info.keys:
@@ -211,6 +224,11 @@ class Printings:
             flags |= at.OWN_COST
         if odd:
             flags |= at.ODD_NEED
+        if any(
+            "cannot block" in clause or "cannot be blocked" in clause
+            for clause in rules._text_clauses_of(text)
+        ):
+            flags |= at.BLOCK_RULE
         if (
             rules._party_any_element_text(text)
             or rules._party_restricted_any_element_text(text)
@@ -232,8 +250,10 @@ class Printings:
         row[at.Q_LIGHT_DARK] = (
             ELEMENTS.index(info.light_dark) if info.light_dark else -1
         )
-        row[at.Q_ELEMENTS] = _elements(info.elements or ())
-        row[at.Q_CP] = _elements(info.cp_elements)
+        row[at.Q_ELEMENTS] = elements(info.elements or ())
+        row[at.Q_CP] = elements(info.cp_elements)
+        row[at.Q_ORDER] = _order(info.elements or ())
+        row[at.Q_CP_ORDER] = _order(info.cp_elements)
         row[at.Q_NNAMES] = len(names)
         row[at.Q_NABILITIES] = len(abilities)
         row[at.Q_NAMES : at.Q_NAMES + len(names)] = names

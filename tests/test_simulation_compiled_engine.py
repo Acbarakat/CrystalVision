@@ -3,6 +3,7 @@
 import ast
 import importlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -306,7 +307,11 @@ def test_compiled_games_equal_python_games():
     assert results[1][3] == ["Attack(forward_index=1)"]
     # What can be imported from a module does not depend on the engine, but for
     # names that are C constants and functions there.
-    flat = importlib.import_module(f"{compiled.PACKAGE}.engine.flat.layout")
-    in_c = {"annotations", "pointer", "identity", *vars(flat)}
+    in_c = {"annotations"}
+    for name in ("layout", "arrays"):
+        module = importlib.import_module(f"{compiled.PACKAGE}.engine.flat.{name}")
+        in_c.update(vars(module))
+    rules = compiled.ENGINE_DIR / "flat" / "core.py"
+    in_c.update(re.findall(r"^def (\w+)", rules.read_text("utf-8"), re.MULTILINE))
     for name, known in results[0][4].items():
         assert set(known) - set(results[1][4][name]) <= in_c, name

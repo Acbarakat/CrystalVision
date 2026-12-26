@@ -66,6 +66,7 @@ from ..engine.heuristics import HeuristicPaymentAgent
 from ..engine.cards import Card
 from ..engine.abilities import ActivateAbility, sequential_target_selection
 from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
+from ..engine.flat.play import BlockPlay, plays_on_block
 from ..engine.rules import Game, GameRules
 from ..engine.state import Phase
 
@@ -549,9 +550,11 @@ class FFTCGAECEnv(AECEnv):
         self._settled: list | None = None
         # Skip the engine's check that a chosen action is legal. Only for an
         # env that picks from its own ``legal_actions`` and payments and does
-        # nothing else to the game (a search's simulations): they are legal
-        # by construction. See ``Game.apply``.
+        # nothing else to the game (:meth:`simulate`): they are legal by
+        # construction. See ``Game.apply``.
         self.trusted = False
+        # Plays the moves as ``Game.apply`` does, only faster (``flat/play.py``).
+        self._block_play: BlockPlay | None = None
         self.decks = decks
         self.rules = rules
         self.seed = seed
@@ -688,6 +691,7 @@ class FFTCGAECEnv(AECEnv):
         self._party_pick = None
         self._party_options = []
         self._settled = None
+        self._block_play = BlockPlay() if plays_on_block() else None
         self.game = Game(
             self.decks,
             names=self.possible_agents,
@@ -713,6 +717,14 @@ class FFTCGAECEnv(AECEnv):
         self._agent_selector.reset()
         self.agent_selection = self.possible_agents[self.game.decision_player]
         self._actions = self._decision_actions()
+
+    def simulate(self) -> None:
+        """Make this copy one that only a search plays on. Every action comes from
+        its own legal actions and payments, nothing else changes its game, and
+        nobody reads the game's log: it is not complete from here on."""
+        self.trusted = True
+        if self._block_play is not None:
+            self._block_play.silence()
 
     def _decision_actions(self):
         """The current discrete actions.
@@ -868,10 +880,17 @@ class FFTCGAECEnv(AECEnv):
             chosen = DiscardToHandLimit(tuple(sorted(self._picked_discards)))
             self._picked_discards = []
         elif isinstance(chosen, (PlayCard, ActivateAbility)) and chosen.payment is None:
-            chosen = self.payment_agent.choose_payment(game, chosen)
+            player = self._block_play
+            if player is not None and self.trusted and player.current:
+                chosen = player.pay(game, chosen, self.payment_agent)
+            else:
+                chosen = self.payment_agent.choose_payment(game, chosen)
         # A choice made in several steps does not change the game, so its
         # decision player is still the agent whose turn it is.
-        game.apply(chosen, game.decision_player, self.trusted)
+        if self._block_play is None:
+            game.apply(chosen, game.decision_player, self.trusted)
+        else:
+            self._block_play.apply(game, chosen, self.trusted)
         if not game.over:
             # Nothing has touched the game since apply() settled priority, so
             # its legal-action list is still current.
