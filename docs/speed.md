@@ -8,77 +8,104 @@ The target was a tenth of the time and a tenth of the memory. With the
 [compiled engine](#the-compiled-engine) the largest searches come more than
 halfway there; the other games and memory do not:
 
-- searches are **4.8x to 5.7x faster**, random games **4.0x to 4.4x**, linear-Q
-  snapshot games **2.8x**, and rendered frames 19x;
-- games with a network player are **1.8x to 2.1x faster** one at a time, and
-  about **2.7x** (raw network) and **5x** (guided search) with batching;
-- a process without torch needs **2.3x to 2.6x less memory**, and a pool of
-  workers **3.2x to 3.6x less**.
+- searches are **5.0x to 5.8x faster**, random games **4.5x to 4.8x**, linear-Q
+  snapshot games **2.9x to 3.0x**, and rendered frames 13x;
+- games with a network player are **1.9x** (raw network) and **2.4x** (guided
+  search) faster one at a time, and **3.6x** and **5.0x** with batching;
+- a process without torch needs **2.2x to 2.5x less memory**, and a pool of 12
+  workers **3.0x to 5.1x less**.
 
+The changes before the compiled engine (#129) made games 1.6x to 2.8x faster, the
+compiled engine and the smaller savings with it another 1.2x to 2.1x.
 [What is left](#what-is-left-on-the-way-to-10x) says what the rest would take.
 
 ## Results
 
-Measured side by side: the original version and this one (compiled engine, tuned
-build) played the same games at the same time on the same machine (i7-5960X, 14
-threads in WSL, Python 3.12.3). A long experiment used the other 12 threads, so
-single times are higher than on an idle machine; compare the ratios.
+Three versions played the same games on an otherwise idle machine (i7-5960X, 7
+cores in WSL, Python 3.12.3):
+
+- **original:** f987977, before any of this work;
+- **before:** 24cd2ae, `main` just before the compiled engine;
+- **now:** the compiled engine, tuned build.
+
+Six processes ran at a time, each on a physical core of its own, with the
+versions mixed. Short games are medians of three runs. Single runs were within
+about 10% of the ratios shown.
 
 ### Games
 
-| Players | Games | Time per game, original | Now | Faster | Memory, original | Now | Smaller |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| random v random | 60 | 201 ms | 46 ms | **4.4x** | 134 MB | 59 MB | 2.3x |
-| random v random, heuristic sub-decisions | 60 | 203 ms | 50 ms | **4.0x** | 135 MB | 60 MB | 2.3x |
-| snapshot v snapshot | 60 | 103 ms | 37 ms | **2.8x** | 132 MB | 58 MB | 2.3x |
-| snapshot v snapshot, heuristic sub-decisions | 60 | 104 ms | 38 ms | **2.8x** | 133 MB | 58 MB | 2.3x |
-| network (#122) v snapshot | 30 | 283 ms | 155 ms | **1.8x** | 730 MB | 663 MB | 1.1x |
-| ISMCTS10 v snapshot | 5 | 27.2 s | 5.7 s | **4.8x** | 140 MB | 61 MB | 2.3x |
-| ISMCTS50 v snapshot | 5 | 167.1 s | 29.2 s | **5.7x** | 179 MB | 70 MB | 2.5x |
-| ISMCTS50 v snapshot, heuristic sub-decisions | 5 | 213.0 s | 40.9 s | **5.2x** | 181 MB | 71 MB | 2.6x |
-| guided ISMCTS50 (#122) v snapshot | 5 | 24.9 s | 12.0 s | **2.1x** | 748 MB | 672 MB | 1.1x |
+| Players | Games | Time per game, original | Before | Now | Faster than original | Than before |
+| --- | --- | --- | --- | --- | --- | --- |
+| random v random | 150 | 115 ms | 47 ms | 25 ms | **4.5x** | 1.9x |
+| random v random, heuristic sub-decisions | 150 | 125 ms | 52 ms | 26 ms | **4.8x** | 2.0x |
+| snapshot v snapshot | 150 | 69 ms | 39 ms | 23 ms | **3.0x** | 1.7x |
+| snapshot v snapshot, heuristic sub-decisions | 150 | 68 ms | 38 ms | 23 ms | **2.9x** | 1.7x |
+| network (#122) v snapshot | 500 | 201 ms | 122 ms | 104 ms | **1.9x** | 1.2x |
+| ISMCTS10 v snapshot | 10 | 17.7 s | 6.6 s | 3.5 s | **5.0x** | 1.9x |
+| ISMCTS50 v snapshot | 10 | 87.1 s | 31.1 s | 15.5 s | **5.6x** | 2.0x |
+| ISMCTS50 v snapshot, heuristic sub-decisions | 10 | 102.3 s | 37.3 s | 17.6 s | **5.8x** | 2.1x |
+| ISMCTS50 v2, arm A2 (#121) v snapshot | 10 | | 27.2 s | 14.8 s | | 1.8x |
+| ISMCTS50 v2, arm A3 (#121) v snapshot | 10 | | 12.5 s | 6.4 s | | 1.9x |
+| guided ISMCTS50 (#122) v snapshot | 30 | 17.1 s | 8.8 s | 7.3 s | **2.4x** | 1.2x |
 
-"Memory" is the peak RSS of one process that loads everything itself. Network
-players spend nearly all of theirs on torch; see [below](#how-to-run-fast) for
-the smaller CPU-only build.
+Peak memory (RSS) of one process that loads everything itself:
 
-Without a build, the same code runs on the Python engine: 1.6x to 2.7x faster
-than the original.
+| Players | Original | Before | Now | Smaller than original |
+| --- | --- | --- | --- | --- |
+| random or snapshot | 136 MB | 56 MB | 61 MB | **2.2x** |
+| ISMCTS10 | 143 MB | 56 MB | 63 MB | **2.3x** |
+| ISMCTS50 | 179 MB | 63 MB | 72 MB | **2.5x** |
+| ISMCTS50, heuristic sub-decisions | 181 MB | 64 MB | 71 MB | **2.5x** |
+| ISMCTS50 v2, arms A2 and A3 | | 59 MB | 66 MB | |
+| network or guided search | 748 MB | 670 MB | 675 MB | **1.1x** |
+
+The compiled engine needs 5 to 9 MB more per process than the Python one did
+before it: that is its machine code. Forked workers share it, so a
+[pool](#a-pool-of-workers) does not grow. Network players spend nearly all of
+their memory on torch; see [below](#how-to-run-fast) for the smaller CPU-only
+build.
+
+Without a build, the same code runs on the Python engine: 1.7x to 3.6x faster
+than the original, and 1.1x to 1.3x faster than before.
 
 ### Loops around the engine
 
-| Loop | Original | Now | Faster |
-| --- | --- | --- | --- |
-| Command-line game, two `RandomAgent` seats | 265 ms | 47 ms | **5.7x** |
-| The same game, recorded | 477 ms | 120 ms | **4.0x** |
-| Verified replay of the record | 386 ms | 103 ms | **3.8x** |
-| One pygame frame (`rgb_array`) | 327 ms | 17 ms | **19x** |
+| Loop | Original | Before | Now | Faster than original | Than before |
+| --- | --- | --- | --- | --- | --- |
+| Command-line game, two `RandomAgent` seats | 140 ms | 50 ms | 25 ms | **5.6x** | 2.0x |
+| The same game, recorded | 278 ms | 108 ms | 63 ms | **4.4x** | 1.7x |
+| Verified replay of the record | 227 ms | 95 ms | 56 ms | **4.1x** | 1.7x |
+| One pygame frame (`rgb_array`) | 158 ms | 12 ms | 12 ms | **13x** | same |
 
 ### Many live games at once
 
 Games stepped in turn with random moves, as a game server would. Memory is what
 the process has to itself.
 
-| Live games in one process | Decisions per second, original | Now | Faster | Memory, original | Now |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 597 | 2847 | **4.8x** | 53 MB | 22 MB |
-| 10 | 646 | 2568 | **4.0x** | 54 MB | 23 MB |
-| 100 | 728 | 2819 | **3.9x** | 75 MB | 33 MB |
+| Live games in one process | Decisions per second, original | Before | Now | Faster than original | Memory, original | Before | Now |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1277 | 1660 | 3035 | **2.4x** | 48 MB | 23 MB | 24 MB |
+| 10 | 1025 | 1946 | 4440 | **4.3x** | 49 MB | 24 MB | 23 MB |
+| 100 | 949 | 2383 | 4693 | **4.9x** | 71 MB | 35 MB | 34 MB |
 
 One game in progress takes 103 KB of Python memory instead of 285 KB (measured
 with 100 live games after 60 decisions each), and a new game 35 KB instead of
-54 KB.
+54 KB. On the Python engine these are 167 KB and 78 KB, more than the 111 KB and
+43 KB before, because every copy of a card in a deck now has a larger attribute
+dictionary there.
 
 ### A pool of workers
 
-A small ladder run on the Python engine, total for all processes. Shared pages
-count once (PSS).
+A small ladder run with 12 workers, each version alone on the whole machine.
+Memory is the total for all processes; shared pages count once (PSS).
 
-| Pool | Time, main | Now | Total memory, main | Now | Smaller | Private memory per worker, main | Now |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| random and snapshot, 6 workers, 600 games | 12 s | 8 s | 409 MB | 128 MB | **3.2x** | 50 MB | 15 MB |
-| ISMCTS10 and snapshot, 5 workers, 60 games | 72 s | 32 s | 395 MB | 119 MB | **3.3x** | 60 MB | 16 MB |
-| network and snapshot, 4 workers, 80 games | 9 s | 8 s | 1764 MB | 492 MB | **3.6x** | 355 MB | 16 MB |
+| Pool | Time, original | Before | Now | Faster than original | Total memory, original | Before | Now | Smaller than original |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| random and snapshot, 6000 games | 56 s | 28 s | 17 s | **3.4x** | 716 MB | 257 MB | 242 MB | **3.0x** |
+| ISMCTS10 and snapshot, 320 games | 239 s | 91 s | 48 s | **4.9x** | 876 MB | 267 MB | 262 MB | **3.3x** |
+| network and snapshot, 3000 games | 58 s | 34 s | 27 s | **2.1x** | 4729 MB | 965 MB | 933 MB | **5.1x** |
+
+A worker has 15 to 23 MB to itself, instead of 51 to 360 MB.
 
 ## How to measure
 
@@ -100,6 +127,11 @@ PYTHONPATH=/tmp/base python -P crystalvision/simulation/learning/bench.py time -
 PYTHONPATH=$PWD python -P crystalvision/simulation/learning/bench.py time --out new.json &
 ```
 
+Give each process a physical core of its own (`taskset -c 2`, `-c 4`, ...): two
+that share a core slow each other down, and the ratio is then wrong by up to a
+third. Repeat short games. The first run with a network player can be much slower
+than the next, because torch comes from the disk.
+
 ### Proving that nothing changed
 
 `trace` writes one line per game with every decision: the legal actions, the
@@ -113,16 +145,20 @@ python -m crystalvision.simulation.learning.bench compare base.jsonl new.jsonl
 ```
 
 The compiled and the Python engine both play every traced game as `main` did
-before, under `PYTHONHASHSEED` 0 and 2 (460 games each time):
+before them (24cd2ae), under `PYTHONHASHSEED` 0 and 2. That is 475 games each
+time, with 44,918 decisions and 1,333 searches:
 
 | Players | Games per engine and hash seed | Identical |
 | --- | --- | --- |
 | random and snapshot, both sub-decision modes | 400 | all |
 | network v snapshot | 30 | all |
 | ISMCTS10 v snapshot | 10 | all |
-| ISMCTS50 v snapshot | 5 | all |
-| ISMCTS50 v snapshot, heuristic sub-decisions | 5 | all |
+| ISMCTS50 v snapshot, both sub-decision modes | 10 | all |
+| ISMCTS50 v2, arms A1, A2 and A3 (#121) v snapshot | 15 | all |
 | guided ISMCTS50 v snapshot | 10 | all |
+
+`main` in turn plays the 460 games of the players that the original has exactly
+as f987977 did (`PYTHONHASHSEED` 0).
 
 The ladder's search players run with `verify=True`, so each search also checked
 that it left the live game unchanged.
@@ -155,8 +191,8 @@ that it left the live game unchanged.
 ## The compiled engine
 
 The same Python files can be compiled to C with Cython. Every game stays
-identical, and is up to twice as fast as on the Python engine. Build it once per
-checkout:
+identical, and is 1.4x to 1.7x as fast as on the Python engine (1.1x with a
+network player). Build it once per checkout:
 
 ```bash
 poetry install --with simulation,compiled     # Cython; needs gcc or clang too
@@ -237,13 +273,13 @@ evaluator by themselves; other code asks `evaluation.provided(checkpoint)`.
   then share one copy of the model.
 
 `python -m crystalvision.simulation.learning.bench batched` measures it. With the
-compiled engine on two CPU threads and an RTX 4090, model loading included:
+compiled engine and an RTX 4090, model loading included in the batched times:
 
-| Players | One at a time, CPU | Side by side, one process | Two game processes and a server |
-| --- | --- | --- | --- |
-| network v snapshot | 128 ms per game | 88 ms | 87 ms |
-| guided ISMCTS50 v snapshot | 9.5 s per game | 5.0 s | 3.7 s |
-| Memory in total | 0.66 GB | 1.2 GB | 1.3 GB, of which 40 MB per game process |
+| Players | Original | Now, one at a time on the CPU | Side by side, one process | Four game processes and a server |
+| --- | --- | --- | --- | --- |
+| network v snapshot | 201 ms per game | 104 ms | 56 ms (**3.6x**) | 25 ms |
+| guided ISMCTS50 v snapshot | 17.1 s per game | 7.3 s | 3.4 s (**5.0x**) | 1.1 s |
+| Memory in total | 0.75 GB | 0.68 GB | 1.2 GB | 1.3 to 1.4 GB |
 
 CUDA itself takes about 0.5 GB, once. In a check of 430 positions, one move
 differed from the normal evaluator's.
@@ -313,10 +349,12 @@ engine's own machine code takes about a third, and Lua 4%. What remains:
   next step in speed needs another data model for all of these. That is a
   rewrite, not tuning.
 - **Memory.** Python with numpy and the card database takes about 50 MB before
-  the first game, so a tenth of the original 134 MB is out of reach for one
+  the first game, so a tenth of the original 136 MB is out of reach for one
   process. Many games per process and forked workers share it: a live game adds
-  about 0.1 MB, a worker about 16 MB.
+  about 0.1 MB, a worker 15 to 23 MB.
 - **torch.** One process with a network player spends nearly all its memory on
   it. Batching moves that to one process for all games.
 - **Fewer simulated decisions**, with shorter rollouts or a leaf evaluator. That
-  changes the player, so it belongs to #121 and needs its own strength test.
+  changes the player, so it needs its own strength test. Arm A3 of #121 is one
+  such player: 6.4 s per game instead of 17.6 s, with its strength in
+  [phase-ismcts-v2-results.md](phase-ismcts-v2-results.md).
