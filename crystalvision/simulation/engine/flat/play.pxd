@@ -78,14 +78,14 @@ cdef class BlockPlay(Asked):
     cdef bint step(self, int what, int a, int b) except -1
     cdef int checked(self, int answer) except? -1
     cdef int count(self, int step, int answer) except -1
-    @cython.locals(seat=int)
+    @cython.locals(seat=int, code=int)
     cpdef object pay(self, Game game, object action, object agent)
     @cython.locals(S=cython.p_int, T=cython.p_int, paid=cython.p_int, cheapest=bint, wanted=int)
     cpdef bint choose_payment(self, Game game, int seat, int code, object agent) except -1
     @cython.locals(S=cython.p_int, T=cython.p_int, paid=cython.p_int, who=cython.p_int, chosen=int, p=int, count=int, z=int, i=int)
     cpdef int payments(self, Game game, int seat, int code, bint cheapest, int wanted) except? -1
-    @cython.locals(paid=cython.p_int, i=int)
-    cpdef object sources(self)
+    @cython.locals(paid=cython.p_int, i=int, n=int, made=list)
+    cpdef object sources(self, bint whole)
     @cython.locals(S=cython.p_int, T=cython.p_int, out=cython.p_int, n=int)
     cdef object choose(self, Game game, int seat)
     @cython.locals(out=cython.p_int, seat=int, i=int)

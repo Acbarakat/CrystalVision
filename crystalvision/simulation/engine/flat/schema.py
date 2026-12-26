@@ -18,6 +18,7 @@ REMOVED_MAX = 100
 FIELD_MAX = 16  # rows of Forwards, of Backups and of Monsters
 DEALT_MAX = 64
 LOG_MAX = 64
+CP_MAX = 32  # of one payment
 PRINTINGS_MAX = 1 << 13
 COPIES_MAX = 1 << 11  # cards in one game
 ABILITIES_MAX = 4
@@ -114,6 +115,9 @@ def layout() -> dict[str, int]:
         "SPECIAL",  # place in hand, as DISCARD
         "SACRIFICE",
         "DISCARD",
+        "WAY",  # which of the CP expires, if any: number WAY of those that may
+        ("MADE", CP_MAX),  # the Element of each CP while payments are counted
+        ("CP", CP_MAX),  # the same of the payment that is written down
     )
     state = _fields(
         "S_",
@@ -268,6 +272,7 @@ def layout() -> dict[str, int]:
             "FIELD_MAX": FIELD_MAX,
             "DEALT_MAX": DEALT_MAX,
             "LOG_MAX": LOG_MAX,
+            "CP_MAX": CP_MAX,
             "PRINTINGS_MAX": PRINTINGS_MAX,
             "ABILITIES_MAX": ABILITIES_MAX,
             "NAMES_MAX": NAMES_MAX,

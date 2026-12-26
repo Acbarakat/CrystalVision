@@ -130,7 +130,7 @@ def payments(S, T, p, out, who):
         if not S[f + F_FLAGS] & DULL and not T[q + Q_FLAGS] & ANY_CP:
             if S[f + F_FLAGS] & RARE or not T[q + Q_ELEMENTS]:  # as read_sources
                 return LEFT_RARE
-    if S[p + P_NHAND] > HAND_BITS:
+    if S[p + P_NHAND] > HAND_BITS or out[PAY_TOTAL] >= CP_MAX:
         return LEFT_LIMIT
     out[PAY_COUNT] = out[PAY_TIES] = 0
     for i in range(8):
@@ -168,6 +168,7 @@ def pick_elements(S, T, p, chosen, i, made, out, who):
     other = (S[p + P_FIELD + ZONE + i * F_SIZE + F_CARD] & PRINTING) * Q_SIZE
     order = 0x654321 if T[other + Q_FLAGS] & ANY_CP else T[other + Q_ORDER]
     while order:
+        out[PAY_MADE + made] = (order & 15) - 1
         who[(order & 15) - 1] += 1
         stop = pick_elements(S, T, p, chosen, i + 1, made + 1, out, who)
         who[(order & 15) - 1] -= 1
@@ -197,6 +198,7 @@ def pick_made(S, T, p, chosen, cards, i, made, out, who):
     if cards >> i:
         order = T[(S[p + P_HAND + i] & PRINTING) * Q_SIZE + Q_CP_ORDER]
         while order:
+            out[PAY_MADE + made] = out[PAY_MADE + made + 1] = (order & 15) - 1
             who[(order & 15) - 1] += 2
             stop = pick_made(S, T, p, chosen, cards, i + 1, made + 2, out, who)
             who[(order & 15) - 1] -= 2
@@ -212,7 +214,8 @@ def pick_made(S, T, p, chosen, cards, i, made, out, who):
         ways = -1 if count and have == count else 0
         for element in range(8):
             ways += who[element] > 0
-    for _ in range(ways):
+    for way in range(ways):
+        out[PAY_WAY] = way
         if out[PAY_ABILITY] == NONE:
             if pay_with(S, T, p, chosen, cards, NONE, NONE, NONE, out):
                 return True
@@ -278,10 +281,40 @@ def pay_with(S, T, p, chosen, cards, special, sacrifice, discarded, out):
         out[PAY_BACKUPS], out[PAY_DISCARDS] = chosen, cards
         out[PAY_SPECIAL], out[PAY_SACRIFICE] = special, sacrifice
         out[PAY_DISCARD] = discarded
+        spend(out, chosen, cards)
         if number or not out[PAY_CHEAPEST]:  # a cheaper one may follow number 0
             return True
     out[PAY_COUNT] += 1
     return out[PAY_COUNT] >= PAYMENTS_MAX
+
+
+def spend(out, chosen, cards):
+    """Write down the Element of each CP of this payment: first of the Backups, then
+    two for each discarded card. The one that expires gets 8 more."""
+    made = 0
+    while chosen:
+        made += chosen & 1
+        chosen >>= 1
+    while cards:
+        made += 2 * (cards & 1)
+        cards >>= 1
+    left, seen, needed = out[PAY_WAY], 0, 0
+    for i in range(made):
+        out[PAY_CP + i] = out[PAY_MADE + i]
+        needed += out[PAY_MADE + i] == out[PAY_NEED]
+    if made <= out[PAY_TOTAL]:
+        return
+    for i in range(made - 1, -1, -1):  # as ``Game._spend_options`` finds them
+        element = out[PAY_MADE + i]
+        if seen >> element & 1:
+            continue
+        seen |= 1 << element
+        if out[PAY_OF] and element == out[PAY_NEED] and needed == out[PAY_OF]:
+            continue
+        if left == 0:
+            out[PAY_CP + i] += 8
+            return
+        left -= 1
 
 
 # ----------------------------------------------------------------------

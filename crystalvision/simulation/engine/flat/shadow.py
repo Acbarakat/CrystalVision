@@ -29,7 +29,6 @@ import collections
 import random
 import weakref
 from contextlib import contextmanager
-from dataclasses import replace
 from os.path import commonprefix
 
 from ...envs.pettingzoo import FFTCGAECEnv, SeededSelectors
@@ -161,24 +160,18 @@ class Shadow:
             ours = []
             for wanted in range(count):
                 player.payments(game, seat, code, False, wanted)
-                ours.append(player.sources())
-            rows = [Payment(*row) for row in game.payment_rows_for_action(action)]
-            theirs = [_sources(row) for row in rows]
+                ours.append(player.sources(True))
+            theirs = [Payment(*row) for row in game.payment_rows_for_action(action)]
             if ours != theirs:
                 found.append(f"payments for {action}: {ours} != {theirs}")
             agents = [HeuristicPaymentAgent(self.moves) for _ in range(2)]
-            if rows and player.choose_payment(game, seat, code, agents[0]):
+            if theirs and player.choose_payment(game, seat, code, agents[0]):
                 cheapest = agents[1].choose_payment(game, action).payment
-                if player.sources() != _sources(cheapest):
-                    found.append(f"cheapest: {player.sources()} != {cheapest}")
+                if player.sources(True) != cheapest:
+                    found.append(f"cheapest: {player.sources(True)} != {cheapest}")
                 if agents[0].rng.random() != agents[1].rng.random():
                     found.append("cheapest: random numbers")
         return found
-
-
-def _sources(payment: Payment) -> Payment:
-    """What ``BlockPlay.sources`` says about a payment."""
-    return replace(payment, backup_elements=(), discard_elements=(), spent_cp=())
 
 
 class _Ahead:

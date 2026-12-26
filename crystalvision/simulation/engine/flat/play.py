@@ -69,7 +69,7 @@ from .core import (
     settle,
 )
 from .layout import *  # noqa: F403
-from .printings import NotFlat, elements, need
+from .printings import ELEMENTS, NotFlat, elements, need
 
 SWITCH = "CRYSTALVISION_BLOCK_PLAY"
 KEYWORDS = {HASTE: "Haste", BRAVE: "Brave", FIRST_STRIKE: "First Strike"}
@@ -481,10 +481,10 @@ class BlockPlay(Asked):
                 code, cards = self.numbers(game, action)
         elif kind == DO_ABILITY:
             action = self.action(seat, code)
-            # The log says what an ability was paid with, and ``paid`` does not.
-            if self.quiet and self.choose_payment(game, seat, code, agent):
+            if self.choose_payment(game, seat, code, agent):
+                payment = self.sources(not self.quiet)  # the log says which CP
                 action = ActivateAbility(
-                    action.ability_id, action.source, None, self.sources()
+                    action.ability_id, action.source, None, payment
                 )
             else:
                 self.refresh(game)
@@ -524,9 +524,18 @@ class BlockPlay(Asked):
         if isinstance(action, PlayCard):
             seat = decider(pointer(self.bridge.block))
             if self.choose_payment(game, seat, DO_PLAY | action.hand_index, agent):
-                return PlayCard(action.hand_index, self.sources())
+                return PlayCard(action.hand_index, self.sources(False))
+            self.refresh(game)
+            return agent.choose_payment(game, action)
         self.refresh(game)
-        return agent.choose_payment(game, action)
+        try:
+            code = encode(game, action, self.bridge.printings)[0]
+        except NotFlat:  # an ability that another card gave it
+            return agent.choose_payment(game, action)
+        if not self.choose_payment(game, action.source.player, code, agent):
+            return agent.choose_payment(game, action)
+        payment = self.sources(not self.quiet)
+        return ActivateAbility(action.ability_id, action.source, None, payment)
 
     def choose_payment(self, game: Game, seat: int, code: int, agent: Any) -> bool:
         """Write the payment that ``agent`` chooses for a card or an ability into
@@ -567,15 +576,27 @@ class BlockPlay(Asked):
         self.game = None
         return self.checked(count)
 
-    def sources(self) -> Payment:
-        """The payment that :meth:`payments` was asked for."""
+    def sources(self, whole: bool) -> Payment:
+        """The payment that :meth:`payments` was asked for. Unless ``whole``, it does
+        not say which CP the cards make and which of it is spent."""
         paid = pointer(self.paid)
         backups, discards = places(paid[PAY_BACKUPS]), places(paid[PAY_DISCARDS])
         extras = [
             None if paid[i] == NONE else paid[i]
             for i in (PAY_SPECIAL, PAY_SACRIFICE, PAY_DISCARD)
         ]
-        return Payment(backups, discards, (), (), (), *extras)
+        if not whole:
+            return Payment(backups, discards, (), (), (), *extras)
+        n = len(backups)
+        made = [paid[PAY_CP + i] for i in range(n + 2 * len(discards))]
+        return Payment(
+            backups,
+            discards,
+            tuple([ELEMENTS[element & 7] for element in made[:n]]),
+            tuple([ELEMENTS[element & 7] for element in made[n::2]]),
+            tuple(sorted([ELEMENTS[element] for element in made if element < 8])),
+            *extras,
+        )
 
     # ------------------------------------------------------------------
     # Legal actions
