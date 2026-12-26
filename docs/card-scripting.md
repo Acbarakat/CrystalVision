@@ -725,3 +725,28 @@ controller's next turn until that turn ends, 2-103H).
 The LLM seat (`llm/choices.py`) asks the model for the new `mode`, `job`
 and `payment` decisions; target declaration shares every selector hook with
 the game copy rather than copying it.
+
+## Opus IV notes (issue #37)
+
+Opus IV added no engine or ctx API (`rules.py` and `abilities.py` were frozen
+for the #128 state rewrite). Patterns worth reusing:
+
+- **Search and play: offer only playable cards.** `ctx:play_card` refuses a
+  name you already control or a second Light/Dark Character, and a searched
+  card refused that way is set aside and lost. Such a card is also not a
+  legal find (CR 15.1.1.8.1; so is a Backup while you control 5): pass
+  `exclude_name` / `exclude_element` in the search spec (4-064L, 4-054L).
+  Generic cards are exempt from the name limit.
+- **A second "enters the field" ability** of the same card: watch your own
+  entry with `character_enter_filter` and `ctx:entered():is_source()`
+  (4-054L).
+- **"Remove the first, break the other"** roles are assigned on resolution,
+  and a lone remaining target takes the first effect (4-114L).
+- **A Monster that "also becomes a Forward"** leaves the Monster zone, so
+  `kind = "Monster"` filters and counts no longer see it. When a clause
+  must, filter Characters by `target:card().card_type` (4-123H Rage,
+  4-147H).
+
+Clauses that need a new shared primitive are named in the header comment of
+their script (`BLOCKED (not scripted): ...`); cards whose every clause is
+blocked have no script.
