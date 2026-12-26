@@ -9,12 +9,13 @@ every parameter and variable a C ``int`` and the arrays C pointers. So it only
 adds, compares and moves numbers, and never makes an object. C does not check
 that a position is inside an array; the same games in Python do.
 
-``play`` covers what needs no card script. Everything else answers with a
-``LEFT_...`` code; the block is then half changed, and the caller goes back to
-its copy.
+What only a card script or a rare rule knows is a question to the engine
+(``asking.py``). What it has to do itself is answered with a ``LEFT_...`` code; the
+block is then half changed, and the caller goes back to its copy.
 """
 
 # ruff: noqa: F405
+from .asking import ask
 from .layout import *  # noqa: F403
 
 
@@ -48,6 +49,8 @@ def read_sources(S, T, p, cp):
             made = 0
         elif T[q + Q_FLAGS] & ANY_CP:
             made = 63
+        elif S[f + F_FLAGS] & RARE or not T[q + Q_ELEMENTS]:  # 1-103C has no own
+            made = ask(ASK_ELEMENTS, f, 0)
         else:
             made = T[q + Q_ELEMENTS]
         cp[3 + i] = made
@@ -79,6 +82,120 @@ def can_pay(S, T, p, cp, total, element, needed, capped, not_b, not_b2, not_c, n
         else:
             discards_of += (made & bit) != 0
     return reachable(total, needed, backups, backups_of, discards, discards_of, capped)
+
+
+def payments(S, T, p, index, wanted, out, who):
+    """Count the payments for the card at ``index`` in hand that
+    ``Game.payment_rows_for_action`` lists, in its order, and write the sources of
+    number ``wanted`` into ``out``: Backups and discards, as bits.
+
+    Returns a ``LEFT_...`` code for a cost that depends on more than the card.
+    """
+    q = (S[p + P_HAND + index] & PRINTING) * Q_SIZE
+    board = field_has(S, T, S_PLAYERS, Q_FLAGS)
+    board |= field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)
+    if T[q + Q_FLAGS] & (OWN_COST | ODD_NEED) or board & (FIELD_COST | SUMMON_COST):
+        return LEFT_COST
+    for i in range(S[p + P_NFIELD + BACKUP]):
+        if S[p + P_FIELD + ZONE + i * F_SIZE + F_FLAGS] & RARE:
+            return LEFT_RARE
+    out[0], out[1], out[2], out[3] = 0, wanted, 0, 0
+    if S[p + P_NHAND] > HAND_BITS:
+        return LEFT_LIMIT
+    for i in range(8):
+        who[i] = 0  # how much CP of each Element there is
+    total = T[q + Q_COST]
+    for backups in range(S[p + P_NFIELD + BACKUP] + 1):
+        if backups <= total + 1:
+            if pick_backups(S, T, p, q, index, total, backups, 0, 0, out, who):
+                break
+    return out[0]
+
+
+def pick_backups(S, T, p, q, index, total, left, start, chosen, out, who):
+    """Every choice of ``left`` more Backups. These return whether to stop."""
+    if not left:
+        return pick_elements(S, T, p, q, index, total, chosen, 0, 0, out, who)
+    for i in range(start, S[p + P_NFIELD + BACKUP]):
+        if not S[p + P_FIELD + ZONE + i * F_SIZE + F_FLAGS] & DULL:
+            mask = chosen | 1 << i
+            if pick_backups(S, T, p, q, index, total, left - 1, i + 1, mask, out, who):
+                return True
+    return False
+
+
+def pick_elements(S, T, p, q, index, total, chosen, i, made, out, who):
+    """Every choice of an Element for each chosen Backup from ``i`` on."""
+    while chosen >> i and not chosen >> i & 1:
+        i += 1
+    if not chosen >> i:
+        for discards in range(S[p + P_NHAND]):
+            if total <= made + 2 * discards <= total + 1:
+                if pick_discards(
+                    S, T, p, q, index, total, chosen, discards, 0, 0, made, out, who
+                ):
+                    return True
+        return False
+    other = (S[p + P_FIELD + ZONE + i * F_SIZE + F_CARD] & PRINTING) * Q_SIZE
+    order = 0x654321 if T[other + Q_FLAGS] & ANY_CP else T[other + Q_ORDER]
+    while order:
+        who[(order & 15) - 1] += 1
+        stop = pick_elements(
+            S, T, p, q, index, total, chosen, i + 1, made + 1, out, who
+        )
+        who[(order & 15) - 1] -= 1
+        if stop:
+            return True
+        order >>= 4
+    return False
+
+
+def pick_discards(S, T, p, q, index, total, chosen, left, start, cards, made, out, who):
+    """Every choice of ``left`` more hand cards to discard."""
+    if not left:
+        return pick_made(S, T, p, q, total, chosen, cards, 0, made, out, who)
+    for i in range(start, S[p + P_NHAND]):
+        if i != index and T[(S[p + P_HAND + i] & PRINTING) * Q_SIZE + Q_CP]:
+            mask = cards | 1 << i
+            if pick_discards(
+                S, T, p, q, index, total, chosen, left - 1, i + 1, mask, made, out, who
+            ):
+                return True
+    return False
+
+
+def pick_made(S, T, p, q, total, chosen, cards, i, made, out, who):
+    """Every choice of an Element for each discarded card from ``i`` on; then every
+    way to spend ``total`` of the CP, which is as much or one more."""
+    while cards >> i and not cards >> i & 1:
+        i += 1
+    if cards >> i:
+        order = T[(S[p + P_HAND + i] & PRINTING) * Q_SIZE + Q_CP_ORDER]
+        while order:
+            who[(order & 15) - 1] += 2
+            stop = pick_made(
+                S, T, p, q, total, chosen, cards, i + 1, made + 2, out, who
+            )
+            who[(order & 15) - 1] -= 2
+            if stop:
+                return True
+            order >>= 4
+        return False
+    count, have = T[q + Q_COUNT], who[T[q + Q_NEED]]
+    if count and have < count or not total and made:
+        return False
+    ways = 1
+    if made > total:  # one Element expires, but not one that is needed
+        ways = -1 if count and have == count else 0
+        for element in range(8):
+            ways += who[element] > 0
+    for _ in range(ways):
+        if out[0] == out[1]:
+            out[2], out[3] = chosen, cards
+        out[0] += 1
+        if out[0] >= 256 or out[0] > out[1] >= 0:
+            return True
+    return False
 
 
 # ----------------------------------------------------------------------
@@ -138,12 +255,12 @@ def is_forward(S, T, f):
 
 
 def has_keyword(S, T, f, keyword, board):
-    """1 or 0; ``LEFT_KEYWORD`` when a rule about keywords is on the board."""
+    """1 or 0; ``board``: the flags of all printings on the field."""
     if S[f + F_SUPPRESSED] == S[S_TURN]:
         return 0
     flags = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS]
     if S[f + F_FLAGS] & RARE or board & KEYWORD_RULE or flags & OWN_KEYWORD_RULE:
-        return LEFT_KEYWORD
+        return ask(ASK_KEYWORD, f, keyword)
     return 1 if flags & keyword else 0
 
 
@@ -153,6 +270,13 @@ def own_power(S, T, f):
     if power == NONE:
         power = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_POWER]
     return power + S[f + F_BONUS]
+
+
+def power_of(S, T, f, board):
+    """Power now; ``board`` as above."""
+    if board & POWER_GRANTS or S[f + F_FLAGS] & RARE:
+        return ask(ASK_POWER, f, 0)
+    return own_power(S, T, f)
 
 
 def is_over(S):
@@ -179,10 +303,10 @@ def may_attack(S, T, f, board):
     if flags & DULL:
         return 0
     if flags & RARE:
-        return LEFT_RARE
+        return ask(ASK_ATTACK, f, 0)
     if S[f + F_ATTACKED] == S[S_TURN]:
         if T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS] & LIMIT_RULE:
-            return LEFT_FIELD_RULE
+            return ask(ASK_ATTACK, f, 0)
         most = S[f + F_ATTACK_LIMIT]
         if S[f + F_ATTACKS] >= (most if most >= 1 else 1):
             return 0
@@ -211,32 +335,32 @@ def parties(S, T, p, who, count, left, start, mask, shared, out, n):
 
 def attacks(S, T, p, mine, board, out, who, n):
     """Add the turn player's attacks and party attacks."""
-    count = 0
+    count = rare = 0
     for i in range(S[p + P_NFIELD + FORWARD]):
         f = p + P_FIELD + i * F_SIZE
         if not is_forward(S, T, f):
             continue
-        may = may_attack(S, T, f, board)
-        if may < 0:
-            return may
-        if may:
+        if may_attack(S, T, f, board):
             out[n] = DO_ATTACK | i
             n += 1
             flags = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS]
             if not flags & CANNOT_PARTY or S[f + F_SUPPRESSED] == S[S_TURN]:
                 who[count] = i
                 count += 1
+                rare |= S[f + F_FLAGS] & RARE
     if count >= 2:
         if mine & PARTY_RULE:
             return LEFT_FIELD_RULE
+        if rare:  # maybe another Element
+            return LEFT_RARE
         for size in range(2, count + 1):
             n = parties(S, T, p, who, count, size, 0, 0, 255, out, n)
     return n
 
 
-def usable(S, T, seat, p, z, i, f, q, a, cp, board):
-    """Whether an activated ability can be used: 1, 0, 2 when a condition in
-    Lua decides, or a ``LEFT_...`` code."""
+def usable(S, T, seat, p, z, i, j, f, q, cp, board):
+    """Whether activated ability ``j`` can be used."""
+    a = q + Q_ABILITIES + j * A_SIZE
     step, flags, window = S[S_STEP], T[a + A_FLAGS], T[a + A_WINDOW]
     if window != 0:
         if window == 1:
@@ -256,11 +380,10 @@ def usable(S, T, seat, p, z, i, f, q, a, cp, board):
     if flags & DULLS and S[f + F_FLAGS] & DULL:
         return 0
     if flags & ODD:
-        return LEFT_LEGAL
+        return ask(ASK_ABILITY, f, j)
     if flags & DULLS and z != MONSTER and S[f + F_ENTERED] == S[S_TURN]:
-        may = has_keyword(S, T, f, HASTE, board)
-        if may <= 0:
-            return may
+        if not has_keyword(S, T, f, HASTE, board):
+            return 0
     me = i if z == BACKUP else -1
     cost, need, count = T[a + A_COST], T[a + A_NEED], T[a + A_COUNT]
     capped = not flags & X_COST
@@ -307,34 +430,36 @@ def usable(S, T, seat, p, z, i, f, q, a, cp, board):
                 break
         if not found:
             return 0
-    return 2 if flags & CONDITION else 1
+    if flags & CONDITION:
+        return ask(ASK_CONDITION, f, j)
+    return 1
 
 
-def name_free(S, T, p, q, mine):
-    """Whether a Character may enter next to those of its player: no shared
-    name (CR 7.7.3) and no second Light or Dark one."""
-    flags = T[q + Q_FLAGS]
+def name_free(S, T, p, i, mine):
+    """Whether the Character ``i`` in hand may enter next to those of its player:
+    no shared name (CR 7.7.3) and no second Light or Dark one."""
+    q = (S[p + P_HAND + i] & PRINTING) * Q_SIZE
+    flags, two = T[q + Q_FLAGS], 0
     for z in range(3):
-        for i in range(S[p + P_NFIELD + z]):
+        for k in range(S[p + P_NFIELD + z]):
             other = (
-                S[p + P_FIELD + z * ZONE + i * F_SIZE + F_CARD] & PRINTING
+                S[p + P_FIELD + z * ZONE + k * F_SIZE + F_CARD] & PRINTING
             ) * Q_SIZE
             if not (T[other + Q_FLAGS] | flags) & GENERIC and share_name(T, q, other):
                 return 0
             if T[q + Q_LIGHT_DARK] >= 0 and T[other + Q_LIGHT_DARK] >= 0:
                 if (flags | mine) & LIGHT_DARK_RULE:
-                    return LEFT_FIELD_RULE
-                if T[q + Q_LIGHT_DARK] == T[other + Q_LIGHT_DARK]:
+                    two = 1
+                elif T[q + Q_LIGHT_DARK] == T[other + Q_LIGHT_DARK]:
                     return 0
+    if two:
+        return ask(ASK_LIGHT_DARK, p, i)
     return 1
 
 
 def legal(S, T, out, cp, who):
-    """Write the legal actions at a priority point into ``out``.
-
-    Returns how many, or a ``LEFT_...`` code. Below ``-UNSURE`` it is
-    ``-UNSURE * k - n``: ``k`` of the ``n`` actions depend on a condition in Lua.
-    """
+    """Write the legal actions at a priority point into ``out``. Returns how many,
+    or a ``LEFT_...`` code."""
     turn_player = S[S_TURN_PLAYER]
     seat = turn_player if S[S_PRIORITY] == NONE else S[S_PRIORITY]
     p = S_PLAYERS + seat * P_SIZE
@@ -344,7 +469,7 @@ def legal(S, T, out, cp, who):
     phase, waiting = S[S_PHASE], S[S_STEP] == NONE
     main = waiting and phase != ATTACK
     first = seat == turn_player and S[S_NSTACK] == 0
-    n = unsure = 0
+    n = 0
     cp[0] = 0
     for i in range(S[p + P_NHAND]):
         q = (S[p + P_HAND + i] & PRINTING) * Q_SIZE
@@ -356,56 +481,70 @@ def legal(S, T, out, cp, who):
                 S[p + P_NFIELD + BACKUP] >= S[S_MAX_BACKUPS]
             ):
                 continue
-            may = name_free(S, T, p, q, mine)
-            if may < 0:
-                return may
-            if not may:
+            if not name_free(S, T, p, i, mine):
                 continue
         if flags & (OWN_COST | ODD_NEED) or mine & FIELD_COST or board & SUMMON_COST:
-            return LEFT_LEGAL
-        if can_pay(
-            S,
-            T,
-            p,
-            cp,
-            T[q + Q_COST],
-            T[q + Q_NEED],
-            T[q + Q_COUNT],
-            True,
-            -1,
-            -1,
-            i,
-            -1,
-        ):
+            may = ask(ASK_COST, p, i)
+        else:
+            cost, need, count = T[q + Q_COST], T[q + Q_NEED], T[q + Q_COUNT]
+            may = can_pay(S, T, p, cp, cost, need, count, True, -1, -1, i, -1)
+        if may:
             out[n] = DO_PLAY | i
             n += 1
     if first and waiting and phase != MAIN_2:
         n = attacks(S, T, p, mine, board, out, who, n)
         if n < 0:
             return n
-    if theirs & LOCKS:
-        return LEFT_LEGAL
-    for z in range(3):
+    locked = ask(ASK_LOCKED, p, 0) if theirs & LOCKS else 0
+    for z in range(0 if locked else 3):
         for i in range(S[p + P_NFIELD + z]):
             f = p + P_FIELD + z * ZONE + i * F_SIZE
-            if S[f + F_FLAGS] & RARE:
+            if S[f + F_FLAGS] & RARE and ask(ASK_GRANTED, f, 0):
                 return LEFT_RARE
             if S[f + F_SUPPRESSED] == S[S_TURN]:
                 continue
             q = (S[f + F_CARD] & PRINTING) * Q_SIZE
             for j in range(T[q + Q_NABILITIES]):
-                may = usable(
-                    S, T, seat, p, z, i, f, q, q + Q_ABILITIES + j * A_SIZE, cp, board
-                )
-                if may < 0:
-                    return may
-                if may:
-                    unsure += may == 2
+                if usable(S, T, seat, p, z, i, j, f, q, cp, board):
                     out[n] = DO_ABILITY | z << 16 | i << 8 | j
                     n += 1
     out[n] = DO_END_TURN if main and first else DO_PASS
     n += 1
-    return -UNSURE * unsure - n if unsure else n
+    return n
+
+
+def declarations(S, T, out, who):
+    """The legal actions of a decision without priority: an attack or a block, or
+    none. As :func:`legal`."""
+    turn_player = S[S_TURN_PLAYER]
+    p = S_PLAYERS + turn_player * P_SIZE
+    o = S_PLAYERS + (1 - turn_player) * P_SIZE
+    mine, theirs = field_has(S, T, p, Q_FLAGS), field_has(S, T, o, Q_FLAGS)
+    n = 0
+    if S[S_STEP] == ATTACK_DECLARATION:
+        n = attacks(S, T, p, mine, mine | theirs, out, who, 0)
+        if n < 0:
+            return n
+        if mine & MUST_ATTACK and ask(ASK_MUST_ATTACK, 0, 0):
+            return LEFT_FIELD_RULE
+        out[n] = DO_PASS
+        return n + 1
+    if S[S_ATTACKER] == NONE or (mine | theirs) & BLOCK_RULE:
+        return LEFT_BLOCK_RULE
+    # Its limits still count after it has left its party (1-027H).
+    if not find(S, S[S_ATTACKER]):
+        return LEFT_BLOCK_RULE
+    if (field_flags(S, p) | field_flags(S, o)) & RARE:
+        return LEFT_RARE
+    for i in range(S[o + P_NFIELD + FORWARD]):
+        f = o + P_FIELD + i * F_SIZE
+        if S[f + F_MUST_BLOCK] != NONE:
+            return LEFT_BLOCK_RULE
+        if is_forward(S, T, f) and not S[f + F_FLAGS] & DULL:
+            out[n] = DO_BLOCK | i
+            n += 1
+    out[n] = DO_PASS
+    return n + 1
 
 
 # ----------------------------------------------------------------------
@@ -505,41 +644,68 @@ def anybody_reacts(S, T, event):
 # ----------------------------------------------------------------------
 # Rule processes (CR 12.3)
 # ----------------------------------------------------------------------
+def calm(S, T):
+    """Whether :func:`settle` has nothing to do for certain. Changes nothing."""
+    a, b = S_PLAYERS, S_PLAYERS + P_SIZE
+    board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
+    if board & (STATE_TRIGGER | BREAK_RULE):
+        return False
+    if S[a + P_NDAMAGE] >= S[S_DAMAGE_LIMIT] or S[b + P_NDAMAGE] >= S[S_DAMAGE_LIMIT]:
+        return False
+    for p in (a, b):
+        for z in range(3):
+            for i in range(S[p + P_NFIELD + z]):
+                f = p + P_FIELD + z * ZONE + i * F_SIZE
+                damage = S[f + F_DAMAGE]
+                if damage > 0 or is_forward(S, T, f):
+                    if own_power(S, T, f) <= (damage if damage > 0 else 0):
+                        return False
+    return True
+
+
 def settle(S, T, who):
+    """The rule processes, and whether an auto-ability triggers from the state."""
+    left = processes(S, T, who)
+    if left or is_over(S):
+        return left
+    board = field_has(S, T, S_PLAYERS, Q_FLAGS)
+    if (board | field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)) & STATE_TRIGGER:
+        if ask(ASK_STATE_TRIGGER, 0, 0):
+            return LEFT_TRIGGER
+    return DONE
+
+
+def processes(S, T, who):
     """Break what has to break, until nothing does; then check for a loss."""
     if is_over(S):
         return DONE
     a, b = S_PLAYERS, S_PLAYERS + P_SIZE
     while True:
         n = 0
-        board = 0
+        board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
         for p in (a, b):
             for z in range(3):
                 for i in range(S[p + P_NFIELD + z]):
                     f = p + P_FIELD + z * ZONE + i * F_SIZE
-                    q = (S[f + F_CARD] & PRINTING) * Q_SIZE
-                    board |= T[q + Q_FLAGS]
                     damage = S[f + F_DAMAGE]
                     if damage <= 0:
                         if not is_forward(S, T, f):
                             continue
                         damage = 0
-                    power = own_power(S, T, f)
-                    if power > damage:
+                    # What a script adds never lowers it.
+                    if own_power(S, T, f) > damage:
                         continue
-                    if power <= 0 and not is_forward(S, T, f):
+                    if S[f + F_UNBREAKABLE] == S[S_TURN]:
                         continue
-                    if S[f + F_UNBREAKABLE] != S[S_TURN]:
-                        who[n] = S[f + F_UID]
-                        n += 1
-        if board & STATE_TRIGGER:
-            return LEFT_TRIGGER
+                    power = power_of(S, T, f, board)
+                    if power > damage or power <= 0 and not is_forward(S, T, f):
+                        continue
+                    who[n] = S[f + F_UID]
+                    n += 1
         if n == 0:
-            if board & BREAK_RULE:
+            if board & BREAK_RULE and ask(ASK_BREAK_RULE, 0, 0):
                 return LEFT_FIELD_RULE
             break
-        if board & POWER_GRANTS:
-            return LEFT_POWER
         for i in range(n):
             left = destroy(S, T, find(S, who[i]))
             if left:
@@ -621,10 +787,7 @@ def attack(S, T, code, who):
             S[f + F_ATTACKS] = 0
         S[f + F_ATTACKED] = S[S_TURN]
         S[f + F_ATTACKS] += 1
-        brave = has_keyword(S, T, f, BRAVE, board)
-        if brave < 0:
-            return brave
-        if not brave:
+        if not has_keyword(S, T, f, BRAVE, board):
             S[f + F_FLAGS] |= DULL
         triggers |= reacts(S, T, f, ON_ATTACK)
         who[n] = f
@@ -667,53 +830,51 @@ def block(S, T, index, who):
     return DONE
 
 
-def hurt(S, T, target, amount, who, n):
+def hurt(S, T, target, amount, who, n, board):
     """Battle damage to the Forward ``target`` from ``n`` permanents."""
     f = find(S, target)
-    asked, turn = amount, S[S_TURN]
-    if amount > 0:
-        if S[f + F_SHIELD] == turn:
-            S[f + F_SHIELD] = NONE
-            amount = 0
-        else:
-            S[f + F_DAMAGE] += amount
-            for i in range(n):
-                k = S[S_NDEALT]
-                if k >= DEALT_MAX:
-                    S[S_OVERFLOW] = 1
-                    return
-                S[S_DEALT + 2 * k] = target
-                S[S_DEALT + 2 * k + 1] = who[i]
-                S[S_NDEALT] = k + 1
-    else:
-        amount = 0
+    dealt = amount if amount > 0 and S[f + F_SHIELD] != S[S_TURN] else 0
+    # The powers it names are those from before the damage.
     if n == 1:
-        say(S, SAYS_TAKES, S[f + F_CARD], amount, asked)
+        say(S, SAYS_TAKES, S[f + F_CARD], dealt, amount)
         say(S, SAYS_MEMBER, S[find(S, who[0]) + F_CARD], 0, 0)
     else:
-        say(S, SAYS_TAKES_PARTY, S[f + F_CARD], amount, asked)
+        say(S, SAYS_TAKES_PARTY, S[f + F_CARD], dealt, amount)
         for i in range(n):
             g = find(S, who[i])
-            say(S, SAYS_MEMBER, S[g + F_CARD], own_power(S, T, g), 0)
+            say(S, SAYS_MEMBER, S[g + F_CARD], power_of(S, T, g, board), 0)
+    if amount > 0 and not dealt:
+        S[f + F_SHIELD] = NONE
+    if not dealt:
+        return
+    S[f + F_DAMAGE] += dealt
+    for i in range(n):
+        k = S[S_NDEALT]
+        if k >= DEALT_MAX:
+            S[S_OVERFLOW] = 1
+            return
+        S[S_DEALT + 2 * k] = target
+        S[S_DEALT + 2 * k + 1] = who[i]
+        S[S_NDEALT] = k + 1
 
 
-def strike(S, T, who):
+def strike(S, T, who, board):
     """The attacking Forwards still there deal their damage to the blocker."""
     n = attackers(S, who)
     total = 0
     for i in range(n):
-        total += own_power(S, T, find(S, who[i]))
-    hurt(S, T, S[S_BLOCKER], total, who, n)
+        total += power_of(S, T, find(S, who[i]), board)
+    hurt(S, T, S[S_BLOCKER], total, who, n, board)
 
 
-def strike_back(S, T, who):
+def strike_back(S, T, who, board):
     """The blocker deals its damage to the first attacking Forward."""
     f = find(S, S[S_BLOCKER])
     if not f or not attackers(S, who):
         return
     target = who[0]
     who[0] = S[S_BLOCKER]
-    hurt(S, T, target, own_power(S, T, f), who, 1)
+    hurt(S, T, target, power_of(S, T, f, board), who, 1, board)
 
 
 def battle(S, T, who):
@@ -726,36 +887,30 @@ def battle(S, T, who):
         return DONE
     a, b = S_PLAYERS, S_PLAYERS + P_SIZE
     board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
-    if board & DAMAGE_RULE or S[S_PYTHON_EFFECTS]:
+    # A member of the party that has left still protects the others (1-165C).
+    if board & DAMAGE_RULE or S[S_PYTHON_EFFECTS] or n < S[S_NPARTY]:
         return LEFT_DAMAGE_RULE
-    if board & POWER_GRANTS:
-        return LEFT_POWER
     if (field_flags(S, a) | field_flags(S, b)) & RARE:
         return LEFT_RARE
     attack_first = 1
     for i in range(n):
-        fast = has_keyword(S, T, find(S, who[i]), FIRST_STRIKE, board)
-        if fast < 0:
-            return fast
-        attack_first &= fast
+        attack_first &= has_keyword(S, T, find(S, who[i]), FIRST_STRIKE, board)
     block_first = has_keyword(S, T, find(S, S[S_BLOCKER]), FIRST_STRIKE, board)
-    if block_first < 0:
-        return block_first
     if attack_first == block_first:
-        strike(S, T, who)
-        strike_back(S, T, who)
+        strike(S, T, who, board)
+        strike_back(S, T, who, board)
         return DONE
     if attack_first:
-        strike(S, T, who)
+        strike(S, T, who, board)
     else:
-        strike_back(S, T, who)
-    left = settle(S, T, who)
+        strike_back(S, T, who, board)
+    left = processes(S, T, who)
     if left or is_over(S):
         return left
     if attack_first:
-        strike_back(S, T, who)
+        strike_back(S, T, who, board)
     elif attackers(S, who) and find(S, S[S_BLOCKER]):
-        strike(S, T, who)
+        strike(S, T, who, board)
     elif attackers(S, who):
         return LEFT_LIMIT
     return DONE
@@ -832,6 +987,8 @@ def discard(S, T, cards):
     """The turn player discards the chosen cards to the hand limit."""
     seat = S[S_TURN_PLAYER]
     p = S_PLAYERS + seat * P_SIZE
+    if S[p + P_NHAND] > HAND_BITS:
+        return LEFT_LIMIT
     S[S_DISCARDING] = 0
     for i in range(S[p + P_NHAND] - 1, -1, -1):
         if cards >> i & 1:
@@ -843,6 +1000,8 @@ def discard(S, T, cards):
 
 def clean_up(S, T):
     """What lasts until the end of the turn ends (9.5.1.3); the next begins."""
+    if S[S_PYTHON_EFFECTS]:
+        return LEFT_EFFECTS
     turn = S[S_TURN]
     for p in (S_PLAYERS, S_PLAYERS + P_SIZE):
         for z in range(3):
@@ -928,7 +1087,7 @@ def end_step(S, T, who):
         S[S_INTENT] = NONE
         if intent == TO_ATTACK:
             return attack_if_legal(S, T, who)
-        if field_has(S, T, p, Q_FLAGS) & MUST_ATTACK:
+        if field_has(S, T, p, Q_FLAGS) & MUST_ATTACK and ask(ASK_MUST_ATTACK, 0, 0):
             return LEFT_FIELD_RULE
         end_attack_phase(S, NONE if intent == NONE else TO_END_TURN)
     elif step == ATTACK_RESPONSE:
@@ -962,8 +1121,8 @@ def attack_if_legal(S, T, who):
             continue
         f = p + P_FIELD + i * F_SIZE
         may = may_attack(S, T, f, board)
-        if may < 0:
-            return may
+        if party and S[f + F_FLAGS] & RARE:
+            return LEFT_RARE
         shared &= T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_ELEMENTS]
         if not may or not is_forward(S, T, f):
             legal_now = 0
@@ -974,39 +1133,6 @@ def attack_if_legal(S, T, who):
         S[S_STEP] = ATTACK_DECLARATION
         return DONE
     return attack(S, T, code, who)
-
-
-def run_priority(S, T, out, cp, who):
-    """Settle the rules and hand out priority until somebody has a choice."""
-    settled = 0
-    while not is_over(S):
-        if not settled:
-            left = settle(S, T, who)
-            if left:
-                return left
-        if not has_priority_point(S):
-            break
-        seat = S[S_PRIORITY]
-        if seat == NONE:
-            seat = S[S_PRIORITY] = S[S_TURN_PLAYER]
-        if S[S_INTENT] == NONE or S[S_NSTACK] or seat != S[S_TURN_PLAYER]:
-            n = legal(S, T, out, cp, who)
-            if n < -UNSURE:
-                # With another choice besides passing, somebody has to choose
-                # whatever the conditions say.
-                n = -n
-                if n % UNSURE - n // UNSURE < 2:
-                    return LEFT_CONDITION
-                break
-            if n < 0:
-                return n
-            if n != 1 or out[0] != DO_PASS:
-                break
-        settled = not S[S_PASSED] >> (1 - seat) & 1
-        left = pass_priority(S, T, seat, who)
-        if left:
-            return left
-    return LEFT_OVERFLOW if S[S_OVERFLOW] else DONE
 
 
 # ----------------------------------------------------------------------
@@ -1021,6 +1147,8 @@ def play_card(S, T, seat, code, cards):
     kind = T[q + Q_KIND]
     if kind == SUMMON:
         return LEFT_SUMMON
+    if S[p + P_NHAND] > HAND_BITS:
+        return LEFT_LIMIT
     board = field_has(S, T, S_PLAYERS, Q_FLAGS) | T[q + Q_FLAGS]
     board |= field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)
     if board & ENTRY_RULE:
@@ -1088,23 +1216,11 @@ def act(S, T, code, cards, who):
         return DONE
     if step == ATTACK_DECLARATION:
         if field_has(S, T, S_PLAYERS + seat * P_SIZE, Q_FLAGS) & MUST_ATTACK:
-            return LEFT_FIELD_RULE
+            if ask(ASK_MUST_ATTACK, 0, 0):
+                return LEFT_FIELD_RULE
         end_attack_phase(S, NONE)
         return DONE
     if S[S_PHASE] == ATTACK and step == NONE:
         if seat == S[S_TURN_PLAYER] and S[S_NSTACK] == 0:
             S[S_INTENT] = NO_ATTACK
     return pass_priority(S, T, seat, who)
-
-
-def play(S, T, code, cards, out, cp, who):
-    """Play one action and everything up to the next decision.
-
-    ``code`` is the action (for a card with the Backups that pay, as bits),
-    ``cards`` the hand cards discarded for it, as bits. Returns ``DONE`` or a
-    ``LEFT_...`` code.
-    """
-    left = act(S, T, code, cards, who)
-    if left:
-        return left
-    return run_priority(S, T, out, cp, who)

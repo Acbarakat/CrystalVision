@@ -18,7 +18,6 @@ REMOVED_MAX = 100
 FIELD_MAX = 16  # rows of Forwards, of Backups and of Monsters
 DEALT_MAX = 64
 LOG_MAX = 64
-RNG_WORDS = 625
 PRINTINGS_MAX = 1 << 13
 COPIES_MAX = 1 << 11  # cards in one game
 ABILITIES_MAX = 4
@@ -129,7 +128,6 @@ def layout() -> dict[str, int]:
         # Log entries since the caller last took them
         "NLOG",
         ("LOG", LOG_MAX * entry["L_SIZE"]),
-        ("RNG", RNG_WORDS),  # the random generator (not used before phase 3)
         ("PLAYERS", 2 * player["P_SIZE"]),
     )
     ability = _fields(
@@ -147,6 +145,8 @@ def layout() -> dict[str, int]:
         "LIGHT_DARK",
         "ELEMENTS",
         "CP",  # Elements it can be discarded for
+        "ORDER",  # its Elements in printed order: index + 1, four bits each
+        "CP_ORDER",
         "NNAMES",
         "NABILITIES",
         ("NAMES", NAMES_MAX),
@@ -165,10 +165,15 @@ def layout() -> dict[str, int]:
         1,
     )
     left = (
-        "LEFT_SUMMON LEFT_ABILITY LEFT_STACK LEFT_TRIGGER LEFT_EX_BURST LEFT_POWER "
-        "LEFT_KEYWORD LEFT_BLOCK_RULE LEFT_DAMAGE_RULE LEFT_FIELD_RULE LEFT_RARE "
-        "LEFT_EFFECTS LEFT_LEGAL LEFT_CONDITION LEFT_LIMIT LEFT_OVERFLOW"
+        "LEFT_SUMMON LEFT_ABILITY LEFT_STACK LEFT_TRIGGER LEFT_EX_BURST "
+        "LEFT_BLOCK_RULE LEFT_DAMAGE_RULE LEFT_FIELD_RULE LEFT_RARE LEFT_EFFECTS "
+        "LEFT_COST LEFT_LIMIT LEFT_OVERFLOW"
     ).split()
+    questions = _numbered(
+        "ASK_KEYWORD ASK_POWER ASK_ELEMENTS ASK_ATTACK ASK_COST ASK_LIGHT_DARK "
+        "ASK_ABILITY ASK_CONDITION ASK_GRANTED ASK_LOCKED ASK_STATE_TRIGGER "
+        "ASK_BREAK_RULE ASK_MUST_ATTACK"
+    )
     return _merged(
         # "no turn", "nobody", "no such card"
         {"NONE": -(1 << 30)},
@@ -219,6 +224,7 @@ def layout() -> dict[str, int]:
         # What the core answers. LEFT_...: it cannot play this move yet, and why
         {"DONE": 0},
         {name: -2 - i for i, name in enumerate(left)},
+        questions,
         log,
         permanent,
         {"ZONE": zone},
@@ -230,6 +236,7 @@ def layout() -> dict[str, int]:
         {
             "DECK_MAX": DECK_MAX,
             "HAND_MAX": HAND_MAX,
+            "HAND_BITS": 31,  # hand cards that fit into the bits of a number
             "BREAK_MAX": BREAK_MAX,
             "DAMAGE_MAX": DAMAGE_MAX,
             "REMOVED_MAX": REMOVED_MAX,
@@ -240,6 +247,5 @@ def layout() -> dict[str, int]:
             "ABILITIES_MAX": ABILITIES_MAX,
             "NAMES_MAX": NAMES_MAX,
             "OUT_MAX": 4096,  # legal actions, at most
-            "UNSURE": 1 << 16,
         },
     )

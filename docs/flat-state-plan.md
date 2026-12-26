@@ -6,8 +6,9 @@ Goal: every kind of game takes a tenth of the time of the original version
 **Status:** the owner accepted the plan and [its five recommendations](#decisions)
 on 25 December 2026. Phase 0 is done; [its result](#phase-0-result) is **go**.
 Phase 1 is done too, [in a simpler way than planned](#phase-1-result): a game can
-go to the block and back at any decision. No game uses the block yet; phase 2
-starts that.
+go to the block and back at any decision. With [phase 2](#phase-2-result), games of
+the environment play on the block when the engine is compiled. The plain Python
+engine stays on its objects, because the block makes it slower.
 
 ## Summary
 
@@ -238,8 +239,10 @@ per live game is still possible, but only at the upper end.
 ```bash
 python -m crystalvision.simulation.engine.build
 python -m crystalvision.simulation.engine.flat.shadow --games 20
-python -m crystalvision.simulation.engine.flat.measure --games 8
 ```
+
+`measure.py`, which timed these moves, was removed in phase 2: games play on the
+block now, so `learning/bench.py` times it.
 
 ### Phase 1 result
 
@@ -294,6 +297,104 @@ move, starting in the environment, which the freeze of `rules.py` allows. The mo
 it can play already are 48% (random) and 65% (snapshot) of all moves, and 32% and
 50% of the time for moves.
 
+### Phase 2 result
+
+Games of the environment now play on the block (`engine/flat/play.py`), searches
+and their simulations included. `rules.py` and `abilities.py` are unchanged.
+
+**How a move is played.** A move is a chain of small steps: the action, rule
+processes, the list of legal actions, and passes, until somebody has a choice.
+Each step is tried on the block first. A step that needs a card script or a rare
+rule is taken back and played by the engine on the objects, and the block then
+follows. So one trigger no longer sends a whole move to the engine. Where only a
+number is missing (a power, a keyword, a cost, a condition), the block asks the
+engine for it and goes on.
+
+| Steps played on the block | Random | Snapshot | Decks from all sets |
+| --- | --- | --- | --- |
+| The action itself | 86% | 90% | 85% |
+| Rule processes | 99% | 99% | 99% |
+| Passes | 85% | 88% | 85% |
+| Lists of legal actions | 99% | 99% | 98% |
+| Payments for a card, random agent | 92% | 96% | 87% |
+
+The rest is mostly triggers, Summons and what resolves from the stack, which phase 4
+moves.
+
+**Speed, compiled.** Time per game against `main`, both with a tuned build, measured
+at the same time with a core for each process. Short games are medians of three runs
+of 150 games; the others are one run of 10 to 500 games. The last column comes from a
+separate run of the original version and this one on the same games (one run each,
+with 5 games for ISMCTS50).
+
+| Players | `main` | On the block | Faster | Than the original |
+| --- | --- | --- | --- | --- |
+| ISMCTS10 v snapshot | 3.53 s | 2.29 s | **1.54x** | **8.1x** |
+| ISMCTS50 v snapshot | 15.9 s | 10.4 s | **1.53x** | **9.0x** |
+| ISMCTS50, heuristic sub-decisions | 18.0 s | 13.5 s | **1.33x** | **8.2x** |
+| ISMCTS50 v2, arm A2 | 14.7 s | 11.4 s | **1.28x** | |
+| ISMCTS50 v2, arm A3 | 6.56 s | 5.07 s | **1.29x** | |
+| random v random | 25.1 ms | 16.1 ms | **1.56x** | **6.6x** |
+| random, heuristic sub-decisions | 27.1 ms | 19.3 ms | **1.40x** | **6.2x** |
+| snapshot v snapshot | 23.7 ms | 18.2 ms | **1.30x** | **3.8x** |
+| snapshot, heuristic sub-decisions | 23.0 ms | 18.0 ms | **1.28x** | **3.6x** |
+| network v snapshot | 92 ms | 83 ms | 1.10x | 2.1x |
+| guided ISMCTS50 v snapshot | 7.12 s | 6.71 s | 1.06x | 2.3x |
+
+A process needs up to 3 MB more. These are the gains that the plan expected after this
+phase: 8x to 10x for ISMCTS50, 6x to 7x for random and 3.7x for snapshot games.
+
+The block stays valid from move to move only while nothing else touches the objects.
+Searches already promised that for their copies. `play_game`, which plays the games of
+the benchmarks, ladders and training, now promises it for the live game too. The
+engine then also stops checking each chosen action, which policies pick from its own
+legal actions. Without this promise, random games gain 7% and snapshot games 4%. That
+is what other users of the environment get, unless they set `trusted` as well.
+
+**The plain Python engine does not gain.** It takes 1.2 to 1.4 times as long on the
+block, so it stays on the objects, with the same time as before or a little less:
+
+| Players | `main` | Objects | Block | Block instead of objects |
+| --- | --- | --- | --- | --- |
+| random v random | 40.5 ms | 36.3 ms | 50.6 ms | 1.4x as long |
+| snapshot v snapshot | 30.1 ms | 27.1 ms | 33.2 ms | 1.2x as long |
+| ISMCTS10 v snapshot | 4.97 s | 4.95 s | 6.83 s | 1.4x as long |
+
+The rules themselves are about twice as fast on the block in plain Python too
+([phase 0](#phase-0-result)). But of the 470 µs for a move in a random game, bringing
+block and objects up to date takes about 120 µs and the steps that the engine still
+plays 105 µs, more than the rules save. `CRYSTALVISION_BLOCK_PLAY` (`auto`, `on`,
+`off`) chooses; `auto` means on with the compiled engine only.
+
+**Exactness.**
+
+| Check | Size | Different |
+| --- | --- | --- |
+| Traced games against `main`, compiled engine | 950 games, 2,666 searches | **0** |
+| Traced games against `main`, Python engine, block off and on | 1,850 games | **0** |
+| Every move on the engine and on the block, new random and snapshot games | 896,745 moves | **0** |
+| The same for ISMCTS10 games, simulated moves included | 3,252,086 moves | **0** |
+| The same for random decks from all sets | 3,600 games, 387,239 moves | **0** |
+
+The numbers are for the final version. On the way, these checks found four rare
+mistakes. The rarest showed up once in over a million moves of searches: Lann
+(1-027H) still limits who may block his party after he has left it. All four are
+fixed and have tests. A still rarer one cannot be ruled out;
+`CRYSTALVISION_BLOCK_PLAY=off` plays without the block. Earlier phases only checked
+decks with cards of Opus I. The shadow check now also has the workload `any`: random
+decks from all sets.
+
+**What is left.** In a search, triggers, Summons and abilities on the engine take
+about 38% of the time (18% is in Lua), answers to the block's questions 11%, and
+keeping block and objects in step 15%. All three shrink with every rule that moves to
+the block, which is phases 3 and 4. The players of live games still read objects,
+which is phase 5.
+
+```bash
+python -m crystalvision.simulation.engine.flat.shadow --workloads any --games 200
+CRYSTALVISION_BLOCK_PLAY=off python -m crystalvision.simulation.learning.bench time
+```
+
 ### Other kinds of games
 
 | Kind | Today | After the rewrite |
@@ -347,7 +448,7 @@ output: 1 of 430 moves differed.
 | Applying actions gains less than assumed | Measured in phase 0, before the large work |
 | Rare rules (8% of points in the prototype) hide differences | Shadow check; anything not yet moved uses the old code |
 | A bug in raw memory access corrupts a game | Limits checked on every write; the same games in plain Python, which checks positions |
-| Going back to the objects costs more than it saves | Timed by `measure.py`; it only happens around a move that the block cannot play |
+| Going back to the objects costs more than it saves | It only happens around a step that the block cannot play; phase 2 measured whole games with and without the block |
 | Rule or card changes at the same time cause conflicts | Short phases; see question 4 |
 | PR #130 (#121) also changes `ismcts.py` | Merge it before phase 5 |
 

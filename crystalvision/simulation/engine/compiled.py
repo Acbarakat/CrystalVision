@@ -58,11 +58,13 @@ MODULES = (
     "learning.features",
     "learning.phase1_features",
     "engine.flat.bridge",
+    "engine.flat.asking",
+    "engine.flat.play",
 )
 #: Modules in which every variable is a C ``int`` (``flat/declare.py``)
 NUMERIC = ("engine.flat.core",)
 #: Modules with a ``.pyx`` of their own; ``_native`` only exists compiled
-HELPERS = ("engine._native", "engine.flat.board")
+HELPERS = ("engine._native",)
 EXTENSIONS = (*MODULES, *NUMERIC, *HELPERS)
 #: What else the flat state is compiled from (``schema.py`` becomes C constants)
 FLAT_SOURCES = ("schema.py", "declare.py", "arrays.pxd")

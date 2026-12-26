@@ -93,6 +93,9 @@ def play_game(
         first_player=first_player,
     )
     env.reset(seed=seed)
+    # Policies pick from the environment's own legal actions and only look at the
+    # game, so it need not check each action or how the game stands now.
+    env.trusted = True
     game = env.game
     steps = 0
     while not game.over and steps < MAX_STEPS:

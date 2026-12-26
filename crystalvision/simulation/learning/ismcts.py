@@ -307,7 +307,7 @@ class ISMCTSPolicy:
     def _simulation_env(self, env, observer: int, rng: random.Random):
         sim = clone(env, {id(env.game.state.log): []})
         # Every simulated action comes from the copy's own legal actions.
-        sim.trusted = True
+        sim.simulate()
         kept = determinize(sim.game, observer, rng, self.reveal_mode)
         self.stats["known_opponent_cards_kept"] += kept
         sim.game.rng = random.Random(rng.getrandbits(64))

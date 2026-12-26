@@ -1,149 +1,53 @@
-"""Repeats every move of real games on a block and compares the result.
+"""Plays real games twice, on the engine and on a block, and compares every move.
 
     python -m crystalvision.simulation.engine.flat.shadow --games 20
+    python -m crystalvision.simulation.engine.flat.shadow --workloads any --games 200
 
-Two things are checked at every move, and the first difference is an error:
+The workloads are those of ``learning/bench.py``, whose decks only have cards of
+Opus I, and ``any``: random moves with random decks from all sets.
 
-* the core plays the action on the block of a copy like the engine on the game:
-  every zone, permanent, counter, log line and next legal action. Moves that the
-  core leaves to the engine are counted by reason;
-* the objects of the copy, brought up to date from that block (``bridge.py``), are
-  those of the engine: the same state digest and the same legal actions.
+Each environment that plays, a search's simulations included, plays on the engine
+alone. A twin of it gets the same moves and plays them with ``play.py``. After every
+move the two must be the same: state, log, random numbers, who has seen which card
+and the next legal actions. The twin never starts again from the engine's game, so
+one lost number is found sooner or later. Its block must also be what a new block
+of its game would be. The first difference is an error.
 
-The game then goes on with these objects instead of the engine's, so that a whole
-game with the check is the same as one without only if nothing at all was lost.
-
-The moves are taken from the environment's steps, which works with the Python and
-the compiled engine.
+At the end it says which steps the engine had to play for the block, and why. It
+works with the Python and the compiled engine.
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
+import random
+import weakref
 from contextlib import contextmanager
-from time import perf_counter
 
-from ...envs.pettingzoo import DiscardOne, FFTCGAECEnv, PartyDeclare
+from ...envs.pettingzoo import FFTCGAECEnv, SeededSelectors
 from .. import compiled
-from ..actions import DiscardToHandLimit, PartyAttack
+from ..actions import Payment, PlayCard
+from ..cards import Card, load_card_database
 from ..clone import clone
 from ..replay import _game_summary, state_digest
+from ..scripting import get_registry
 from . import layout as at
-from .blocks import differences, encode
-from .board import Board
+from .blocks import differences
 from .bridge import Bridge
-from .messages import lines
-from .printings import NotFlat, current_printings
+from .play import STEPS, BlockPlay
+from .printings import ELEMENTS, NotFlat
 
+PAYMENTS = len(STEPS)
 REASONS = {value: name for name, value in vars(at).items() if name.startswith("LEFT_")}
 
 
-RARE = at.GRANTED | at.RARE | at.MINOR
-
-
 class Different(AssertionError):
-    """The core played a move differently from the engine."""
-
-
-class Shadow:
-    """Compares moves; ``results`` counts them by outcome."""
-
-    def __init__(self) -> None:
-        self.printings = current_printings()
-        self.board = Board
-        self.results: collections.Counter = collections.Counter()
-        self.failures: list[str] = []
-        self.went_on = 0  # moves after which the game went on with our objects
-        #: seconds the engine took for the moves, by the same outcomes
-        self.seconds: collections.Counter = collections.Counter()
-        #: called with (game before, action, block before, code, cards, answer)
-        self.keep = None
-
-    def check(self, before, action, game) -> str:
-        """Play ``action`` on the block of ``before``, a copy of the game before
-        the move; the engine made ``game`` of it. Returns the outcome: the reason
-        why the core did not play it, or "the same"."""
-        bridge = Bridge()
-        block = bridge.write(before)
-        # The same card has the same number in both.
-        theirs = Bridge(bridge).write(game)
-        self.printings = bridge.printings
-        code, cards = encode(before, action, self.printings)
-        ours = self.board(block[:], self.printings.table)
-        answer = ours.play(code, cards)
-        if self.keep is not None:
-            self.keep(before, action, block, code, cards, answer)
-        if answer != at.DONE:
-            return REASONS[answer]
-        found = differences(ours.block, theirs)
-        names = tuple(player.name for player in game.state.players)
-        said = lines(ours.block, self.printings, names)
-        log = game.state.log[len(before.state.log) :]
-        if said != log:
-            found.append(f"log: {said} != {log}")
-        if ours.has_priority_point():
-            found += self.choices(ours, game)
-        if not found:
-            bridge.block = ours.block
-            bridge.read(before)
-            found += differences(Bridge(bridge).write(before), theirs)
-            if state_digest(before) != state_digest(game):
-                found += self.objects(before, game)
-            elif before.legal_actions() != game.legal_actions():
-                found.append("legal actions of the objects")
-            elif only_numbers(ours.block):
-                go_on(game, before)
-                self.went_on += 1
-        if found:
-            raise Different(f"{action!r}\n" + "\n".join(found))
-        return "the same"
-
-    @staticmethod
-    def objects(ours, theirs) -> list[str]:
-        """What differs between two games whose blocks are the same."""
-        a, b = (_game_summary(game, "") for game in (ours, theirs))
-        rows = [f"{x!r} != {y!r}" for x, y in zip(a, b) if x != y]
-        return ["The objects are not up to date", *rows]
-
-    def choices(self, ours, game) -> list[str]:
-        """Differences in the legal actions of the next decision."""
-        answer, listed = ours.legal()
-        if answer in REASONS:
-            return []
-        legal = [encode(game, a, self.printings)[0] for a in game.legal_actions()]
-        # Abilities whose condition only Lua knows may be too many.
-        open_ = -answer // at.UNSURE if answer < 0 else 0
-        extra = [action for action in listed if action not in legal]
-        if [a for a in listed if a in legal] == legal and len(extra) <= open_:
-            self.results["legal actions the same"] += 1
-            return []
-        return [f"legal actions: {listed} != {legal}"]
-
-
-def only_numbers(block) -> bool:
-    """Whether nothing in this state is a function, which may know its game."""
-    if block[at.S_NSTACK] or block[at.S_PYTHON_EFFECTS]:
-        return False
-    for seat in (0, 1):
-        for z in range(3):
-            p = at.S_PLAYERS + seat * at.P_SIZE
-            for i in range(block[p + at.P_NFIELD + z]):
-                f = p + at.P_FIELD + z * at.ZONE + i * at.F_SIZE
-                if block[f + at.F_FLAGS] & RARE:
-                    return False
-    return True
-
-
-def go_on(game, other) -> None:
-    """Go on in ``game`` with the objects of ``other``, an equal state."""
-    game.state = other.state
-    game.cast_history = other.cast_history
-    game._settled_actions = None
+    """The block played a move differently from the engine."""
 
 
 class _Payments:
-    """Remembers the action the environment's payment agent completed."""
+    """Remembers the action that a payment agent completed, for the twin."""
 
     def __init__(self, agent) -> None:
         self.agent = agent
@@ -152,6 +56,99 @@ class _Payments:
     def choose_payment(self, game, action):
         self.action = self.agent.choose_payment(game, action)
         return self.action
+
+
+class _SamePayment:
+    """The same choice for the twin; for a card only what ``BlockPlay.pay`` says."""
+
+    def __init__(self, action) -> None:
+        if isinstance(action, PlayCard):
+            paid = action.payment
+            action = PlayCard(action.hand_index, Payment(paid.backups, paid.discards))
+        self.action = action
+
+    def choose_payment(self, _game, _action):
+        return self.action
+
+
+class Shadow:
+    """The twins of the environments that play, and what was counted."""
+
+    def __init__(self) -> None:
+        self.moves = 0
+        #: ``(step, answer)`` -> how often; the answer is DONE or a ``LEFT_...``
+        self.steps: collections.Counter = collections.Counter()
+        self.failures: list[str] = []
+        self.twins: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+    def twin_of(self, env) -> FFTCGAECEnv:
+        """The environment that repeats the moves of ``env``."""
+        game, twin = self.twins.get(env, (None, None))
+        if game is not env.game:  # a new environment, or it was reset
+            twin = clone(env)
+            twin.trusted = True
+            twin._block_play = BlockPlay()
+            twin._block_play.counts = self.steps
+            self.twins[env] = env.game, twin
+        return twin
+
+    def compare(self, env, twin) -> None:
+        """Raise :class:`Different` unless both environments are the same."""
+        ours, theirs = twin.game, env.game
+        found = []
+        if state_digest(ours) != state_digest(theirs):
+            a, b = _game_summary(ours, ""), _game_summary(theirs, "")
+            found += [f"{x!r} != {y!r}" for x, y in zip(a, b) if x != y]
+            found += [] if found else ["random numbers, or the log"]
+        if ours.state.log != theirs.state.log:
+            found.append(f"log: {ours.state.log[-5:]} != {theirs.state.log[-5:]}")
+        if _seen(ours) != _seen(theirs):
+            found.append(f"seen cards: {_seen(ours)} != {_seen(theirs)}")
+        if twin._actions != env._actions:
+            found.append(f"legal actions: {twin._actions} != {env._actions}")
+        player = twin._block_play
+        if player.current:
+            try:
+                new = Bridge(player.bridge).write(ours)
+            except NotFlat as error:
+                found.append(f"the block should not exist: {error}")
+            else:
+                found += differences(player.bridge.block, new)
+            if not ours.over:  # the list is an old one then
+                found += self.payments(ours, player, twin._actions)
+        if found:
+            raise Different("\n".join(found))
+
+    def payments(self, game, player, actions) -> list[str]:
+        """Differences in the payments for the cards that may be played."""
+        found = []
+        for action in actions:
+            if not isinstance(action, PlayCard):
+                continue
+            seat, index = game.decision_player, action.hand_index
+            count = player.payment(seat, index, -1)
+            self.steps[PAYMENTS, min(count, at.DONE)] += 1
+            if count < 0:
+                continue
+            ours = []
+            for wanted in range(count):
+                player.payment(seat, index, wanted)
+                ours.append(player.sources())
+            rows = game.payment_rows_for_action(PlayCard(index))
+            theirs = [Payment(backups, discards) for backups, discards, *_ in rows]
+            if ours != theirs:
+                found.append(f"payments for {action}: {ours} != {theirs}")
+        return found
+
+
+def _seen(game) -> list[tuple[int, ...]]:
+    """The places of the cards that each player knows, by zone."""
+    return [
+        tuple([i for i, card in enumerate(zone) if id(card) in zone.known_to(viewer)])
+        for player in game.state.players
+        for zone in (player.deck, player.hand)
+        for viewer in (0, 1)
+    ]
 
 
 @contextmanager
@@ -165,29 +162,22 @@ def shadowed(shadow: Shadow):
         if busy:
             return original(env, index)
         busy = True
+        env._block_play = None
+        twin = shadow.twin_of(env)
         agent = env.payment_agent
         payments = env.payment_agent = _Payments(agent)
         try:
-            chosen, picked = env._actions[index], list(env._picked_discards)
-            before = clone(env.game)
-            start = perf_counter()
+            action = env._actions[index]
             applied = original(env, index)
-            seconds = perf_counter() - start
-            if isinstance(chosen, PartyDeclare):
-                chosen = PartyAttack(chosen.forward_indices)
-            elif isinstance(chosen, DiscardOne):
-                chosen = DiscardToHandLimit(tuple(sorted([*picked, chosen.hand_index])))
-            if applied:
-                try:
-                    outcome = shadow.check(before, payments.action or chosen, env.game)
-                except NotFlat as error:
-                    outcome = f"not flat: {str(error)[:60]}"
-                except Exception as error:
-                    # The game loop turns an exception into a crashed game.
-                    shadow.failures.append(f"{type(error).__name__}: {error}")
-                    raise
-                shadow.results[outcome] += 1
-                shadow.seconds[outcome] += seconds
+            twin.payment_agent = _SamePayment(payments.action)
+            try:
+                twin.advance(index)
+                shadow.compare(env, twin)
+            except Exception as error:
+                # The game loop turns an exception into a crashed game.
+                shadow.failures.append(f"{action!r}: {type(error).__name__}: {error}")
+                raise
+            shadow.moves += applied
             return applied
         finally:
             env.payment_agent = agent
@@ -200,12 +190,54 @@ def shadowed(shadow: Shadow):
         FFTCGAECEnv.advance = original
 
 
+def any_deck(rng: random.Random) -> list[Card]:
+    """50 cards of two Elements, Light and Dark: mostly ones with a script."""
+    database = load_card_database()
+    scripts = get_registry()
+    elements = {*rng.sample(ELEMENTS[:6], 2), "Light", "Dark"}
+    usable = [
+        card
+        for code, card in sorted(database.cards.items())
+        if set(card.elements) <= elements
+    ]
+    scripted = [card for card in usable if card.code in scripts]
+    backups = [card for card in scripted if card.card_type == "Backup"]
+    deck: list[Card] = []
+    for pool, count in ((backups, 15), (scripted, 25), (usable, 10)):
+        deck += rng.choices(pool, k=count)
+    return deck
+
+
+def play_any(index: int) -> None:
+    """A game between two decks of :func:`any_deck` with random moves."""
+    from ...learning.policies import RandomPolicy
+
+    rng = random.Random(index)
+    env = FFTCGAECEnv(
+        [any_deck(rng), any_deck(rng)],
+        seed=index,
+        reveal_all={0: "forget", 1: "forget"},
+        action_mode="base",
+        selectors=SeededSelectors(index),
+        first_player=index % 2,
+    )
+    env.reset(seed=index)
+    policies = [RandomPolicy(2 * index + 1), RandomPolicy(2 * index + 2)]
+    while not env.game.over:
+        seat = env.possible_agents.index(env.agent_selection)
+        env.step(policies[seat].choose_index(env, seat))
+
+
 def play(shadow: Shadow, workloads, games: int, first: int = 0) -> None:
     """Play ``games`` games per deck condition of each workload, checked."""
     from ...learning import bench
 
     with shadowed(shadow):
         for workload in workloads:
+            if workload == "any":
+                for index in range(first, first + games):
+                    play_any(index)
+                continue
             for task in bench.tasks_for(workload, games, first):
                 bench.play(task)
                 if shadow.failures:
@@ -215,7 +247,7 @@ def play(shadow: Shadow, workloads, games: int, first: int = 0) -> None:
 def main() -> None:
     from ...learning import bench
 
-    parser = argparse.ArgumentParser(description="Check the flat core on real games.")
+    parser = argparse.ArgumentParser(description="Check the block on real games.")
     parser.add_argument("--workloads", nargs="+", default=["random", "snapshot"])
     parser.add_argument("--games", type=int, default=4, help="games per condition")
     parser.add_argument("--first", type=int, default=0, help="first game index")
@@ -223,17 +255,16 @@ def main() -> None:
     bench.warm_up()
     shadow = Shadow()
     play(shadow, options.workloads, options.games, options.first)
-    lists = shadow.results.pop("legal actions the same", 0)
-    total = shadow.results.total()
-    print(f"{total} moves, {'compiled' if compiled.active() else 'in Python'}")
-    for name, count in shadow.results.most_common():
-        time_share = shadow.seconds[name] / shadow.seconds.total()
-        print(
-            f"  {count:7} {100 * count / total:5.1f}% of the moves, "
-            f"{100 * time_share:5.1f}% of the engine's time: {name}"
-        )
-    print(f"{lists} lists of legal actions afterwards: the same")
-    print(f"{shadow.went_on} times the game went on with the objects read back")
+    print(
+        f"{shadow.moves} moves on the engine and on the block: the same "
+        f"({'compiled' if compiled.active() else 'in Python'})"
+    )
+    for step, name in enumerate((*STEPS, "payments")):
+        counts = {a: n for (what, a), n in shadow.steps.items() if what == step}
+        total = sum(counts.values())
+        print(f"{name}: {total}, {counts.pop(at.DONE, 0) / total:.1%} on the block")
+        for answer, count in sorted(counts.items(), key=lambda item: -item[1]):
+            print(f"  {count:7} {count / total:6.1%} {REASONS[answer]}")
 
 
 if __name__ == "__main__":

@@ -597,6 +597,8 @@ def _plan(cls: type):
     simple = _SIMPLE_COPIERS.get(cls)
     if simple is not None:
         return simple
+    if hasattr(cls, "clone_for"):  # says itself what a copy of it is
+        return cls.clone_for
     typed = _typed_attributes(cls)
     if not typed and (
         hasattr(cls, "__deepcopy__")

@@ -20,7 +20,7 @@ def constants() -> str:
 def declarations(source: str) -> str:
     """``core.pxd``: every parameter and variable of ``core.py`` is an ``int``,
     and the arrays are pointers."""
-    rows = ["cimport cython\n\nfrom .layout cimport *\n"]
+    rows = ["cimport cython\n\nfrom .asking cimport ask\nfrom .layout cimport *\n"]
     for function in ast.parse(source).body:
         if not isinstance(function, ast.FunctionDef):
             continue
@@ -47,7 +47,7 @@ def declarations(source: str) -> str:
 
 
 def core(source: str) -> str:
-    """``core.py`` for Cython: the constants come from ``layout.pxd``."""
+    """``core.py`` for Cython: what it imports comes from ``core.pxd``."""
     lines = source.splitlines(keepends=True)
-    kept = ["\n" if line.startswith("from .layout") else line for line in lines]
+    kept = ["\n" if line.startswith("from .") else line for line in lines]
     return DIRECTIVES + "".join(kept)

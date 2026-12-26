@@ -116,7 +116,7 @@ def _train(directory: Path) -> None:
     }
     for command in (
         [f"{PACKAGE}.learning.bench", "exercise"],
-        # The flat state, which no game uses yet
+        # Rare rules on the block, and what goes back to the engine
         [f"{PACKAGE}.engine.flat.shadow", "--games", "1", "--first", "1000"],
     ):
         _run([sys.executable, "-m", *command], ROOT, environment)
