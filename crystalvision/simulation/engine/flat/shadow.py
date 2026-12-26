@@ -10,6 +10,9 @@ Two things are checked at every move, and the first difference is an error:
 * the objects of the copy, brought up to date from that block (``bridge.py``), are
   those of the engine: the same state digest and the same legal actions.
 
+The game then goes on with these objects instead of the engine's, so that a whole
+game with the check is the same as one without only if nothing at all was lost.
+
 The moves are taken from the environment's steps, which works with the Python and
 the compiled engine.
 """
@@ -36,6 +39,9 @@ from .printings import NotFlat, current_printings
 REASONS = {value: name for name, value in vars(at).items() if name.startswith("LEFT_")}
 
 
+RARE = at.GRANTED | at.RARE | at.MINOR
+
+
 class Different(AssertionError):
     """The core played a move differently from the engine."""
 
@@ -48,6 +54,7 @@ class Shadow:
         self.board = Board
         self.results: collections.Counter = collections.Counter()
         self.failures: list[str] = []
+        self.went_on = 0  # moves after which the game went on with our objects
         #: seconds the engine took for the moves, by the same outcomes
         self.seconds: collections.Counter = collections.Counter()
         #: called with (game before, action, block before, code, cards, answer)
@@ -85,6 +92,9 @@ class Shadow:
                 found += self.objects(before, game)
             elif before.legal_actions() != game.legal_actions():
                 found.append("legal actions of the objects")
+            elif only_numbers(ours.block):
+                go_on(game, before)
+                self.went_on += 1
         if found:
             raise Different(f"{action!r}\n" + "\n".join(found))
         return "the same"
@@ -109,6 +119,27 @@ class Shadow:
             self.results["legal actions the same"] += 1
             return []
         return [f"legal actions: {listed} != {legal}"]
+
+
+def only_numbers(block) -> bool:
+    """Whether nothing in this state is a function, which may know its game."""
+    if block[at.S_NSTACK] or block[at.S_PYTHON_EFFECTS]:
+        return False
+    for seat in (0, 1):
+        for z in range(3):
+            p = at.S_PLAYERS + seat * at.P_SIZE
+            for i in range(block[p + at.P_NFIELD + z]):
+                f = p + at.P_FIELD + z * at.ZONE + i * at.F_SIZE
+                if block[f + at.F_FLAGS] & RARE:
+                    return False
+    return True
+
+
+def go_on(game, other) -> None:
+    """Go on in ``game`` with the objects of ``other``, an equal state."""
+    game.state = other.state
+    game.cast_history = other.cast_history
+    game._settled_actions = None
 
 
 class _Payments:
@@ -202,6 +233,7 @@ def main() -> None:
             f"{100 * time_share:5.1f}% of the engine's time: {name}"
         )
     print(f"{lists} lists of legal actions afterwards: the same")
+    print(f"{shadow.went_on} times the game went on with the objects read back")
 
 
 if __name__ == "__main__":

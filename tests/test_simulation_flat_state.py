@@ -325,6 +325,18 @@ def test_the_core_plays_like_the_engine(workload):
     assert lists > 100
 
 
+@pytest.mark.parametrize("workload", ["random_heur", "snapshot"])
+def test_a_game_that_goes_to_the_block_and_back_is_the_same(workload):
+    """Every decision, digest and random number of the whole game."""
+    bench.warm_up()
+    tasks = bench.tasks_for(workload, 1)
+    plain = [bench._strip(bench.trace(task)) for task in tasks]
+    checked = shadow.Shadow()
+    with shadow.shadowed(checked):
+        assert [bench._strip(bench.trace(task)) for task in tasks] == plain
+    assert not checked.failures and checked.went_on > 100
+
+
 class _Forgetful(Board):
     """A core that forgets the last card a player drew."""
 
