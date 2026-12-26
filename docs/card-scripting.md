@@ -750,3 +750,26 @@ for the #128 state rewrite). Patterns worth reusing:
 Clauses that need a new shared primitive are named in the header comment of
 their script (`BLOCKED (not scripted): ...`); cards whose every clause is
 blocked have no script.
+
+## Legacy Collection notes (issue #66)
+
+All 200 `Re-*` codes are slash pairs, so none has a script of its own: the
+original's script covers both. Behaviour tests enter or cast the `Re-*` code
+(`tests/legacy_support.py`, `tests/test_simulation_legacy_*.py`).
+
+- **Categories:** a multi-category row joins them (`DFF &middot; IX`). The
+  card database splits them and gives every printing the categories of all
+  its rows (13-048H's own row lacks the XII that `Re-079H/13-048H` has).
+- **`ctx.game.state.phase`** is a `str` enum, so Lua sees a plain string:
+  compare `phase == "main_1"`, not `phase.value`.
+- **Copies of a card are one object.** Lua compares two copies as equal, so
+  a "take one, bottom the rest" script must compare positions, not cards.
+  `add_to_hand`, `play_card` and the other move helpers also act on whichever
+  copy they find first, and after a `search` that deletes a second copy
+  (issue #136). `draw`, `mill` and the `search_card_*` helpers are safe.
+- **Reading a Python dict from Lua** (`once_per_turn_used`) needs
+  `python.as_attrgetter(d).get(key)`.
+- **A cost reduced to 0** keeps its Element requirement and then has no
+  legal payment, so do not add a `cost_reduction` that reaches 0 (14-095H).
+- **Art** is looked up by the printed code (`data/img/Re-079H_eg.jpg`).
+  `data/` is local-only; without it the renderer draws a placeholder.
