@@ -1,9 +1,8 @@
-"""Smoke tests for the FFTCG simulation scaffolding."""
+"""Deck loading and dealing."""
 
 import pytest
 
-from crystalvision.simulation.decks import DECKS_DIR, load_deck
-from crystalvision.simulation.game import Game
+from crystalvision.simulation.decks import DECKS_DIR, load_deck, load_deck_codes
 
 DECK_NAMES = sorted(path.stem for path in DECKS_DIR.glob("*.csv"))
 
@@ -44,14 +43,12 @@ def test_load_deck_rejects_wrong_size(tmp_path):
 
 
 def test_game_deals_opening_hands():
-    game = Game(
-        num_players=2,
-        decks=[load_deck("2016_FFVII"), load_deck("2016_FFX")],
-    )
+    from crystalvision.simulation.engine.cards import deck_cards
+    from crystalvision.simulation.engine.rules import Game
 
-    state, player_id = game.init_game()
+    names = ("2016_FFVII", "2016_FFX")
+    decks = [deck_cards(load_deck_codes(name)) for name in names]
+    game = Game(decks, seed=1, auto_start=False)
 
-    assert player_id == 0
-    assert [len(player.hand) for player in game.players] == [5, 5]
-    assert state["num_players"] == 2
-    assert "hand" in state and "deck" in state
+    assert [len(player.hand) for player in game.state.players] == [5, 5]
+    assert [len(player.deck) for player in game.state.players] == [45, 45]

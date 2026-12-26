@@ -9,10 +9,10 @@ field limits and the loss conditions. A starter slice of Lua card abilities
 and damage-revealed EX Bursts is implemented, with a CR 11.1 priority/stack
 loop; Limit Break remains out of scope.
 
-The older `simulation/game/` and `simulation/env/` code is the mostly
-commented-out rlcard UNO example. Treat it as legacy scaffolding; the new
-engine and the engine-based AEC wrapper in `simulation/envs/pettingzoo.py` are
-independent of it.
+Two environments wrap that engine: a PettingZoo one
+(`simulation/envs/pettingzoo.py`) and an RLCard one
+(`simulation/envs/rlcard.py`). See "Which wrapper to use". Neither has rules of
+its own.
 
 ## What exists
 
@@ -37,16 +37,7 @@ independent of it.
 | `crystalvision/simulation/engine/replay.py` | `GameRecorder`, `GameRecord` (versioned JSON file), `Replay`, state digest, log export | Working and tested (issue #30) |
 | `crystalvision/simulation/decks.py` | Deck CSV loader | Working and tested |
 | `crystalvision/simulation/decks/*.csv` | Two 50-card example decks (`2016_FFVII`, `2016_FFX`) | Data only |
-| `crystalvision/simulation/envs/fftcg.py` | `FFTCGRLCardEnv`, an rlcard `Env` wrapper with a zero observation tensor | Skeleton: observation encoding is commented out |
-| `crystalvision/simulation/game/game.py` | `FFTCGGame`: players, decks, payoffs, step/step_back | Partial: step-back references `self.dealer`, which is never set |
-| `crystalvision/simulation/game/round.py` | Turn/round state | Stub: `proceed_round` immediately ends the round; `get_legal_actions` returns `[]` |
-| `crystalvision/simulation/game/player.py` | Hand, break zone, damage zone, removed-from-game zone, stack | Data containers only |
-| `crystalvision/simulation/game/dealer.py` | Shuffle, draw, take damage | Working for a DataFrame deck |
-| `crystalvision/simulation/game/phase.py` | Empty classes for the official phases/steps | Names only, no behavior |
-| `crystalvision/simulation/game/card.py` | `UnoCard` | Dead UNO leftover |
-| `crystalvision/simulation/game/judger.py` | `UnoJudger` (winner = fewest cards in hand) | Unused and not an FFTCG rule |
-| `crystalvision/simulation/game/utils.py` | UNO action space/colour/trait encoding, loaded from the installed `rlcard` UNO package | Wrong game; couples the simulation to rlcard internals |
-| `crystalvision/simulation/game/jsondata/action_space.json` | Local copy of the UNO action space | Unused by the code |
+| `crystalvision/simulation/envs/rlcard.py` | RLCard environment `fftcg` on top of the PettingZoo wrapper | Working: fixed action ids, seat-safe observations, payoffs, step_back, render |
 
 ### What the engine models today
 
@@ -1165,34 +1156,87 @@ Cards load from `data/cards.json` when present, otherwise the committed
   **card-independent effect primitives in the engine**; no card code is
   hardcoded in `engine/`. Lua receives a read-only `ctx` (source, event,
   controller, targets) and calls engine ops.
-- `rlcard` is imported by `envs/fftcg.py` and `game/utils.py`; the local action
-  space is rlcard's UNO space.
-- `gymnasium` and `pettingzoo` are used by the two PettingZoo wrappers
-  (`simulation/env/` and `simulation/envs/pettingzoo.py`).
-- `pandas` is used as the card/zone store throughout the legacy game classes.
-- `termcolor` is only needed by the dead `UnoCard`.
-- The engine stays independent of the legacy env: `simulation/engine/` does
-  not import `simulation/env/` or `simulation/game/`.
+- `rlcard` is imported only by `envs/rlcard.py`. `termcolor` is installed
+  because `rlcard` requires it; nothing here uses it.
+- `gymnasium` and `pettingzoo` are used by `envs/pettingzoo.py`, and the board
+  renderer takes its font from `pettingzoo.classic.rlcard_envs`.
+- The engine does not import `simulation/envs/`.
 
 ## Which wrapper to use
 
-New consumers should use the engine-based PettingZoo AEC wrapper:
+| | PettingZoo (`envs/pettingzoo.py`) | RLCard (`envs/rlcard.py`) |
+| --- | --- | --- |
+| Use it for | search, the learning harness, anything new | RLCard's agents and tools (DQN, NFSP, DMC, `env.run`, `tournament`) |
+| Action number | position in the current legal list | fixed meaning, the same in every state |
+| Paying costs | a policy, or the agent with `action_mode="payment"` | a policy |
+
+For code that needs neither API, use `simulation.engine.Game` directly.
+
+### RLCard environment (issue #88)
 
 ```python
-from crystalvision.simulation.envs.pettingzoo import env
+import rlcard
+import crystalvision.simulation.envs.rlcard  # registers "fftcg"
+
+env = rlcard.make("fftcg", {"seed": 1, "game_decks": ["2016_FFVII", "2016_FFX"]})
+state, player = env.reset()
+while not env.is_over():
+    state, player = env.step(next(iter(state["legal_actions"])))
+print(env.get_payoffs())
 ```
 
-It wraps the rules engine in `simulation/engine/`, exposes a numeric
-observation summary with an action mask, and supports `human` and
-`rgb_array` rendering.
+**Config**, besides RLCard's `seed` and `allow_step_back`:
 
-The wrapper in `simulation/env/` (`fftcg_1v1.py`) is **legacy compatibility**
-code around the rlcard UNO-derived stub game. It is kept only for existing
-callers and offers no legal actions, so it cannot progress a game. Migration:
-switch callers to `simulation/envs/pettingzoo.py`; once nothing imports the
-legacy wrapper, it can be deprecated and removed along with the UNO leftovers
-in `simulation/game/`. `tests/test_simulation_parity.py` documents the current
-behavioural difference between the two.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `game_decks` | required | One deck per seat: a deck name, a list of card codes or a list of `Card`. 50 cards, no Limit Break cards. The three-copy limit is not checked, because official starter decks break it (`engine.decklist.validate_deck` checks it) |
+| `game_first_player` | `"random"` | `0`, `1` or `"random"` (drawn on every reset) |
+| `game_sub_decisions` | `"heuristic"` | Who pays costs and picks targets, EX Bursts and "you may" (see "Sub-decision selectors"); a key or a `{seat: key}` mapping |
+| `game_mulligan_agent` | `None` | Object with `choose_mulligan(game, seat)`; `None` keeps every opening hand |
+| `game_rules` | `None` | `GameRules`; `None` is CR v3.3 with a 100-turn limit |
+| `game_max_steps` | `5000` | Decisions after which an unfinished game is stopped |
+| `game_observation` | `"encoder"` | `"encoder"` (the #122 encoder) or `"info_set"` (the small `info_set_observation` vector) |
+| `game_reveal` | `"forget"` | `"persist"` also shows opponent Hand cards the seat legally saw; needs `"info_set"` |
+| `game_render_mode`, `game_viewer` | `"rgb_array"`, `None` | As for the PettingZoo wrapper |
+
+**Actions.** An id names a slot: `PlayCard` or `DiscardOne` with Hand slot *h*;
+`Attack`, `Block` or `PartyAdd` with Forward *f*; ability *k* of the permanent in
+slot *s* of a field zone; and `Pass`, `EndTurn`, `PartyStart`, `PartyDeclare`.
+`describe_action_id(id)` says what an id means. An id that is not legal now
+raises `ValueError` and leaves the game as it was. A legal action outside the
+slots (more than 32 Hand cards or Forwards) raises `RuntimeError`.
+
+**State.** `obs` is a `float32` vector. With `"encoder"` it holds the scalars,
+the pooled zones, then a fixed number of rows per zone in slot order
+(`OBS_ROWS`); cards beyond those rows are only in `raw_obs`. `raw_obs` is a
+readable dict that also has the encoder's own output (`raw_obs["encoding"]`,
+which `learning.network.collate` takes). `raw_legal_actions` are the action
+objects, and `env.step(action, raw_action=True)` accepts them.
+
+**What a seat sees.** Its own Hand, the cards left in its own deck (sorted, not
+in order), public zones and counts. The seat that is not deciding gets no legal
+actions. In `action_record` the opponent's plays and discards do not say which
+Hand slot they came from, and a party shows once it is declared.
+`get_perfect_information()` and `env.action_recorder` hide nothing, so do not
+give them to an agent.
+
+**End of the game.** `get_payoffs()` is +1 / -1. A draw, the turn limit and the
+step limit give 0 to both; `env.game.truncated` is true only for the step limit.
+
+**Other methods.** Each `reset()` starts a new game seeded from the env's seed,
+so the same seed gives the same series of games. `step_back()` (with
+`allow_step_back=True`) restores everything, including the RNGs and card-script
+effects; it keeps a copy of the game per step, so leave it off when training.
+`render()` and `close()` work as in the PettingZoo wrapper. RLCard has no
+save/load; use `engine/replay.py`. PettingZoo's `RLCardBase` cannot build this
+env, because it passes no decks; use the PettingZoo wrapper instead.
+
+**Not covered.** Payments, targets and mulligans are not agent decisions yet
+(#119, Stage B). 2-077L Vincent's special ability can raise an error under
+heuristic targeting (#134). Rule and card gaps are the engine's: Limit Break is not
+implemented, most cards after Opus IV have no script and play as their printed
+cost, power and keywords only, and the audit against the Comprehensive Rules is
+#28.
 
 ## Proposed design
 
@@ -1209,8 +1253,8 @@ crystalvision/simulation/
     actions.py   # Action types + legal-action generation
     rules.py     # Turn structure, combat, damage, win condition
   envs/
-    pettingzoo.py  # thin AEC wrapper (if we want multi-agent RL)
-    rlcard.py      # optional rlcard-compatible wrapper
+    pettingzoo.py  # thin AEC wrapper
+    rlcard.py      # RLCard adapter on top of it
   agents/
     random.py, human.py
 ```
@@ -1228,19 +1272,11 @@ pytest and reusable by a future Discord bot or web UI.
    card data. Card text parsing can reuse `crystalvision.finetune.fftcg_markdown`.
 3. **Actions**: explicit action objects (`PlayCard`, `Activate`, `Attack`,
    `Block`, `Pass`, `Discard`, ...) with a `legal_actions(state)` generator.
-   This replaces the UNO action-space JSON.
 4. **Effects**: a small interpreter for the subset of card abilities we
    support, resolved through a stack with priority. Start with keywords
    (Brave, Haste, First Strike, Freeze) before full text parsing.
-5. **Rules**: implement the official turn structure already named in
-   `phase.py` (Active, Draw, 1st Main, Attack, End), combat steps, damage
+5. **Rules**: implement the official turn structure (Active, Draw, 1st Main, Attack, End), combat steps, damage
    resolution and the win condition.
-
-### Win condition
-
-The current stub's showdown mode deals six damage, which suggests seven is
-the intended threshold, but this should be confirmed against the official
-rules before implementation.
 
 ### Test plan
 
@@ -1260,14 +1296,12 @@ rules before implementation.
    layer shared with the Lua scripts.
 4. More keyword cards (blocked triggers, static grants, activated Lua
    abilities) driven by the card database.
-5. A baseline agent for the PettingZoo wrapper; add another framework adapter
-   only when a concrete consumer needs it.
+5. A baseline agent for the PettingZoo wrapper. Done.
 6. Discord/UI integration (out of scope for the first pass).
 
 ## Decisions needed from the owner
 
-- Which API matters: PettingZoo, rlcard, or a plain engine with adapters?
 - How faithful should card effects be (keywords only vs. full card text)?
 - Is the target 1v1 constructed play, draft, or both?
 - Should the engine reuse `data/cards.json` as the card source?
-- Confirm the win condition and any house rules.
+- Are there any house rules?
