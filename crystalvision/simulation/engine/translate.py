@@ -601,9 +601,11 @@ class _Rewriter(ast.NodeTransformer):
         elif what == "next":
             body = [ast.Return(node.elt)]
             done = [
-                ast.Raise(ast.Name("StopIteration", ast.Load()), None)
-                if default is None
-                else ast.Return(default)
+                (
+                    ast.Raise(ast.Name("StopIteration", ast.Load()), None)
+                    if default is None
+                    else ast.Return(default)
+                )
             ]
         else:
             result = ast.Name("result_", ast.Load())

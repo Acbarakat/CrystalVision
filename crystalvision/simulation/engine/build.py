@@ -37,7 +37,6 @@ from .compiled import (
 )
 from .translate import write
 
-
 #: Marks a build made with ``--tune``
 TUNED = "tuned"
 
