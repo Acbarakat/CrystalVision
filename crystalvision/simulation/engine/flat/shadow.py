@@ -59,7 +59,12 @@ class _Payments:
 
 
 class _SamePayment:
+    """The same choice for the twin; for a card only what ``BlockPlay.pay`` says."""
+
     def __init__(self, action) -> None:
+        if isinstance(action, PlayCard):
+            paid = action.payment
+            action = PlayCard(action.hand_index, Payment(paid.backups, paid.discards))
         self.action = action
 
     def choose_payment(self, _game, _action):

@@ -549,9 +549,9 @@ class FFTCGAECEnv(AECEnv):
         # after ``apply`` returns and used by the next ``_decision_actions``.
         self._settled: list | None = None
         # Skip the engine's check that a chosen action is legal. Only for an
-        # env that picks from its own ``legal_actions`` and payments and does
-        # nothing else to the game (:meth:`simulate`): they are legal by
-        # construction. See ``Game.apply``.
+        # env that picks from its own ``legal_actions`` and payments while
+        # nothing else changes the game (``learning/harness.py``, a search's
+        # copies): they are legal by construction. See ``Game.apply``.
         self.trusted = False
         # Plays the moves as ``Game.apply`` does, only faster (``flat/play.py``).
         self._block_play: BlockPlay | None = None
