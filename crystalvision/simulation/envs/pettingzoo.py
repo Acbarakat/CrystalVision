@@ -502,6 +502,10 @@ class FFTCGAECEnv(AECEnv):
         "render_fps": 2,
     }
 
+    #: False: nobody reads what a policy thinks of a move (``last_q``), so it need
+    #: not value the only legal one (``learning/harness.py`` without a logger).
+    logged = True
+
     def __init__(
         self,
         decks: Sequence[Sequence[Card]],

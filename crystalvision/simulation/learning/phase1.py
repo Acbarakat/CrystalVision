@@ -145,6 +145,9 @@ class Phase1LinearQAgent(CardTrackingMixin, LinearQAgent):
     def _choose(self, env, seat):
         actions = env.legal_actions
         if len(actions) == 1:
+            if not env.logged:
+                self.last_features = self.last_q = None
+                return 0
             feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
             self.last_features = feats.phi(actions[0])
             self.last_q = float(self.last_features @ self.w)
