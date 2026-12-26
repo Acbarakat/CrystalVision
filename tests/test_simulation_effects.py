@@ -407,7 +407,7 @@ def test_order_own_triggers_reorders_only_own_block():
                 id=name, card_code=name, trigger=CardAttacked, effect=effect
             ),
             controller,
-            game.active_player(),
+            None,
             None,
         )
 

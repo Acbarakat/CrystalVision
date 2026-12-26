@@ -56,6 +56,7 @@ from . import encoder as enc
 from . import extended as ext
 from . import ismcts
 from . import phase2g as g
+from .evaluation import NetworkPolicy, provided
 
 DISTILL_SPACE = 300_000_000
 BLOCK_STRIDE = 1_000_000
@@ -191,7 +192,12 @@ _EVALUATORS: dict = {}
 def network_evaluator(path: str, sha256: str | None = None):
     """One CPU evaluator per checkpoint and process (one thread,
     deterministic). Refuses a checkpoint whose weights hash is not
-    ``sha256`` (when given)."""
+    ``sha256`` (when given). Inside ``batching`` it is the shared one."""
+    shared = provided(path)
+    if shared is not None:
+        sidecar = json.loads(Path(path).with_suffix(".json").read_text())
+        _check_weights(path, sidecar, sha256)
+        return shared
     if path not in _EVALUATORS:
         from . import network as net
 
@@ -199,9 +205,13 @@ def network_evaluator(path: str, sha256: str | None = None):
         model, sidecar = net.load_checkpoint(path)
         _EVALUATORS[path] = (net.NetworkEvaluator(model), sidecar)
     evaluator, sidecar = _EVALUATORS[path]
+    _check_weights(path, sidecar, sha256)
+    return evaluator
+
+
+def _check_weights(path: str, sidecar: dict, sha256: str | None) -> None:
     if sha256 is not None and sidecar["weights_sha256"] != sha256:
         raise ValueError(f"{path}: weights sha256 is not the registered {sha256}")
-    return evaluator
 
 
 def _teacher(task: dict, seat: int):
@@ -233,11 +243,9 @@ def _teacher(task: dict, seat: int):
 
 def _student(task: dict):
     """The roll-in policy of a DAgger task: the network's raw argmax."""
-    from . import network as net
-
     r = task["rollin"]
     evaluator = network_evaluator(r["network"], r.get("network_sha256"))
-    return net.NetworkPolicy(None, evaluator=evaluator)
+    return NetworkPolicy(None, evaluator=evaluator)
 
 
 def _key_reprs(env, actions) -> list[str]:

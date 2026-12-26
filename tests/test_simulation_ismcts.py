@@ -103,9 +103,8 @@ def test_clone_continues_identically_and_never_touches_the_original(condition, s
         before = fingerprint(env.game)
         env2, policies2 = clone((env, policies))
         assert env2.game is not env.game
-        assert env2.game.ability_resolver.defer.__closure__[0].cell_contents is (
-            env2.game
-        )
+        for item in env2.game.state.stack:
+            assert item.resolve.arguments[0] is env2.game
         _run(env2, policies2)  # the copy first: it must not write into env
         assert fingerprint(env.game) == before
         _run(env, policies)
@@ -131,14 +130,17 @@ def test_clone_with_a_pending_stack_object_resolves_against_the_copy():
     pytest.fail("no game with a non-empty stack in the scanned seeds")
 
 
+@pytest.mark.python_engine
 def test_naive_deepcopy_keeps_closures_bound_to_the_original_game():
     env, policies = _env("same_FFVII", 1000, 0)
     _run(env, policies, stop_at=20)
-    naive = copy.deepcopy(env.game)
-    # The documented hazard: the copy's trigger deferral reads the original.
-    assert naive.ability_resolver.defer.__closure__[0].cell_contents is env.game
-    safe = clone(env.game)
-    assert safe.ability_resolver.defer.__closure__[0].cell_contents is safe
+    game = env.game
+    game.optional_selector = lambda *_args: game.over
+    # The documented hazard: the copy's selector reads the original.
+    naive = copy.deepcopy(game)
+    assert naive.optional_selector.__closure__[0].cell_contents is game
+    safe = clone(game)
+    assert safe.optional_selector.__closure__[0].cell_contents is safe
 
 
 def test_clone_rebinds_python_upvalues_of_lua_closures():
@@ -307,6 +309,7 @@ def test_single_action_shortcut_never_trains_and_needs_a_headless_env():
         legal_actions=["only"],
         possible_agents=["player_0", "player_1"],
         agent_selection="player_0",
+        game=SimpleNamespace(decision_player=0),
     )
     policy = ismcts.ISMCTSPolicy(iterations=5, seed=1)
     assert policy.choose_index(stub, 0) == 0

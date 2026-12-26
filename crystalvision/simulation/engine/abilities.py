@@ -14,11 +14,13 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Sequence, TypeAlias
 
 from .actions import Payment
 from .cards import Card, card_info
+from .draws import shuffle
 from .state import (
     GRANTED_PREFIX,
     NO_EXPIRY,
     AppliedEffect,
     GrantedAbility,
+    Later,
     Permanent,
     expiry_duration,
     field_index,
@@ -26,7 +28,7 @@ from .state import (
 
 if TYPE_CHECKING:
     from .rules import CpSources, Game
-    from .scripting import LuaActivatedAbility
+    from .scripting import LuaActivatedAbility, LuaCardRegistry
     from .state import PlayerState
 
 try:
@@ -296,7 +298,11 @@ def _ability_name(source) -> str:
     card = _source_card(source)
     if card is None:
         return "card effect"
-    printed = card.text or ""
+    return _printed_ability_name(card.text or "")
+
+
+@lru_cache(maxsize=None)  # one entry per printed text
+def _printed_ability_name(printed: str) -> str:
     match = re.search(r"\[\[s\]\](.*?)\[\[/\]\]", printed, re.DOTALL)
     if match and match.group(1).strip():
         return match.group(1).strip()
@@ -474,6 +480,18 @@ class TargetDeclaration:
     the real effect resolves.
     """
 
+    CLONE_FIELDS = (
+        "picks",
+        "modes",
+        "cards",
+        "card_selector",
+        "recording",
+        "_cursor",
+        "_mode_cursor",
+        "_card_cursor",
+        "cancelled",
+    )
+
     def __init__(self) -> None:
         self.picks: list[DeclaredPick] = []
         # "Select 1 of the N following actions": 0-based mode per select_mode.
@@ -547,6 +565,7 @@ class TargetDeclaration:
                 )
         self.picks = translated
         self.recording = False
+        self.card_selector = None  # asked the real game's players, only for this
 
     def rewind(self) -> None:
         self._cursor = 0
@@ -589,6 +608,72 @@ class TargetDeclaration:
         """True when it declared targets and none is still on the field (11.11.2)."""
         targets = self.targets
         return bool(targets) and all(game._owner_index(t) is None for t in targets)
+
+
+class ChoiceMade(Exception):
+    """Stops an effect that made its only target choice (:class:`ChoiceProbe`)."""
+
+
+class ActedFirst(Exception):
+    """An effect did something else with its context before choosing."""
+
+
+class ChoiceProbe:
+    """Lets an effect make its only target choice on the real game.
+
+    :meth:`Game.declare_targets` runs an effect on a copy of the game to learn
+    its targets. Most effects begin with their one choice, and nothing before it
+    can have changed the game, so they need no copy: the handler gets this in
+    place of its context, which passes the choice on and then stops the effect.
+    Any other use of the context first raises :class:`ActedFirst`, and the
+    effect runs on a copy after all.
+    """
+
+    def __init__(self, context: LuaEffectContext) -> None:
+        self._context = context
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__"):  # Lua's bridge asks what kind of object it is
+            raise AttributeError(name)
+        raise ActedFirst(name)
+
+    # Questions that change nothing.
+    def controls_card_name(self, name: str) -> bool:
+        return self._context.controls_card_name(name)
+
+    def cast_this_turn(self, *arguments) -> bool:
+        return self._context.cast_this_turn(*arguments)
+
+    def _choose(self, name: str, arguments: tuple) -> None:
+        getattr(self._context, name)(*arguments)
+        raise ChoiceMade
+
+    def choose_target(self, *arguments):
+        self._choose("choose_target", arguments)
+
+    def choose_targets(self, *arguments):
+        self._choose("choose_targets", arguments)
+
+    def choose_forward(self, *arguments):
+        self._choose("choose_forward", arguments)
+
+    def choose_forward_filtered(self, *arguments):
+        self._choose("choose_forward_filtered", arguments)
+
+    def choose_forward_cost(self, *arguments):
+        self._choose("choose_forward_cost", arguments)
+
+    def choose_opponent_forward(self, *arguments):
+        self._choose("choose_opponent_forward", arguments)
+
+    def choose_backup(self, *arguments):
+        self._choose("choose_backup", arguments)
+
+    def choose_backup_filtered(self, *arguments):
+        self._choose("choose_backup_filtered", arguments)
+
+    def choose_character(self, *arguments):
+        self._choose("choose_character", arguments)
 
 
 def announce_targets(
@@ -944,6 +1029,15 @@ def condition_met(
 
 class LuaTarget:
     """Card operations exposed to Lua scripts (one resolution window)."""
+
+    CLONE_FIELDS = (
+        "game",
+        "permanent",
+        "controller",
+        "source",
+        "effect",
+        "effect_kind",
+    )
 
     def __init__(
         self, game: Game, permanent: Permanent, controller: int | None = None
@@ -1584,6 +1678,17 @@ class LuaTarget:
 class LuaEffectContext:
     """Context passed to a Lua ability handler."""
 
+    CLONE_FIELDS = (
+        "game",
+        "controller",
+        "source_card",
+        "event",
+        "x",
+        "paid_power",
+        "declaration",
+        "effect_kind",
+    )
+
     def __init__(
         self,
         game: Game,
@@ -1713,7 +1818,7 @@ class LuaEffectContext:
             if removed is None:
                 raise ValueError("Chosen search card is no longer in the deck")
 
-        self.game.rng.shuffle(player.deck)
+        shuffle(self.game.rng, player.deck)
         return removed
 
     def _declared_refs(
@@ -1934,7 +2039,8 @@ class LuaEffectContext:
         max_count = min(wanted, len(refs))
         min_count = min(min_count, max_count)
         if max_count == 0:
-            self.game.state.record(f"{source_label} - {effect}: no legal target")
+            if self.declaration is None or not self.declaration.recording:
+                self.game.state.record(f"{source_label} - {effect}: no legal target")
             # "Choose up to N" can legally choose none; only a required
             # choice makes an auto-ability removable (11.8.4).
             self._record_pick((), unfulfilled=wanted > 0 and not up_to)
@@ -3224,7 +3330,7 @@ class LuaEffectContext:
                 if deck_card is card or deck_card == card:
                     player.deck.pop(index)
                     break
-        self.game.rng.shuffle(player.deck)
+        shuffle(self.game.rng, player.deck)
 
         played = []
         for card in chosen:
@@ -4773,9 +4879,6 @@ class AbilityResolver:
         # Triggered auto-abilities not yet placed on the game stack.
         self.stack: list[PendingAbility] = []
         self.target_selector = target_selector or self._first_target
-        # When this returns True (inside Game.apply) triggers wait for the
-        # next priority and are placed on the stack (CR 11.8.7).
-        self.defer: Callable[[], bool] = lambda: False
         # Optional (game, controller, source, refs, min, max) -> refs chooser
         # for multi/optional selections; None uses sequential_target_selection.
         self.multi_target_selector: MultiTargetSelector | None = None
@@ -4786,7 +4889,7 @@ class AbilityResolver:
     def _first_target(
         _game: Game,
         _controller: int,
-        _source: Permanent,
+        _source: Permanent | Card,
         targets: tuple[PermanentRef, ...],
     ) -> PermanentRef | None:
         return targets[0] if targets else None
@@ -5131,7 +5234,7 @@ class AbilityResolver:
         stacked turn player's first, then non-turn player's (11.8.7), so the
         non-turn player's resolve first.
         """
-        if self.defer():
+        if game._triggers_wait():
             return
         turn = game.state.turn_player
         self.stack = [item for item in self.stack if item.controller == turn] + [
@@ -5185,7 +5288,7 @@ def _field_sources(player):
             yield zone, index, permanent
 
 
-def _lua_registry():
+def _lua_registry() -> LuaCardRegistry | None:
     """Return the Lua card registry, or None when lupa is unavailable."""
     return _get_registry() if _get_registry is not None else None
 
@@ -5714,26 +5817,23 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
         )
         # A Special Ability's damage is "damage by a special ability" (2-126R).
         effect_kind = "special" if info.special else None
-
-        def resolve() -> None:
-            run_lua_effect(
-                game,
-                handler,
-                controller,
-                source,
-                x_value=x_value,
-                declaration=declaration,
-                paid_power=paid_power,
-                effect_kind=effect_kind,
-            )
-
+        resolve = Later(
+            run_lua_effect,
+            game,
+            handler,
+            controller,
+            source,
+            None,
+            x_value,
+            declaration,
+            paid_power,
+            effect_kind,
+        )
     else:
         pending = PendingAbility(
             definition, controller, source, None, target=action.target
         )
-
-        def resolve() -> None:
-            game.ability_resolver.resolve_pending(game, pending)
+        resolve = Later(_resolve_defined, game, pending)
 
     # Costs are paid and locked; the ability goes on the stack (11.6, 11.7).
     from .rules import StackObject
@@ -5749,6 +5849,10 @@ def resolve_activation(game: Game, action: ActivateAbility) -> None:
             special=bool(info.special),
         )
     )
+
+
+def _resolve_defined(game: Game, pending: PendingAbility) -> None:
+    game.ability_resolver.resolve_pending(game, pending)
 
 
 # ----------------------------------------------------------------------
@@ -5816,6 +5920,16 @@ def _printed_activation_segments(card: Card | None) -> list[str]:
     return segments
 
 
+@lru_cache(maxsize=None)  # one entry per printed ability
+def _printed_activation(segment: str) -> tuple[str | None, str, str]:
+    """The Special name (None if there is none), cost and effect it prints."""
+    head, _sep, effect = segment.partition(":")
+    name_match = re.search(r"\[\[s\]\](.*?)\[\[/\]\]", head, re.DOTALL)
+    name = name_match.group(1).strip() if name_match else None
+    cost = head[name_match.end() :] if name_match else head
+    return name, plain_markup(cost), plain_markup(effect)
+
+
 def describe_activation(ability_id: str, card: Card | None) -> ActivationInfo:
     """Return the printed name/cost/effect of ``ability_id`` on ``card``.
 
@@ -5828,19 +5942,16 @@ def describe_activation(ability_id: str, card: Card | None) -> ActivationInfo:
     segments = _printed_activation_segments(card)
     index = _activation_index(ability_id)
     segment = segments[index] if index < len(segments) else ""
-    head, _sep, effect = segment.partition(":")
-    name_match = re.search(r"\[\[s\]\](.*?)\[\[/\]\]", head, re.DOTALL)
-    name = name_match.group(1).strip() if name_match else None
-    cost = head[name_match.end() :] if name_match else head
+    name, cost, effect = _printed_activation(segment)
     special = bool(lua_ability and lua_ability.special_discard) or (
-        lua_ability is None and name_match is not None
+        lua_ability is None and name is not None
     )
     return ActivationInfo(
         ability_id=ability_id,
         special=special,
         name=name or None,
-        cost=plain_markup(cost),
-        effect=plain_markup(effect),
+        cost=cost,
+        effect=effect,
         turn_only=bool(lua_ability and lua_ability.turn_only),
         window=lua_ability.window if lua_ability else None,
     )

@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+import pytest
+
 from crystalvision.simulation.engine.abilities import (
     CardEnteredField,
     LuaTarget,
@@ -160,6 +162,7 @@ def test_prevented_break_does_not_damage():
     assert dk in game.state.players[0].forwards
 
 
+@pytest.mark.python_engine
 def test_emits_player_received_damage_event_for_controller():
     game = make_game()
     seen = []

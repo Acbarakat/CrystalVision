@@ -6,7 +6,7 @@ and Hands (7.11.2, owner sees own; 7.6.1); public Zones are the Field
 Removed from Play (7.13.2) except face-down cards (7.6.2, 7.13.3).
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -20,9 +20,8 @@ from .test_simulation_ui import make_card, make_game
 SCREEN_HEIGHT = 1200
 
 
-@dataclass(frozen=True)
 class FaceDownCard(Card):
-    face_down: bool = True
+    face_down = True
 
 
 @pytest.fixture
@@ -309,8 +308,10 @@ def test_public_and_own_cards_change_no_reveal_pixels(pg, viewer):
         "own hand": lambda p: setattr(
             p[viewer], "hand", [secret(c, "O") for c in p[viewer].hand]
         ),
-        "opponent forward": lambda p: setattr(
-            p[1 - viewer].forwards[0], "card", secret(p[1 - viewer].forwards[0].card)
+        "opponent forward": lambda p: (
+            p[1 - viewer]
+            .forwards[0]
+            .replace_card(secret(p[1 - viewer].forwards[0].card))
         ),
         "opponent damage zone": lambda p: setattr(
             p[1 - viewer], "damage_zone", [secret(p[1 - viewer].damage_zone[0])]

@@ -42,7 +42,19 @@ def pytest_configure(config):
         "markers", "tensorflow: mark test to run with TensorFlow backend"
     )
     config.addinivalue_line("markers", "torch: mark test to run with PyTorch backend")
+    config.addinivalue_line(
+        "markers",
+        "python_engine: replaces parts of the engine, which only the Python one allows",
+    )
     # worker_id = os.environ.get("PYTEST_XDIST_WORKER")
+
+
+def pytest_runtest_setup(item):
+    if item.get_closest_marker("python_engine"):
+        from crystalvision.simulation.engine import compiled
+
+        if compiled.active():
+            pytest.skip("the compiled engine's functions cannot be replaced")
 
 
 @pytest.hookimpl(trylast=True)

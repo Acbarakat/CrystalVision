@@ -624,7 +624,7 @@ def test_vincent_without_the_ability_dulls_when_attacking():
 def test_vincent_first_strike_and_power_beat_a_larger_blocker_unharmed():
     """Blocking with Vincent after Limit Break: strikes first with 12000."""
     game, attacker, vincent = response_game(VINCENT, backup_element="Earth")
-    attacker.card = make_card("T-ATK", power=11000, cost=3)
+    attacker.replace_card(make_card("T-ATK", power=11000, cost=3))
     game.apply(Attack(0))
     pass_until(game, Step.BLOCKER_DECLARATION)
     game.apply(Block(0), player_index=1)
@@ -641,7 +641,7 @@ def test_vincent_first_strike_and_power_beat_a_larger_blocker_unharmed():
 
 def test_vincent_without_limit_break_is_broken_by_the_same_attacker():
     game, attacker, vincent = response_game(VINCENT, backup_element="Earth")
-    attacker.card = make_card("T-ATK", power=11000, cost=3)
+    attacker.replace_card(make_card("T-ATK", power=11000, cost=3))
     game.apply(Attack(0))
     pass_until(game, Step.BLOCKER_DECLARATION)
     game.apply(Block(0), player_index=1)
@@ -777,7 +777,7 @@ def test_lightning_reactivates_after_attacking_and_strikes_first_when_blocked():
 
 def test_lightning_without_the_ability_trades_with_an_equal_attacker():
     game, attacker, lightning = response_game(LIGHTNING, backup_element="Lightning")
-    attacker.card = make_card("T-ATK", power=9000, cost=3)
+    attacker.replace_card(make_card("T-ATK", power=9000, cost=3))
     game.apply(Attack(0))
     pass_until(game, Step.BLOCKER_DECLARATION)
     game.apply(Block(0), player_index=1)
@@ -789,7 +789,7 @@ def test_lightning_without_the_ability_trades_with_an_equal_attacker():
 
 def test_lightning_response_for_the_non_turn_player_blocks_with_first_strike():
     game, attacker, lightning = response_game(LIGHTNING, backup_element="Lightning")
-    attacker.card = make_card("T-ATK", power=9000, cost=3)
+    attacker.replace_card(make_card("T-ATK", power=9000, cost=3))
     game.apply(Attack(0))
     pass_until(game, Step.BLOCKER_DECLARATION)
     game.apply(Block(0), player_index=1)

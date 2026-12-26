@@ -59,6 +59,46 @@ _CHOOSES_TARGETS = re.compile(
 )
 
 
+# Whether a Lua handler chooses targets (:meth:`LuaCardRegistry.target_choice`)
+NO_CHOICE = 0  # its script has no target choice
+ANY_CHOICE = 1  # it may make some
+ONE_CHOICE = 2  # it makes at most one, by one of these calls
+OTHER_CHOICE = 3  # another handler of its script does, this one does not
+_ONE_CHOICE = re.compile(
+    r"choose_(?:targets?|forward(?:_filtered|_cost)?|opponent_forward"
+    r"|backup(?:_filtered)?|character)\("
+)
+_HANDLER = re.compile(r"function\s*\(\s*ctx\s*\)")
+_ASSIGNED = re.compile(r"(\blocal\s+)?\b\w+\s*=\s*$")
+_ITERATED_ONCE = re.compile(r"\bfor\s+\w+\s*,\s*\w+\s+in\s+ipairs\(\s*ctx:$")
+
+
+def choice_lines(source: str) -> tuple[int, ...]:
+    """The line of each target choice in a script.
+
+    Empty when it has none, or when a loop or a helper function could make one
+    of them several times. This reads the text, so anything unusual counts as
+    "could".
+    """
+    lines = []
+    for choice in _CHOOSES_TARGETS.finditer(source):
+        start = choice.start()
+        opening = source.rfind("function", 0, start)
+        head = _HANDLER.match(source, opening) if opening >= 0 else None
+        assigned = _ASSIGNED.search(source[:opening]) if head else None
+        if (
+            not _ONE_CHOICE.match(source, start)
+            or assigned is None
+            or assigned[1]  # a local function: a helper
+        ):
+            return ()
+        before = _ITERATED_ONCE.sub("ctx:", source[head.end() : start])
+        if not before.endswith("ctx:") or re.search(r"\b(for|while|repeat)\b", before):
+            return ()
+        lines.append(source.count("\n", 0, start) + 1)
+    return tuple(lines)
+
+
 class ScriptError(RuntimeError):
     """Raised when a Lua card script cannot be loaded."""
 
@@ -249,8 +289,12 @@ class DamageReplacement(NamedTuple):
     min_cost: int | None = None
 
 
+class ScriptCache:
+    """Attributes of a :class:`CardScript` that are not fields of it."""
+
+
 @dataclass(frozen=True)
-class CardScript:
+class CardScript(ScriptCache):
     code: str
     keywords: frozenset[str]
     handlers: dict[str, Any] = None  # event name -> Lua function
@@ -263,6 +307,7 @@ class CardScript:
     replace_break_zone_with_removal: bool = False
     damage_replacements: tuple[DamageReplacement, ...] = ()
     chooses_targets: bool = False  # source calls a ``ctx:choose_*`` target helper
+    choice_lines: tuple[int, ...] = ()  # see choice_lines()
     # Printed "<X> is also [Card Name (Y)] in all situations" (3-034H).
     also_named: tuple[str, ...] = ()
     # A script filed under a reprint code that replaces the canonical
@@ -483,8 +528,12 @@ class LuaCardRegistry:
         # Facts and field indexes worked out from the old scripts are stale.
         invalidate_card_info()
         invalidate_field_indexes()
-        # Lua function -> its script calls ``choose_*`` (see may_choose_targets).
-        handler_choice: dict[Any, bool] = {}
+        # Lua function -> whether it chooses targets (see target_choice).
+        handler_choice: dict[Any, int] = {}
+        lines = self._runtime.eval(
+            "function(f) local i = debug.getinfo(f, 'S') "
+            "return i.linedefined, i.lastlinedefined end"
+        )
         for script in scripts.values():
             functions = list(script.handlers.values())
             functions += [
@@ -498,8 +547,15 @@ class LuaCardRegistry:
             if state_trigger:
                 functions.append(state_trigger.get("on_resolve"))
             for function in functions:
-                if function is not None:
-                    handler_choice[function] = script.chooses_targets
+                if function is None:
+                    continue
+                choice = ANY_CHOICE if script.chooses_targets else NO_CHOICE
+                if script.choice_lines:
+                    first, last = lines(function)
+                    inside = [n for n in script.choice_lines if first <= n <= last]
+                    if len(inside) <= 1:
+                        choice = ONE_CHOICE if inside else OTHER_CHOICE
+                handler_choice[function] = choice
         self._handler_choice = handler_choice
         # Cards with a state-triggered auto-ability (checked before priority).
         self.state_trigger_codes = frozenset(
@@ -686,6 +742,7 @@ class LuaCardRegistry:
             replace_break_zone_with_removal=replace_break_zone_with_removal,
             damage_replacements=tuple(damage_replacements),
             chooses_targets=bool(_CHOOSES_TARGETS.search(source)),
+            choice_lines=choice_lines(source),
             also_named=also_named,
             printing_override=printing_override,
         )
@@ -701,13 +758,13 @@ class LuaCardRegistry:
     def has_keyword(self, code: str, keyword: str) -> bool:
         return keyword in self.keywords(code)
 
-    def may_choose_targets(self, handler: Any) -> bool:
-        """Whether a Lua handler may choose targets (so they need declaring).
+    def target_choice(self, handler: Any) -> int:
+        """Whether a Lua handler chooses targets (so they need declaring).
 
         Looked up by function; a handler the registry does not know (a Lua
         closure made at run time) may choose, to be safe.
         """
-        return self._handler_choice.get(handler, True)
+        return self._handler_choice.get(handler, ANY_CHOICE)
 
     def handler(self, code: str, event_name: str):
         """Return the Lua handler for an event, if the card defines one."""

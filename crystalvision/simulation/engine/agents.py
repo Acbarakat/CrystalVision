@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+import builtins  # looked up at each call, so that input() can be replaced
 import random
-from typing import Sequence
-
 from dataclasses import replace
+from typing import TYPE_CHECKING, Sequence
 
 from .actions import Action, Block, DiscardToHandLimit, Payment, PlayCard
 from .abilities import ActivateAbility
+from .draws import pick
 from .state import Phase, Step
+
+if TYPE_CHECKING:
+    from .rules import Game
+
+
+def pay_with(action: PlayCard | ActivateAbility, row: tuple):
+    """``action`` paid with a row of ``Game.payment_rows_for_action``."""
+    payment = Payment(*row)
+    if isinstance(action, PlayCard):
+        return PlayCard(action.hand_index, payment)
+    return ActivateAbility(action.ability_id, action.source, action.target, payment)
 
 
 class RandomAgent:
@@ -25,13 +37,14 @@ class RandomAgent:
         self.rng = random.Random(seed)
 
     def choose(self, game, actions: Sequence[Action]) -> Action:
-        action = self.rng.choice(self._avoid_lethal_pass(game, list(actions)))
+        narrowed = self._avoid_lethal_pass(game, list(actions))
+        action = narrowed[pick(self.rng, len(narrowed))]
         if isinstance(action, (PlayCard, ActivateAbility)):
             return self.choose_payment(game, action)
         return action
 
     @staticmethod
-    def _avoid_lethal_pass(game, actions: list[Action]) -> list[Action]:
+    def _avoid_lethal_pass(game: Game, actions: list[Action]) -> list[Action]:
         """Narrow ``actions`` to blocking ones when the next hit is lethal."""
         state = game.state
         blocking_step = state.step is Step.BLOCKER_DECLARATION
@@ -82,7 +95,7 @@ class RandomAgent:
         rows = game.payment_rows_for_action(action)
         if not rows:
             raise ValueError(f"No legal payment available for {action!r}")
-        return replace(action, payment=Payment(*self.rng.choice(rows)))
+        return pay_with(action, rows[pick(self.rng, len(rows))])
 
     def choose_mulligan(self, game, player_index: int) -> bool:
         """Mulligan a hand with no zero-cost play, without seeing another hand."""
@@ -99,7 +112,7 @@ class HumanAgent:
         for card in player.hand:
             print(f"  {card.code} {card.name} (cost {card.cost})")
         while True:
-            answer = input("Mulligan this hand? [y/N]: ").strip().lower()
+            answer = builtins.input("Mulligan this hand? [y/N]: ").strip().lower()
             if answer in ("", "n", "no"):
                 return False
             if answer in ("y", "yes"):
@@ -114,7 +127,7 @@ class HumanAgent:
 
         while True:
             try:
-                choice = int(input("Choose an action: "))
+                choice = int(builtins.input("Choose an action: "))
                 action = actions[choice]
                 if isinstance(action, (PlayCard, ActivateAbility)):
                     return self.choose_payment(game, action)
@@ -134,7 +147,7 @@ class HumanAgent:
                 picked = tuple(
                     sorted(
                         int(part)
-                        for part in input(
+                        for part in builtins.input(
                             f"Discard {count} card(s), indices separated by spaces: "
                         ).split()
                     )
@@ -151,7 +164,7 @@ class HumanAgent:
             print(f"  [{index}] {format_payment(game, action, payment)}")
         while True:
             try:
-                choice = int(input("Choose payment: "))
+                choice = int(builtins.input("Choose payment: "))
                 return replace(action, payment=options[choice])
             except (ValueError, IndexError):
                 print("Invalid payment, try again.")

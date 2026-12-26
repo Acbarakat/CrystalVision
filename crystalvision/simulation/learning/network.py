@@ -39,6 +39,8 @@ from pathlib import Path
 import numpy as np
 
 from . import encoder as enc
+from .evaluation import NetworkPolicy, argmax_first  # noqa: F401
+from .evaluation import batch_arrays, batch_shape, collate
 
 try:  # optional dependency (Poetry group "torch")
     import torch
@@ -95,60 +97,6 @@ def cpu_inference_mode(threads: int = 1) -> None:
 # ----------------------------------------------------------------------
 # Batching
 # ----------------------------------------------------------------------
-def collate(encodings, table: enc.CardTable, groups=None) -> dict:
-    """Pad a list of encodings into numpy arrays (one batch).
-
-    ``table`` maps card codes to card-feature rows (it grows for unseen
-    codes). ``groups`` optionally gives, per encoding, the action group ids
-    used by :func:`policy_loss`.
-    """
-    b = len(encodings)
-    e_max = max(1, max(len(x["codes"]) for x in encodings))
-    a_max = max(1, max(len(x["act_type"]) for x in encodings))
-    rows = np.zeros((b, e_max), dtype=np.int64)
-    zones = np.zeros((b, e_max), dtype=np.int64)
-    dyn = np.zeros((b, e_max, enc.DYN_SIZE), dtype=np.float32)
-    ent_mask = np.zeros((b, e_max), dtype=bool)
-    pools = np.zeros((b, enc.POOL_COUNT, enc.POOL_SIZE), dtype=np.float32)
-    scalars = np.zeros((b, enc.SCALAR_SIZE), dtype=np.float32)
-    act_type = np.zeros((b, a_max), dtype=np.int64)
-    act_src = np.full((b, a_max), -1, dtype=np.int64)
-    act_tgt = np.full((b, a_max), -1, dtype=np.int64)
-    act_feats = np.zeros((b, a_max, enc.ACTION_SIZE), dtype=np.float32)
-    act_mask = np.zeros((b, a_max), dtype=bool)
-    group = np.zeros((b, a_max), dtype=np.int64)
-    for i, x in enumerate(encodings):
-        e = len(x["codes"])
-        a = len(x["act_type"])
-        rows[i, :e] = table.rows_for(x["codes"], x.get("cards"))
-        zones[i, :e] = x["zones"]
-        dyn[i, :e] = x["dyn"]
-        ent_mask[i, :e] = True
-        pools[i] = x["pools"]
-        scalars[i] = x["scalars"]
-        act_type[i, :a] = x["act_type"]
-        act_src[i, :a] = x["act_src"]
-        act_tgt[i, :a] = x["act_tgt"]
-        act_feats[i, :a] = x["act_feats"]
-        act_mask[i, :a] = True
-        if groups is not None:
-            group[i, :a] = groups[i]
-    return {
-        "rows": rows,
-        "zones": zones,
-        "dyn": dyn,
-        "ent_mask": ent_mask,
-        "pools": pools,
-        "scalars": scalars,
-        "act_type": act_type,
-        "act_src": act_src,
-        "act_tgt": act_tgt,
-        "act_feats": act_feats,
-        "act_mask": act_mask,
-        "group": group,
-    }
-
-
 def to_tensors(batch: dict, device="cpu") -> dict:
     require_torch()
     return {k: torch.as_tensor(v, device=device) for k, v in batch.items()}
@@ -481,55 +429,140 @@ class NetworkEvaluator:
         return logits[0, :n].numpy().copy(), float(torch.sigmoid(value[0]))
 
 
-def argmax_first(values) -> int:
-    """Index of the largest value; ties go to the lowest index."""
-    return int(np.argmax(np.asarray(values)))
+class _RecordedPass:
+    """The network on one batch shape, recorded as a CUDA graph.
 
-
-class NetworkPolicy:
-    """Raw network policy: the highest-scoring legal action (no search).
-
-    Never trains; a decision with one legal action is returned without
-    evaluating the network. Deterministic on the CPU (ties go to the lower
-    index), so ``seed`` is accepted for the policy interface only.
+    Launching the network's hundred or so small kernels takes the CPU far
+    longer than the GPU needs to run them. A recorded pass is one launch, and
+    its inputs are one upload.
     """
 
-    name = "network"
+    _ALIGNED = 64  # bytes; a multiple of every item size
 
-    def __init__(self, model, seed: int | None = None, evaluator=None) -> None:
+    def __init__(self, shape: tuple[int, int, int], model, cards, pool) -> None:
+        parts, size = {}, 0
+        for name, (dtype, dims, _padding) in batch_arrays(*shape).items():
+            length = int(np.prod(dims)) * np.dtype(dtype).itemsize
+            parts[name] = (dtype, dims, size, size + length)
+            size += -(-length // self._ALIGNED) * self._ALIGNED
+        self._host = torch.empty(size, dtype=torch.uint8, pin_memory=True)
+        self._device = torch.zeros(size, dtype=torch.uint8, device=cards.device)
+        raw = self._host.numpy()
+        self.arrays = {
+            name: raw[start:end].view(dtype).reshape(dims)
+            for name, (dtype, dims, start, end) in parts.items()
+        }
+        batch = {
+            name: self._device[start:end]
+            .view(torch.from_numpy(np.empty(0, dtype)).dtype)
+            .reshape(dims)
+            for name, (dtype, dims, start, end) in parts.items()
+        }
+
+        def forward():
+            logits, value = model(batch, cards)
+            return torch.cat([logits, torch.sigmoid(value)[:, None]], dim=1)
+
+        forward()  # libraries set themselves up on first use, not recorded
+        self._graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self._graph, pool=pool):
+            self._out = forward()
+
+    def run(self) -> np.ndarray:
+        """``[logits..., P(win)]`` of each row of :attr:`arrays`."""
+        self._device.copy_(self._host, non_blocking=True)
+        self._graph.replay()
+        return self._out.cpu().numpy()
+
+
+class BatchedEvaluator:
+    """Evaluates many encodings in one pass, on the GPU if there is one.
+
+    Batches pad shorter positions and use other matrix kernels than
+    :class:`NetworkEvaluator`, so logits differ in their last bits and now
+    and then a different move wins. That is why nothing uses it unless asked
+    (``batching.py``).
+    """
+
+    def __init__(self, model, device: str | None = None, max_batch: int = 512) -> None:
         require_torch()
-        self.evaluator = evaluator or NetworkEvaluator(model)
-        self.seed = seed
-        self.last_logits: np.ndarray | None = None
-        self.last_value: float | None = None
-        self.stats = {"decisions": 0, "single_action": 0, "network_calls": 0}
+        self.device = torch.device(
+            device or ("cuda" if torch.cuda.is_available() else "cpu")
+        )
+        self.model = model.to(self.device).eval()
+        self.max_batch = int(max_batch)
+        self.table = enc.CardTable()
+        self._cards = torch.zeros((0, enc.CARD_SIZE), device=self.device)
+        self._sent = 0  # rows of the table that ``_cards`` has
+        self._recorded: dict[tuple[int, int, int], _RecordedPass] = {}
+        self._pool = None
+        self.calls = 0
+        self.evaluated = 0
+        self.seconds = 0.0
 
-    @classmethod
-    def from_checkpoint(cls, path, seed: int | None = None) -> NetworkPolicy:
-        model, _sidecar = load_checkpoint(path)
-        return cls(model, seed)
+    def _card_tensor(self):
+        """The card features on the device. Recorded passes read this very
+        tensor, so it is replaced only when it is full."""
+        rows = self.table.rows
+        if len(rows) > len(self._cards):
+            room = max(1024, 2 * len(rows))
+            self._cards = torch.zeros((room, enc.CARD_SIZE), device=self.device)
+            self._sent = 0
+            self._recorded.clear()
+        if len(rows) > self._sent:
+            new = torch.as_tensor(np.stack(rows[self._sent :]).astype(np.float32))
+            self._cards[self._sent : len(rows)] = new.to(self.device)
+            self._sent = len(rows)
+        return self._cards
 
-    @property
-    def training(self) -> bool:
-        return False
+    def evaluate_many(self, encodings) -> list[tuple[np.ndarray, float]]:
+        """``(logits, P(win))`` of each encoding, in order."""
+        results: list = []
+        for start in range(0, len(encodings), self.max_batch):
+            results += self._batch(encodings[start : start + self.max_batch])
+        return results
 
-    @training.setter
-    def training(self, value) -> None:
-        if value:
-            raise ValueError("NetworkPolicy is frozen and never trains")
+    def _batch(self, encodings) -> list[tuple[np.ndarray, float]]:
+        began = time.perf_counter()
+        for x in encodings:
+            self.table.rows_for(x["codes"], x.get("cards"))
+        cards = self._card_tensor()
+        with torch.inference_mode():
+            if self.device.type == "cuda":
+                out = self._on_gpu(encodings, cards)
+            else:
+                logits, value = self.model(
+                    to_tensors(collate(encodings, self.table)), cards
+                )
+                out = torch.cat([logits, torch.sigmoid(value)[:, None]], dim=1).numpy()
+        self.calls += 1
+        self.evaluated += len(encodings)
+        self.seconds += time.perf_counter() - began
+        return [
+            (row[: len(x["act_type"])].copy(), float(row[-1]))
+            for row, x in zip(out, encodings)
+        ]
 
-    def observe_outcome(self, *_args, **_kwargs) -> None:
-        return None
+    def _on_gpu(self, encodings, cards) -> np.ndarray:
+        b, e, a = batch_shape(encodings)
+        # Few different shapes, because recording one takes as long as dozens
+        # of passes; the GPU hardly notices the padding.
+        shape = (_room_for(b, 8), _room_for(e, 32), _room_for(a, 16))
+        recorded = self._recorded.get(shape)
+        if recorded is None:
+            if self._pool is None:
+                self._pool = torch.cuda.graph_pool_handle()
+            recorded = _RecordedPass(shape, self.model, cards, self._pool)
+            self._recorded[shape] = recorded
+        collate(encodings, self.table, into=recorded.arrays)
+        return recorded.run()
 
-    def choose_index(self, env, seat: int) -> int:
-        actions = env.legal_actions
-        self.stats["decisions"] += 1
-        if len(actions) == 1:
-            self.stats["single_action"] += 1
-            self.last_logits = None
-            return 0
-        encoding = enc.encode_decision(env, seat, actions)
-        logits, value = self.evaluator.evaluate(encoding)
-        self.stats["network_calls"] += 1
-        self.last_logits, self.last_value = logits, value
-        return argmax_first(logits)
+    def evaluate(self, encoding: dict) -> tuple[np.ndarray, float]:
+        return self.evaluate_many([encoding])[0]
+
+
+def _room_for(count: int, room: int) -> int:
+    """The first of ``room``, 4 * ``room``, 16 * ``room``... that is enough."""
+    while room < count:
+        room *= 4
+    return room

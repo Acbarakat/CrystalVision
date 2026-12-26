@@ -117,6 +117,7 @@ def _to_block_step(game):
 # ====================================================================
 # Shared primitive: on_blocked (CardBlocked for blocked attackers)
 # ====================================================================
+@pytest.mark.python_engine
 def test_card_blocked_event_lists_every_party_attacker():
     game = _game()
     a = perm(vanilla_forward("A", element="Ice"))

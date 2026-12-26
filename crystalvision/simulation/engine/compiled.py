@@ -1,0 +1,172 @@
+"""Which rules engine runs: the Python one or its compiled build.
+
+The engine is ordinary Python. Cython can also translate the same ``.py``
+files to C, with the C types of the ``.pxd`` files next to them
+(``translate.py``). Both play every game identically; the compiled one is
+faster (``docs/speed.md``).
+
+    python -m crystalvision.simulation.engine.build
+    python -m crystalvision.simulation.engine.build --status
+
+``CRYSTALVISION_ENGINE`` chooses the engine when it is first imported:
+
+* ``auto`` (default): the compiled engine if it was built, else Python;
+* ``python``: always the Python engine;
+* ``compiled``: the compiled engine, or an error if it was not built.
+
+A build is stored under a digest of its sources, the Python version and the
+build options, so a build of other sources is never loaded: after an edit the
+engine is Python again until the next build. Checkouts with equal sources
+share a build. Building needs Cython (``poetry install --with compiled``) and
+a C compiler; running does not.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.abc
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import sysconfig
+from pathlib import Path
+
+ENGINE_DIR = Path(__file__).resolve().parent
+#: ``crystalvision/simulation``: module names below are relative to it
+ROOT = ENGINE_DIR.parent
+PACKAGE = "crystalvision.simulation"
+SWITCH = "CRYSTALVISION_ENGINE"
+CACHE_SWITCH = "CRYSTALVISION_ENGINE_CACHE"
+#: The Python modules that are compiled
+MODULES = (
+    "engine.actions",
+    "engine.draws",
+    "engine.cards",
+    "engine.state",
+    "engine.clone",
+    "engine.abilities",
+    "engine.rules",
+    "engine.scripting",
+    "engine.agents",
+    "engine.heuristics",
+    "envs.pettingzoo",
+    "learning.policies",
+    "learning.ismcts",
+    "learning.encoder",
+    "learning.guided",
+    "learning.features",
+    "learning.phase1_features",
+)
+#: Helpers that only exist compiled
+HELPERS = ("engine._native",)
+#: Change with anything in ``build.py`` that changes the machine code
+BUILD_VERSION = "1"
+DIRECTIVES = {
+    "language_level": "3",
+    # ``x: int`` promises less than a C int: Lua hands the rules floats too.
+    "annotation_typing": False,
+    # None where a card should be is an exception, as in Python, not a crash.
+    "nonecheck": True,
+}
+C_FLAGS = ("-O2", "-fno-strict-aliasing", "-w")
+_SUFFIX = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+
+
+def _path(name: str, suffix: str) -> Path:
+    return ROOT.joinpath(*name.split(".")).with_suffix(suffix)
+
+
+def source_files() -> list[Path]:
+    """Every file the compiled modules are made from."""
+    files = [_path(name, suffix) for name in MODULES for suffix in (".py", ".pxd")]
+    files += [_path(name, ".pyx") for name in HELPERS]
+    return [*files, ENGINE_DIR / "translate.py"]
+
+
+def digest() -> str:
+    """Identifies a build: sources, options and the Python it is for."""
+    sha = hashlib.sha256(
+        repr((BUILD_VERSION, sorted(DIRECTIVES.items()), C_FLAGS, _SUFFIX)).encode()
+    )
+    for path in source_files():
+        name = path.relative_to(ROOT).as_posix()
+        sha.update(name.encode() + b"\0" + path.read_bytes() + b"\0")
+    return sha.hexdigest()[:20]
+
+
+def cache_dir() -> Path:
+    """Where builds are kept (``CRYSTALVISION_ENGINE_CACHE`` overrides it)."""
+    given = os.environ.get(CACHE_SWITCH)
+    if given:
+        return Path(given)
+    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / "crystalvision" / "engine"
+
+
+def build_dir() -> Path:
+    """The build of the sources as they are now (it may not exist)."""
+    return cache_dir() / digest()
+
+
+def _extension(directory: Path, name: str) -> Path:
+    return directory / f"{name}{_SUFFIX}"
+
+
+def is_built(directory: Path) -> bool:
+    return all(_extension(directory, name).exists() for name in (*MODULES, *HELPERS))
+
+
+class _CompiledLoader(importlib.machinery.ExtensionFileLoader):
+    """Loads a compiled module that knows its source file as ``__file__``,
+    where the engine finds its data (the card scripts)."""
+
+    def exec_module(self, module) -> None:
+        name = module.__name__.removeprefix(f"{PACKAGE}.")
+        if name in MODULES:
+            module.__file__ = str(_path(name, ".py"))
+        super().exec_module(module)
+
+
+class _CompiledFinder(importlib.abc.MetaPathFinder):
+    """Finds the engine's compiled modules instead of their sources."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self.names = {f"{PACKAGE}.{name}": name for name in (*MODULES, *HELPERS)}
+
+    def find_spec(self, fullname, path=None, target=None):
+        name = self.names.get(fullname)
+        if name is None:
+            return None
+        location = str(_extension(self.directory, name))
+        loader = _CompiledLoader(fullname, location)
+        return importlib.util.spec_from_file_location(fullname, location, loader=loader)
+
+
+def active() -> bool:
+    """Whether this process runs the compiled engine."""
+    return any(isinstance(finder, _CompiledFinder) for finder in sys.meta_path)
+
+
+def install() -> bool:
+    """Choose the engine (see the module docstring); True for the compiled one."""
+    wanted = os.environ.get(SWITCH, "auto") or "auto"
+    if wanted not in ("auto", "python", "compiled"):
+        raise ValueError(f"{SWITCH} must be auto, python or compiled, not {wanted!r}")
+    if active():
+        return True
+    if wanted == "python":
+        return False
+    directory = build_dir()
+    if not is_built(directory):
+        if wanted == "compiled":
+            raise ImportError(
+                f"{SWITCH}=compiled, but these sources have no build. Run: "
+                f"python -m {PACKAGE}.engine.build"
+            )
+        return False
+    sys.meta_path.insert(0, _CompiledFinder(directory))
+    # rules and abilities use each other's types; this order loads both.
+    importlib.import_module(f"{PACKAGE}.engine.rules")
+    return True

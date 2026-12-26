@@ -816,11 +816,36 @@ class FFTCGAECEnv(AECEnv):
         ):
             return self._was_dead_step(action)
 
-        assert self.game is not None
+        applied = self.advance(action)
+        if applied:
+            game = self.game
+            if game.over:
+                rewards = {agent: 0 for agent in self.agents}
+                if game.state.winner is not None:
+                    winner = self.possible_agents[game.state.winner]
+                    for agent in self.agents:
+                        rewards[agent] = 1 if agent == winner else -1
+                self.rewards = rewards
+                self.terminations = {agent: True for agent in self.agents}
+            else:
+                self.agent_selection = self.possible_agents[game.decision_player]
+        self._accumulate_rewards()
+
+        if applied and self.render_mode == "human":
+            self.render()
+
+    def advance(self, action: int) -> bool:
+        """Play ``action`` without PettingZoo's bookkeeping (whose turn it is,
+        rewards, terminations): all that a search's simulations need.
+
+        Returns False while the action is one of several that together make a
+        game action (a party, a hand-limit discard) and more must follow.
+        """
+        game = self.game
+        assert game is not None
         if action >= len(self._actions):
             raise ValueError(f"Illegal action index: {action}")
 
-        player_index = self.possible_agents.index(self.agent_selection)
         chosen = self._actions[action]
         if isinstance(chosen, (PartyStart, PartyAdd)):
             if isinstance(chosen, PartyStart):
@@ -828,48 +853,31 @@ class FFTCGAECEnv(AECEnv):
             else:
                 self._party_pick.append(chosen.forward_index)
             self._actions = self._decision_actions()
-            self._accumulate_rewards()
-            return
+            return False
         if isinstance(chosen, PartyDeclare):
             chosen = PartyAttack(chosen.forward_indices)
             self._party_pick = None
             self._party_options = []
         elif isinstance(chosen, DiscardOne):
             self._picked_discards.append(chosen.hand_index)
-            hand = self.game.state.players[self.game.state.turn_player].hand
-            excess = len(hand) - self.game.rules.hand_limit
+            hand = game.state.players[game.state.turn_player].hand
+            excess = len(hand) - game.rules.hand_limit
             if len(self._picked_discards) < excess:
                 self._actions = self._decision_actions()
-                self._accumulate_rewards()
-                return
+                return False
             chosen = DiscardToHandLimit(tuple(sorted(self._picked_discards)))
             self._picked_discards = []
         elif isinstance(chosen, (PlayCard, ActivateAbility)) and chosen.payment is None:
-            chosen = self.payment_agent.choose_payment(self.game, chosen)
-        if self.trusted:
-            self.game.apply(chosen, player_index, trusted=True)
-        else:
-            self.game.apply(chosen, player_index=player_index)
-
-        if self.game.over:
-            rewards = {agent: 0 for agent in self.agents}
-            if self.game.state.winner is not None:
-                winner = self.possible_agents[self.game.state.winner]
-                for agent in self.agents:
-                    rewards[agent] = 1 if agent == winner else -1
-            self.rewards = rewards
-            self.terminations = {agent: True for agent in self.agents}
-        else:
-            self.agent_selection = self.possible_agents[self.game.decision_player]
+            chosen = self.payment_agent.choose_payment(game, chosen)
+        # A choice made in several steps does not change the game, so its
+        # decision player is still the agent whose turn it is.
+        game.apply(chosen, game.decision_player, self.trusted)
+        if not game.over:
             # Nothing has touched the game since apply() settled priority, so
             # its legal-action list is still current.
-            self._settled = self.game.take_settled_actions()
+            self._settled = game.take_settled_actions()
             self._actions = self._decision_actions()
-
-        self._accumulate_rewards()
-
-        if self.render_mode == "human":
-            self.render()
+        return True
 
     # ------------------------------------------------------------------
     def render(self):

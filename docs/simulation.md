@@ -403,6 +403,11 @@ short:
   scripts and networks once and forks;
 - read deck files with `simulation.decks.load_deck_codes`, not pandas;
 - call `engine.clone.discard(copy)` on a cloned game when you are done with it;
+- run `python -m crystalvision.simulation.engine.build` once per checkout to play
+  on the compiled engine: the same games, faster. `CRYSTALVISION_ENGINE=python`
+  switches back;
+- `learning/batching.py` plays many games of a network player side by side with
+  shared GPU passes. It is opt-in because a few moves can differ;
 - `python -m crystalvision.simulation.learning.bench` measures time and memory,
   and its `trace` and `compare` commands prove that two checkouts play every
   game identically. Run them for any change meant to be only faster.

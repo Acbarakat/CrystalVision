@@ -762,12 +762,13 @@ def test_cli_heuristic_choices_wire_computer_seats_only(monkeypatch, tmp_path):
 
     seen = {}
 
-    class Spy(simulate.Game):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            seen["game"] = self
+    make = simulate.Game
 
-    monkeypatch.setattr(simulate, "Game", Spy)
+    def spy(*a, **k):
+        seen["game"] = make(*a, **k)
+        return seen["game"]
+
+    monkeypatch.setattr(simulate, "Game", spy)
     base = ["2016_FFVII", "2016_FFX", "--seed", "3", "--max-steps", "5"]
     simulate.main(base + ["--computer-choices", "heuristic"])
     game = seen["game"]
