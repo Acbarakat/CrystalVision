@@ -170,7 +170,8 @@ class BlockPlay(Asked):
         else:
             arrays = new_arrays()
         block, synced, self.out, self.paid, self.cp, self.who = arrays
-        #: ``paid``: for ``core.payments``. The choices after a move: this many codes in ``out``, or a list of
+        # ``paid`` is for ``core.payments``.
+        #: The choices after a move: this many codes in ``out``, or a list of
         #: actions from the engine or made of the codes
         self.n = 0
         self.listed: list | None = None

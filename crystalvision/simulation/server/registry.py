@@ -450,6 +450,8 @@ class GameRegistry:
 
     def _use(self, game_id: str, session: _Session) -> None:
         """``session`` was used just now. Others may have to rest."""
+        if game_id not in self._sessions:  # closed by whoever looked at it
+            return
         now = session.used = self._clock()
         self._awake[game_id] = session
         self._awake.move_to_end(game_id)

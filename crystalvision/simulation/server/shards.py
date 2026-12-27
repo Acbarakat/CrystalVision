@@ -13,6 +13,9 @@ one of the ``thinkers``, so the others answer at once whatever these do.
 ``server.submit_all`` takes many requests at once, which costs much less than one after
 the other: most of the time of a request is spent on the way.
 
+Its methods are for programs of ours, not for requests from a network as they come: the
+seat is whatever the caller says, and ``look`` runs any function.
+
 The shards are forked after the cards and scripts were loaded, and share them: a shard
 takes about 15 MB of its own, and a few KB for each game.
 """

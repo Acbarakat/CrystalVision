@@ -369,6 +369,15 @@ def test_a_game_can_be_played_again_elsewhere():
     assert ends[0] == ends[1]
 
 
+def test_a_game_may_be_closed_while_somebody_looks():
+    registry = servers.GameRegistry()
+    game = registry.create(DECKS, 1)
+    with registry.look(game.id) as looked_at:
+        registry.close(game.id)
+        assert looked_at.state.players
+    assert not registry.games() and not registry._awake
+
+
 def test_games_make_room():
     now = [0.0]
     registry = servers.GameRegistry(limit=2, idle=60, clock=lambda: now[0])

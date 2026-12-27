@@ -13,7 +13,9 @@ engine stays on its objects, because the block makes it slower. With
 too, and searches and random games pass 10x. With [phase 4](#phase-4-result), most card
 scripts run on the block: searches are about 50x faster than the original and random
 games about 40x. With [phase 5](#phase-5-result), snapshot games, recorded games, replays
-and command-line games pass 10x too. Next is phase 6, memory and the server.
+and command-line games pass 10x too. With [phase 6](#phase-6-result), a game that waits
+for its next move takes 6.5 to 12 KB instead of 285, and a server plays thousands
+of games in one process or several. That was the last phase.
 
 ## Summary
 
@@ -693,6 +695,110 @@ It is fixed in a pull request of its own (#149).
 the network itself takes the time. Phase 6 is about memory and the server: a live game
 that needs no objects, and the old code that nothing uses any more.
 
+### Phase 6 result
+
+Between two moves a game needs almost nothing, and a server can keep thousands of them.
+`rules.py` and `abilities.py` are unchanged.
+
+- **Games at rest** (`rest.py`). `env.rest()` keeps the numbers of the block as few
+  bytes (about 430), a compressed log, and which cards there are. The state, the cards and
+  the arrays go. When somebody plays on or asks for the game, it wakes up by itself and
+  makes only the objects that are needed. Games share their card objects and arrays.
+- **What the block cannot say stays.** In 12% to 18% of positions some permanents stay as
+  objects, because of effects on them. With random decks from all sets, all objects stay
+  in 3% of positions; with starter decks that did not happen.
+- **A deep rest** also replaces each random generator (2.9 KB) by its seed and the number of
+  draws, from which it is made again exactly.
+- **A server** (`simulation/server`). `GameRegistry` keeps the games of one process, checks
+  every request, and lets games rest. `GameServer` spreads them over several processes.
+  [How to use them](speed.md#a-server-for-many-games).
+
+**Memory of one game**, after 60 decisions, and for a new one:
+
+| | Original | `main` | Now, in play | At rest | After waiting 2 s |
+| --- | --- | --- | --- | --- | --- |
+| Game in progress | 285 KB | 142 KB | 139 KB | 12 KB (**24x**) | 6.5 KB (**44x**) |
+| New game | 54 KB | 94 KB | 91 KB | 9.7 KB (**5.6x**) | |
+
+**Many games in one process**, stepped in turn. Memory is the process's own
+(anonymous) memory. On `main` and before, a list of environments holds the games; now a
+`GameRegistry` does.
+
+| Live games | Original | `main` | Now | Decisions per second, original | `main` | Now |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 76 MB | 35 MB | 35 MB | 1,260 | 4,380 | 7,260 |
+| 10 | 76 MB | 36 MB | 36 MB | 1,080 | 6,650 | **26,000** |
+| 100 | 98 MB | 49 MB | 41 MB | 1,040 | 5,970 | 6,100 |
+| 1,000 | 366 MB | 178 MB | **61 MB** | 1,010 | 6,070 | 5,090 |
+| 10,000 | | | 211 MB | | | 2,400 |
+
+The games themselves take 26 MB for 1,000 instead of 290 MB (**11x less**); the rest is the
+process. All versions play the same games, move for move. With up to 16 games none has to
+rest, and the server is faster than a list of environments because it plays random moves
+on the block. With more games each move first wakes its game, which costs about 0.1 ms.
+Then 1,000 games make 16% fewer decisions per second than on `main`, and 5.0x as many as
+in the original. A larger `awake` avoids that and takes 0.14 MB for each game. With 10,000
+games (8 decisions each, the others 60) most have waited for more than two seconds, so they
+wake from a deep rest.
+
+**A server with players outside**: 1,000 games against random policies, driven by one thread
+that sends the requests of all games together.
+
+| Processes | Requests per second | Decisions per second | Memory per process | All processes together |
+| --- | --- | --- | --- | --- |
+| 1 | 6,000 | 4,000 | 37 MB | 103 MB |
+| 2 | 11,500 | 7,700 | 25 MB | 118 MB |
+| 4 | 20,700 | 13,900 | 18 MB | 140 MB |
+
+All of them play the same games. "All processes together" includes the one that sends the
+requests and counts shared memory once. A single request on its own takes about 0.5 ms
+there and back.
+
+**Everything else** is about as fast as before. Time per game with tuned builds, medians
+of 3 to 10 runs:
+
+| Players | `main` | Now |
+| --- | --- | --- |
+| ISMCTS10 v snapshot | 0.37 s | 0.38 s |
+| ISMCTS50 v snapshot | 1.69 s | 1.76 s |
+| ISMCTS50, heuristic sub-decisions | 1.82 s | 1.85 s |
+| ISMCTS50 v2, arm A2 | 3.78 s | 3.78 s |
+| ISMCTS50 v2, arm A3 | 1.83 s | 1.77 s |
+| random v random | 2.9 ms | 2.8 ms |
+| random, heuristic sub-decisions | 3.0 ms | 3.0 ms |
+| snapshot v snapshot | 5.1 ms | 4.9 ms |
+| snapshot, heuristic sub-decisions | 5.1 ms | 5.2 ms |
+| network v snapshot | 90 ms | 92 ms |
+| guided ISMCTS50 v snapshot | 8.0 s | 8.1 s |
+
+Searches with the first two settings came out 2% to 4% slower. Runs of one version differ
+by up to 8%, so that may be chance. Command-line games, recorded games, replays and frames
+take the same time as on `main`.
+
+**Exactness.** In the shadow check, the game on the block now rests before 30% of its
+moves, half of the time deeply, while the engine plays the same game without a rest.
+
+| Check | Size | Different |
+| --- | --- | --- |
+| Traced games against `main`, compiled engine | 950 games, 2,666 searches | **0** |
+| Traced games against `main`, Python engine, block off and on | 1,800 games, 2,180 searches | **0** |
+| Every move on the engine and on the block, for eight kinds of games | 1,650,510 moves, 504,641 rests | **0** |
+| Recorded games against `main`, every digest | 200 games | **0** |
+| Command-line runs against `main`: output and saved files | 30 seeds, 128 runs | **0** |
+| Games of a server against the same games alone | in the test suite | **0** |
+
+The full test suite passes on both engines.
+
+**What did not get smaller.** A process still needs about 35 MB of its own before its
+first game, for Python, numpy, the card database and the engine. Its peak in each workload
+is the same as on `main`: **1.9x to 2.5x** less than the original. A game takes its full
+size while it is being played, and so does every game of a program that never calls `rest`.
+
+**What is left.** A network protocol, a view for each player that hides what the other one
+knows, and storage are part of #23. Choices while an effect resolves are still made by the
+sub-decision policy, for players outside too. No old code could go: the plain Python engine,
+the window and the moves that the block cannot play still use all of it.
+
 ### Other kinds of games
 
 | Kind | Before the rewrite | Planned | Now (phase 5) |
@@ -713,18 +819,15 @@ output: 1 of 430 moves differed.
 
 ### Memory
 
-| | Original | Today | After the rewrite |
+| | Original | Planned | Now (phase 6) |
 | --- | --- | --- | --- |
-| One live game | 285 KB | 142 KB | about 15–25 KB (**11–19x**) |
-| One process without a network | 132–181 MB | 66–74 MB | about 50–60 MB (**about 3x**) |
-| Extra worker in a pool (private) | 50–60 MB | 15–16 MB | about the same |
+| One live game | 285 KB | about 15–25 KB (11–19x) | 6.5–12 KB between moves (**24–44x**), 139 KB in play |
+| One process without a network | 132–181 MB | about 50–60 MB (about 3x) | 66–74 MB (**1.9–2.5x**) |
+| Extra worker in a pool (private) | 50–60 MB | about the same as before (15–16 MB) | 15–16 MB |
 
-- A live game keeps its objects next to the block until nothing needs them. Until
-  then it takes more, not less: it was 103 KB before phase 2. Of the 142 KB, the block,
-  the copy that says what has changed and the lists of actions take about 55, and
-  script objects that wait for Lua's garbage collector 5 (37 before phase 4). The rest
-  is the state, the cards of the decks, the log and the random generators. All of that
-  shrinks in phase 6.
+- A game in play has its objects next to the block: the block, the copy that says what has
+  changed and the lists of actions take about 55 KB, the rest is the state, the cards, the
+  log and the random generators. Between two moves none of that is needed.
 - A process cannot get 10x smaller while it uses Python (11 MB), numpy (14 MB),
   gymnasium (11 MB) and the card database (5 MB). A server that skips numpy and
   gymnasium could save about 25 MB of that.
@@ -755,17 +858,16 @@ output: 1 of 430 moves differed.
 
 ## Games per server process
 
-| | PR #131 | Now (phase 5) | After the rewrite (estimate) |
+| | PR #131 | Estimate of the plan | Now (phase 6) |
 | --- | --- | --- | --- |
-| Random decisions per second, one process | 2,819 | about 6,500 | 8,000–16,000 |
-| Memory for 1,000 live games | about 100 MB | about 140 MB | about 25 MB |
-| CPU for 1,000 human games, one decision per 5 s each | about 7% of a core | about 3% of a core | about 2% of a core |
-| One ISMCTS50 bot move, on average | about 1 s | about 0.07 s | about 0.2–0.3 s |
-| Games per core against an ISMCTS50 bot that moves every 5 s | about 3–5 | about 50 | about 10–20 |
+| Random decisions per second, one process | 2,819 | 8,000–16,000 | 5,000–6,000, or 26,000 with up to 16 games |
+| Memory for 1,000 live games | about 100 MB | about 25 MB | about 26 MB (original: 290 MB) |
+| CPU for 1,000 human games, one decision per 5 s each | about 7% of a core | about 2% of a core | 6% to 11% of a core, server included |
+| One ISMCTS50 bot move, on average | about 1 s | about 0.2–0.3 s | about 0.07 s |
+| Games per core against an ISMCTS50 bot that moves every 5 s | about 3–5 | about 10–20 | about 50 |
 
-- **Human games:** plan for 1,000 per process. By CPU and memory 10,000 would
-  fit after the rewrite, but then one crash ends more games. PR #131 can already
-  carry 1,000, so a server for human games does not have to wait.
+- **Human games:** plan for 1,000 per process. By CPU and memory 10,000 fit, but then
+  one crash ends more games.
 - **Bot games:** searches set the limit. They belong in separate worker
   processes, so that human games never wait for them.
 
