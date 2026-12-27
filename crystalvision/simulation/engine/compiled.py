@@ -28,6 +28,7 @@ import importlib.abc
 import importlib.machinery
 import importlib.util
 import os
+import platform
 import sys
 import sysconfig
 from pathlib import Path
@@ -76,13 +77,16 @@ NUMERIC = (
     "engine.flat.turns",
     "engine.flat.facts",
 )
-#: Modules with a ``.pyx`` of their own; ``_native`` only exists compiled
+#: Modules with a ``.pyx`` of their own, which only exist compiled. ``_forward`` uses
+#: instructions of x86 CPUs.
 HELPERS = ("engine._native",)
+if platform.machine().lower() in ("x86_64", "amd64"):
+    HELPERS += ("learning._forward",)
 EXTENSIONS = (*MODULES, *NUMERIC, *HELPERS)
 #: What else the flat state is compiled from (``schema.py`` becomes C constants)
 FLAT_SOURCES = ("schema.py", "declare.py", "arrays.pxd")
 #: Change with anything in ``build.py`` that changes the machine code
-BUILD_VERSION = "2"
+BUILD_VERSION = "3"
 DIRECTIVES = {
     "language_level": "3",
     # ``x: int`` promises less than a C int: Lua hands the rules floats too.
@@ -91,6 +95,14 @@ DIRECTIVES = {
     "nonecheck": True,
 }
 C_FLAGS = ("-O2", "-fno-strict-aliasing", "-w")
+#: More of them for single modules, which ``--tune`` then leaves as they are
+MODULE_FLAGS = {
+    "learning._forward": (
+        *("-O3", "-finline-limit=4000", "-mavx2", "-mfma"),
+        # Every rounding is written down.
+        *("-ffp-contract=off", "-fno-math-errno"),
+    )
+}
 _SUFFIX = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
 
 
@@ -109,8 +121,9 @@ def source_files() -> list[Path]:
 
 def digest() -> str:
     """Identifies a build: sources, options and the Python it is for."""
+    flags = C_FLAGS, sorted(MODULE_FLAGS.items())
     sha = hashlib.sha256(
-        repr((BUILD_VERSION, sorted(DIRECTIVES.items()), C_FLAGS, _SUFFIX)).encode()
+        repr((BUILD_VERSION, sorted(DIRECTIVES.items()), flags, _SUFFIX)).encode()
     )
     for path in source_files():
         name = path.relative_to(ROOT).as_posix()
@@ -146,7 +159,7 @@ class _CompiledLoader(importlib.machinery.ExtensionFileLoader):
 
     def exec_module(self, module) -> None:
         name = module.__name__.removeprefix(f"{PACKAGE}.")
-        if name != "engine._native":
+        if name not in HELPERS:
             module.__file__ = str(_path(name, ".py"))
         super().exec_module(module)
 

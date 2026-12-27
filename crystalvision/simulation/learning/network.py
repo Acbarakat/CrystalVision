@@ -29,7 +29,6 @@ commit and the SHA-256 of the ``.pt`` file (:func:`save_checkpoint`,
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import time
@@ -41,6 +40,13 @@ import numpy as np
 from . import encoder as enc
 from .evaluation import NetworkPolicy, argmax_first  # noqa: F401
 from .evaluation import batch_arrays, batch_shape, collate
+from .inference import (
+    CHECKPOINT_FORMAT,
+    CHECKPOINT_VERSION,
+    card_table_hash,
+    file_sha256,
+    read_sidecar,
+)
 
 try:  # optional dependency (Poetry group "torch")
     import torch
@@ -52,8 +58,6 @@ except ImportError:  # pragma: no cover - exercised by the no-torch test
     F = None
 
 TORCH_AVAILABLE = torch is not None
-CHECKPOINT_FORMAT = "crystalvision.distill-network"
-CHECKPOINT_VERSION = 1
 NEG_INF = -1e9
 
 
@@ -319,19 +323,6 @@ def group_log_probs(logits, group, act_mask, n_groups: int):
 # ----------------------------------------------------------------------
 # Checkpoints
 # ----------------------------------------------------------------------
-def card_table_hash(table: enc.CardTable) -> str:
-    """SHA-256 over (code, feature bytes) of every row, sorted by code."""
-    digest = hashlib.sha256()
-    for code in sorted(table.codes):
-        digest.update(code.encode())
-        digest.update(table.rows[table.index[code]].tobytes())
-    return digest.hexdigest()
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
 def save_checkpoint(model, path, table: enc.CardTable, meta: dict | None = None):
     """Write ``<stem>.pt`` (state_dict) and ``<stem>.json`` (sidecar)."""
     require_torch()
@@ -346,7 +337,7 @@ def save_checkpoint(model, path, table: enc.CardTable, meta: dict | None = None)
         "format": CHECKPOINT_FORMAT,
         "version": CHECKPOINT_VERSION,
         "weights_file": pt.name,
-        "weights_sha256": _sha256(pt),
+        "weights_sha256": file_sha256(pt),
         "config": asdict(model.config),
         "parameters": int(sum(v.numel() for v in state.values())),
         "encoder": {"version": enc.ENCODER_VERSION, "spec_sha256": enc.spec_hash()},
@@ -365,27 +356,9 @@ def load_checkpoint(path, check_cards: bool = True):
     """``(model, sidecar)`` on the CPU in eval mode; refuses a checkpoint whose
     weights hash, encoder spec or card features differ from this code."""
     require_torch()
-    path = Path(path)
-    sidecar = json.loads(path.with_suffix(".json").read_text())
-    if sidecar.get("format") != CHECKPOINT_FORMAT:
-        raise ValueError(f"{path} is not a distillation-network checkpoint")
-    if sidecar.get("version") != CHECKPOINT_VERSION:
-        raise ValueError(
-            f"{path}: unsupported checkpoint version {sidecar.get('version')}"
-        )
-    pt = path.with_suffix(".pt")
-    if _sha256(pt) != sidecar["weights_sha256"]:
-        raise ValueError(f"{pt} does not match the sha256 in its sidecar")
-    if sidecar["encoder"]["spec_sha256"] != enc.spec_hash():
-        raise ValueError(f"{path} was trained with a different encoder spec")
-    if check_cards:
-        table = enc.CardTable(sidecar["card_vocabulary"])
-        if card_table_hash(table) != sidecar["card_table_sha256"]:
-            raise ValueError(
-                f"{path}: card features of its vocabulary changed (card database "
-                "or encoder tags differ from training)"
-            )
+    sidecar = read_sidecar(path, check_cards)
     model = DistillNet(NetConfig(**sidecar["config"]))
+    pt = Path(path).with_suffix(".pt")
     state = torch.load(pt, map_location="cpu", weights_only=True)
     model.load_state_dict(state)
     model.eval()
@@ -396,7 +369,8 @@ def load_checkpoint(path, check_cards: bool = True):
 # Inference and the policy
 # ----------------------------------------------------------------------
 class NetworkEvaluator:
-    """Evaluates encodings with a CPU model (one decision at a time)."""
+    """Evaluates encodings with a CPU model, one decision at a time. ``inference.py`` has
+    a faster one with the same results."""
 
     def __init__(self, model) -> None:
         require_torch()

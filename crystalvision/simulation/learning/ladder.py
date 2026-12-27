@@ -49,6 +49,7 @@ from . import ismcts
 from . import ladder_ratings as lr
 from . import phase2g as g
 from .evaluation import NetworkPolicy, provided
+from .inference import exact_evaluator
 from .policies import RandomPolicy
 from .pool import game_pool
 
@@ -322,12 +323,8 @@ def _ismcts_policy(player: Player, seed: int):
 
 @lru_cache(maxsize=None)
 def _network_evaluator(name: str):
-    """One CPU evaluator per checkpoint and process (deterministic settings)."""
-    from . import network as net
-
-    net.cpu_inference_mode(1)
-    model, _sidecar = net.load_checkpoint(WEIGHTS / name)
-    return net.NetworkEvaluator(model)
+    """One CPU evaluator per checkpoint and process (deterministic)."""
+    return exact_evaluator(WEIGHTS / name)[0]
 
 
 def _evaluator_for(player: Player):

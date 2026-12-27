@@ -241,11 +241,15 @@ def test_tuned_build_replaces_a_plain_one(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(build, "to_c", to_c)
     monkeypatch.setattr(build, "compile_c", compile_c)
     monkeypatch.setattr(build, "_train", train)
-    modules = len(compiled.EXTENSIONS)
+
+    def every_module(flags):
+        """What compiling all of them adds, in any order; some have their own flags."""
+        own = compiled.MODULE_FLAGS
+        return sorted(own.get(name, flags)[:1] for name in compiled.EXTENSIONS)
 
     directory = build.build(jobs=1)
     assert compiled.is_built(directory) and not build.is_tuned(directory)
-    assert build.build(jobs=1) == directory and steps == [()] * modules
+    assert build.build(jobs=1) == directory and sorted(steps) == every_module(())
     steps.clear()
 
     monkeypatch.setattr(build, "_output", lambda _command: "clang version 18")
@@ -255,11 +259,9 @@ def test_tuned_build_replaces_a_plain_one(tmp_path, monkeypatch, capsys):
         build, "_output", lambda _command: "(C) Free Software Foundation, Inc."
     )
     assert build.build(jobs=1, tune=True) == directory
-    assert steps == [
-        *[("-fprofile-generate",)] * modules,
-        "train",
-        *[("-fprofile-use",)] * modules,
-    ]
+    middle = steps.index("train")
+    assert sorted(steps[:middle]) == every_module(("-fprofile-generate",))
+    assert sorted(steps[middle + 1 :]) == every_module(("-fprofile-use",))
     assert build.is_tuned(directory)
     # A plain build is not made again over a tuned one, and nothing is left over.
     steps.clear()

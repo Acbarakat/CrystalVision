@@ -57,6 +57,7 @@ from . import extended as ext
 from . import ismcts
 from . import phase2g as g
 from .evaluation import NetworkPolicy, provided
+from .inference import exact_evaluator
 
 DISTILL_SPACE = 300_000_000
 BLOCK_STRIDE = 1_000_000
@@ -199,11 +200,7 @@ def network_evaluator(path: str, sha256: str | None = None):
         _check_weights(path, sidecar, sha256)
         return shared
     if path not in _EVALUATORS:
-        from . import network as net
-
-        net.cpu_inference_mode(1)
-        model, sidecar = net.load_checkpoint(path)
-        _EVALUATORS[path] = (net.NetworkEvaluator(model), sidecar)
+        _EVALUATORS[path] = exact_evaluator(path)
     evaluator, sidecar = _EVALUATORS[path]
     _check_weights(path, sidecar, sha256)
     return evaluator

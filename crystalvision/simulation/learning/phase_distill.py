@@ -64,7 +64,9 @@ from . import distill as d
 from . import extended as ext
 from . import ismcts
 from . import phase2g as g
+from .evaluation import NetworkPolicy
 from .harness import sub_decisions_record, wilson
+from .inference import exact_evaluator
 from .policies import RandomPolicy
 from .pool import game_pool
 
@@ -441,11 +443,7 @@ def search_seed(seed: int, game_seed: int, opp: int) -> int:
 def _network_evaluator(path: str, sha256: str | None = None):
     cache = _WORKER.setdefault("evaluators", {})
     if path not in cache:
-        from . import network as net
-
-        net.cpu_inference_mode(1)
-        model, sidecar = net.load_checkpoint(path)
-        cache[path] = (net.NetworkEvaluator(model), sidecar)
+        cache[path] = exact_evaluator(path)
     if sha256 is not None and cache[path][1]["weights_sha256"] != sha256:
         raise ValueError(f"{path}: weights sha256 is not the registered {sha256}")
     return cache[path]
@@ -457,12 +455,10 @@ def make_eval_policy(task: dict, game: dict):
     kind = task.get("kind", task["policy"])
     snapshot_w = _WORKER["snapshot_w"]
     if kind == "network":
-        from . import network as net
-
         evaluator, _sidecar = _network_evaluator(
             task["network"], task.get("network_sha256")
         )
-        return net.NetworkPolicy(None, evaluator=evaluator)
+        return NetworkPolicy(None, evaluator=evaluator)
     if kind == "snapshot_mirror":
         from . import phase1 as p1
 

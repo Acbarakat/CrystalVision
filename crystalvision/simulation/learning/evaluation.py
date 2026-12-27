@@ -112,10 +112,9 @@ class NetworkPolicy:
 
     @classmethod
     def from_checkpoint(cls, path, seed: int | None = None) -> NetworkPolicy:
-        from .network import load_checkpoint
+        from .inference import exact_evaluator
 
-        model, _sidecar = load_checkpoint(path)
-        return cls(model, seed)
+        return cls(None, seed, exact_evaluator(path)[0])
 
     @property
     def training(self) -> bool:
