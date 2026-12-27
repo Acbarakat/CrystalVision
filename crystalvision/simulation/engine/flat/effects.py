@@ -1241,8 +1241,9 @@ def watch(S, R, uid):
 
 def enforce_limits(S, T, R, p):
     """What has to leave because a card has entered: every Light and Dark one if there
-    are two (``Game._enforce_field_limits``)."""
-    if S[p + P_NFIELD + BACKUP] > S[S_MAX_BACKUPS]:
+    are two (``Game._enforce_field_limits``). Two of one name are there only if one
+    could not be broken when the other entered."""
+    if S[p + P_NFIELD + BACKUP] > S[S_MAX_BACKUPS] or names_twice(S, T, p):
         return LEFT_LIMIT
     count = 0
     for z in range(3):
@@ -1263,6 +1264,22 @@ def enforce_limits(S, T, R, p):
             else:
                 i += 1
     return DONE
+
+
+def names_twice(S, T, p):
+    """Whether two Characters of a player share a name that only one may have."""
+    for z in range(3):
+        for i in range(S[p + P_NFIELD + z]):
+            q = (S[p + P_FIELD + z * ZONE + i * F_SIZE + F_CARD] & PRINTING) * Q_SIZE
+            if T[q + Q_FLAGS] & GENERIC:
+                continue
+            for y in range(z, 3):
+                for k in range(i + 1 if y == z else 0, S[p + P_NFIELD + y]):
+                    f = p + P_FIELD + y * ZONE + k * F_SIZE
+                    other = (S[f + F_CARD] & PRINTING) * Q_SIZE
+                    if not T[other + Q_FLAGS] & GENERIC and share_name(T, q, other):
+                        return True
+    return False
 
 
 def light_or_dark(S, T, f):

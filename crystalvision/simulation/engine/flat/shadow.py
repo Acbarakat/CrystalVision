@@ -2,9 +2,12 @@
 
     python -m crystalvision.simulation.engine.flat.shadow --games 20
     python -m crystalvision.simulation.engine.flat.shadow --workloads any --games 200
+    python -m crystalvision.simulation.engine.flat.shadow --workloads cards --games 1000
 
 The workloads are those of ``learning/bench.py``, whose decks only have cards of
-Opus I, and ``any``: random moves with random decks from all sets.
+Opus I; ``any``: random moves with random decks from all sets; and ``cards``: the
+scripted cards one after the other, each on a board that suits it. Random games seldom
+bring together what a card needs, so a change of the card scripts needs the last one.
 
 Each environment that plays, a search's simulations included, plays on the engine
 alone. A twin of it gets the same moves and plays them with ``play.py``. After every
@@ -26,7 +29,9 @@ from __future__ import annotations
 
 import argparse
 import collections
+import copy
 import random
+import re
 import weakref
 from contextlib import contextmanager
 from os.path import commonprefix
@@ -34,13 +39,14 @@ from os.path import commonprefix
 from ...envs.pettingzoo import FFTCGAECEnv, SeededSelectors
 from .. import compiled
 from ..abilities import ActivateAbility
-from ..actions import Payment, PlayCard
+from ..actions import Attack, Payment, PlayCard
 from ..cards import Card, load_card_database
 from ..clone import clone
 from ..digest import game_text
 from ..heuristics import HeuristicPaymentAgent
 from ..replay import state_digest
 from ..scripting import get_registry
+from ..state import Permanent, Phase
 from . import layout as at
 from .blocks import differences, encode
 from .bridge import Bridge
@@ -48,6 +54,7 @@ from .play import STEPS, BlockPlay
 from .printings import ELEMENTS, NotFlat
 
 PAYMENTS = len(STEPS)
+FIELD = {"Forward": "forwards", "Backup": "backups", "Monster": "monsters"}
 COMPARED = 0.3  # of the moves are followed by a full comparison
 REASONS = {value: name for name, value in vars(at).items() if name.startswith("LEFT_")}
 
@@ -332,6 +339,106 @@ def play_any(index: int) -> None:
     play_out(env, [RandomPolicy(2 * index + 1), RandomPolicy(2 * index + 2)], 0, 5000)
 
 
+class CardGames:
+    """Short games in the middle of which there is a certain card with a script."""
+
+    MOVES = 24
+
+    def __init__(self) -> None:
+        self.scripts = get_registry()
+        cards = [card for _, card in sorted(load_card_database().cards.items())]
+        self.cards = [card for card in cards if card.card_type in FIELD or _cast(card)]
+        self.scripted = [card for card in self.cards if card.code in self.scripts]
+        self.characters = [card for card in self.cards if not _cast(card)]
+        self.summons = [card for card in self.cards if _cast(card)]
+        self.payers = [
+            card
+            for card in self.cards
+            if card.card_type == "Backup" and card.code not in self.scripts
+        ]
+        #: What a script can name -> the cards that have it
+        self.having: dict[str, list[Card]] = collections.defaultdict(list)
+        for card in self.cards:
+            for word in {card.job, card.name, *card.categories, *card.elements}:
+                self.having[word].append(card)
+
+    def related(self, card: Card, rng: random.Random) -> Card:
+        """A card that the script of ``card`` may be about."""
+        words = re.findall(r'"([^"]+)"', self.scripts.get(card.code).source)
+        words = [word for word in (*words, card.job, card.name) if word in self.having]
+        pools = [self.having[word] for word in words] + [self.characters] * 2
+        return rng.choice(rng.choice(pools))
+
+    def env(self, card: Card, rng: random.Random) -> FFTCGAECEnv:
+        """The first Main Phase of a player who has ``card`` in hand, or in play."""
+        env = any_env(rng.randrange(10_000))
+        state, seat = env.game.state, rng.randrange(2)
+        state.turn, state.turn_player, state.phase = 9, seat, Phase.MAIN_1
+        in_play = not _cast(card) and rng.random() < 0.5
+        for index, player in enumerate(state.players):
+            mine = index == seat
+            field = [self.related(card, rng) for _ in range(rng.choice((1, 2, 3, 5)))]
+            field = [each for each in field if each.card_type in ("Forward", "Monster")]
+            field += [card] * (mine and in_play)
+            paying = [each for each in self.payers if card.elements[0] in each.elements]
+            field += rng.choices(paying or self.payers, k=3) + [rng.choice(self.payers)]
+            for zone in FIELD.values():
+                getattr(player, zone)[:] = []
+            for each in field:
+                getattr(player, FIELD[each.card_type]).append(
+                    Permanent(
+                        copy.copy(each),
+                        entered_turn=3,
+                        dull=not mine and rng.random() < 0.4,
+                        damage=1000 if rng.random() < 0.2 else 0,
+                    )
+                )
+            hand = [self.related(card, rng), *rng.choices(self.cards, k=2)]
+            broken = [self.related(card, rng) for _ in range(rng.choice((2, 5, 9)))]
+            damage = rng.choices(self.cards, k=rng.choice((0, 1, 2, 3, 4, 5, 5, 6)))
+            deck = list(player.deck)
+            deck[::3] = [self.related(card, rng) for _ in deck[::3]]
+            if rng.random() < 0.5:
+                deck[-1] = card  # an EX Burst, or a card to find
+            for zone, cards in (
+                (player.hand, hand + [card, card] * mine),
+                (player.break_zone, broken + [rng.choice(self.summons)]),
+                (player.damage_zone, damage),
+                (player.deck, deck),
+            ):
+                zone[:] = [copy.copy(each) for each in cards]
+        env._actions = env.game.legal_actions()
+        env.agent_selection = env.possible_agents[env.game.decision_player]
+        return env
+
+    def play(self, index: int) -> None:
+        """A game about the ``index``-th scripted card. Most moves use it, or attack."""
+        card = self.scripted[index % len(self.scripted)]
+        rng = random.Random(index)
+        env = self.env(card, rng)
+        env.play_trusted()
+        for _ in range(self.MOVES):
+            if env.over:
+                return
+            hand = env.game.state.players[env.decision_player].hand
+            wanted = [
+                number
+                for number, action in enumerate(env._actions)
+                if isinstance(action, Attack)
+                or isinstance(action, PlayCard)
+                and hand[action.hand_index].code == card.code
+                or isinstance(action, ActivateAbility)
+                and action.ability_id.startswith(card.code + ":")
+            ]
+            if not wanted or rng.random() < 0.25:
+                wanted = range(len(env._actions))
+            env.advance(rng.choice(wanted))
+
+
+def _cast(card: Card) -> bool:
+    return card.card_type == "Summon"
+
+
 def play(shadow: Shadow, workloads, games: int, first: int = 0) -> None:
     """Play ``games`` games per deck condition of each workload, checked."""
     from ...learning import bench
@@ -341,6 +448,11 @@ def play(shadow: Shadow, workloads, games: int, first: int = 0) -> None:
             if workload == "any":
                 for index in range(first, first + games):
                     play_any(index)
+                continue
+            if workload == "cards":
+                card_games = CardGames()
+                for index in range(first, first + games):
+                    card_games.play(index)
                 continue
             for task in bench.tasks_for(workload, games, first):
                 bench.play(task)
@@ -353,7 +465,9 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Check the block on real games.")
     parser.add_argument("--workloads", nargs="+", default=["random", "snapshot"])
-    parser.add_argument("--games", type=int, default=4, help="games per condition")
+    parser.add_argument(
+        "--games", type=int, default=4, help="games per condition, or in all"
+    )
     parser.add_argument("--first", type=int, default=0, help="first game index")
     options = parser.parse_args()
     bench.warm_up()
