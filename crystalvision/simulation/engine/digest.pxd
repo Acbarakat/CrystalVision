@@ -24,7 +24,8 @@ cdef class PermanentText:
 
 
 cpdef str permanent_text(Permanent permanent)
-cpdef str zone_text(object zone)
-cpdef str player_text(PlayerState player)
+@cython.locals(writer=PermanentText, texts=list, i=int)
+cpdef str zone_text(object zone, list writers=*)
+cpdef str player_text(PlayerState player, list writers=*)
 @cython.locals(state=GameState, texts=list, stack=list, triggers=list)
 cpdef str game_text(Game game, str rng, str rules, str players=*)

@@ -56,7 +56,7 @@ from .actions import (
     PlayCard,
 )
 from .cards import Card, deck_cards, load_card_database
-from .digest import field_names, game_text, stable
+from .digest import field_names, game_text, player_text, stable, tuple_text
 from .flat.play import BlockPlay
 from .loop import Loop
 from .rules import Game, GameRules, IllegalAction
@@ -284,6 +284,8 @@ class StateHasher:
         self._rules: GameRules | None = None
         self._rules_text = ""
         self._drawn: tuple = ()
+        #: Those of a game that is not on a block (``digest.player_text``)
+        self._writers: list = [[[], [], []], [[], [], []]]
 
     def digest(self, game: Game, player: BlockPlay | None = None) -> str:
         """``player`` plays the game, if it is played on a block, and knows most of
@@ -306,6 +308,9 @@ class StateHasher:
             self._rules = game.rules
             self._rules_text = repr(stable(game.rules))
         players = None if player is None else player.players_text(game)
+        if players is None:
+            seats = zip(game.state.players, self._writers)
+            players = tuple_text([player_text(*seat) for seat in seats])
         text = game_text(game, self._rng_text, self._rules_text, players)
         whole = hashlib.sha256(text.encode("utf-8"))
         whole.update(self._log.digest())

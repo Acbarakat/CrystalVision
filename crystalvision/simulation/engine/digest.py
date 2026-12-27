@@ -119,11 +119,22 @@ def permanent_text(permanent: Permanent) -> str:
     return PermanentText().of(permanent)
 
 
-def zone_text(zone: list) -> str:
-    return tuple_text([permanent_text(permanent) for permanent in zone])
+def zone_text(zone: list, writers: list | None = None) -> str:
+    """``writers`` are those of the last time, by place, and as many as there were."""
+    if writers is None:
+        writers = []
+    while len(writers) < len(zone):
+        writers.append(PermanentText())
+    texts = []
+    for i, permanent in enumerate(zone):
+        writer: PermanentText = writers[i]
+        texts.append(writer.of(permanent))
+    return tuple_text(texts)
 
 
-def player_text(player: PlayerState) -> str:
+def player_text(player: PlayerState, writers: list | None = None) -> str:
+    """``writers`` has a list for each zone of the field, for :func:`zone_text`."""
+    forwards, backups, monsters = writers or (None, None, None)
     return tuple_text(
         [
             repr(player.name),
@@ -132,9 +143,9 @@ def player_text(player: PlayerState) -> str:
             codes_text(player.break_zone),
             codes_text(player.damage_zone),
             codes_text(player.removed_from_game),
-            zone_text(player.forwards),
-            zone_text(player.backups),
-            zone_text(player.monsters),
+            zone_text(player.forwards, forwards),
+            zone_text(player.backups, backups),
+            zone_text(player.monsters, monsters),
         ]
     )
 

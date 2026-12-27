@@ -238,12 +238,12 @@ python -m crystalvision.simulation.learning.bench compare python.jsonl compiled.
 ### Games on the block
 
 With the compiled engine, games of the environment (`FFTCGAECEnv`: every player,
-search and training run) play most steps of a move on one block of numbers instead
-of Python objects, card scripts included. The engine still plays what needs a rare rule,
-or something in a script that the block does not know yet. The
-[plan](flat-state-plan.md#phase-2-result) says how, how it was checked and what it
-gains. Games that call `Game.apply` themselves (the command line, the interface,
-recorded games and replays) do not use it yet.
+search and training run), command-line games, recorded games and replays play most steps
+of a move on one block of numbers instead of Python objects, card scripts included. The
+engine still plays what needs a rare rule, or something in a script that the block does
+not know yet. The [plan](flat-state-plan.md#phase-2-result) says how, how it was checked
+and what it gains. The interface (`engine/ui.py`) and other programs that call
+`Game.apply` themselves do not use it.
 
 A program with its own loop around `FFTCGAECEnv` gains most when it calls
 `env.play_trusted()` after each reset, as `play_game` does. It then promises to pick
@@ -254,7 +254,17 @@ the game are then brought up to date only when somebody asks for `env.game`, so:
 - ask `env.over`, `env.winner`, `env.decision_player` and `env.hand_card(seat, index)`
   where that is all you need: they answer without the objects;
 - move with `env.advance(index)` if you do not need the rewards and terminations of
-  PettingZoo.
+  PettingZoo;
+- ask `env.count_actions()` if you need no more than the number of actions, and
+  `decision_features(env, seat)` or `decision_phis(env, seat)` for the features of all of
+  them (`learning/features.py`, `learning/phase1_features.py`). As long as nobody asks for
+  `env.legal_actions`, no action becomes an object.
+
+A program without an environment gains with `engine/loop.py`. `play(game, agents, limit)`
+runs a whole game between two agents. For a loop of your own, `Loop(game)` has
+`legal_actions()` and `apply(action, seat)`, which do the same as those of the game. Each
+action is still checked. Nothing else may change the game between two moves, but anybody
+may look at it. A `GameRecorder` can listen as before.
 
 `CRYSTALVISION_BLOCK_PLAY` chooses:
 
@@ -271,6 +281,7 @@ moves:
 python -m crystalvision.simulation.engine.flat.shadow --games 20
 python -m crystalvision.simulation.engine.flat.shadow --workloads any --games 200
 python -m crystalvision.simulation.engine.flat.shadow --workloads cards --games 1000
+python -m crystalvision.simulation.engine.flat.shadow --workloads records --games 100
 ```
 
 A new card script needs no second version. `engine/flat/programs.py` reads the Lua file
@@ -391,7 +402,10 @@ Two limits remain for a server:
 | A copy for a simulation leaves out what the simulation never reads | `envs/pettingzoo.py` (`replaced_in_simulations`) |
 | Snapshot players do not value a move that is the only legal one, unless the game is logged | `learning/linear_q.py`, `learning/phase1.py` |
 | Lua's garbage is collected when there is enough of it, not for every game | `engine/scripting.py` |
-| Frames are copied one colour plane at a time; a state digest rewrites only the permanents that changed, and the random state only after a draw | `engine/render.py`, `engine/digest.py`, `engine/replay.py` |
+| Features come from the block, and a snapshot player picks and plays its action by number | `engine/flat/facts.py`, `learning/features.py`, `learning/phase1_features.py` |
+| Command-line games, recorded games and replays are played on the block, with the choices that a record holds | `engine/loop.py`, `engine/replay.py` |
+| A state digest rewrites only the zones, permanents and fields that changed, and the random state only after a draw | `engine/flat/text.py`, `engine/digest.py`, `engine/replay.py` |
+| Frames are copied one colour plane at a time | `engine/render.py` |
 
 ## Tried and not kept
 
