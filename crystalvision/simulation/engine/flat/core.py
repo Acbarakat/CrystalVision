@@ -643,15 +643,25 @@ def declarations(S, T, out, who):
         return LEFT_BLOCK_RULE
     if (field_flags(S, p) | field_flags(S, o)) & RARE:
         return LEFT_RARE
-    for i in range(S[o + P_NFIELD + FORWARD]):
+    open_to_block = 0
+    for i in range(attackers(S, who)):
+        if not S[find(S, who[i]) + F_KEYWORDS] & UNBLOCKED:
+            open_to_block = 1
+    forced = 0
+    for i in range(S[o + P_NFIELD + FORWARD] if open_to_block else 0):
         f = o + P_FIELD + i * F_SIZE
-        if S[f + F_MUST_BLOCK] != NONE:
-            return LEFT_BLOCK_RULE
-        if is_forward(S, T, f) and not S[f + F_FLAGS] & DULL:
-            if S[f + F_KEYWORDS] & CANNOT_BLOCK:
-                continue
+        if not is_forward(S, T, f) or S[f + F_FLAGS] & DULL:
+            continue
+        if S[f + F_KEYWORDS] & CANNOT_BLOCK:
+            continue
+        must = S[f + F_KEYWORDS] & MUST_BLOCK or S[f + F_MUST_BLOCK] == S[S_ATTACKER]
+        if must and not forced:
+            forced, n = 1, 0
+        if must or not forced:
             out[n] = DO_BLOCK | i
             n += 1
+    if forced:
+        return n
     out[n] = DO_PASS
     return n + 1
 
@@ -747,25 +757,9 @@ def enter(S, T, p, card, flags):
     S[f + F_FLAGS] = flags
     S[f + F_ENTERED] = S[S_TURN]
     S[f + F_ATTACKS] = S[f + F_DAMAGE] = S[f + F_BONUS] = 0
-    S[f + F_KEYWORDS] = S[f + F_ONCE] = 0
+    S[f + F_KEYWORDS] = S[f + F_LOST] = S[f + F_ONCE] = 0
     S[p + P_NFIELD + z] = n + 1
     return f
-
-
-def fits_in(S, T, p, f):
-    """Whether nothing has to leave because the permanent at ``f`` has entered."""
-    if S[p + P_NFIELD + BACKUP] > S[S_MAX_BACKUPS]:
-        return False
-    if T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_LIGHT_DARK] < 0:
-        return True
-    for z in range(3):
-        for i in range(S[p + P_NFIELD + z]):
-            g = p + P_FIELD + z * ZONE + i * F_SIZE
-            if g == f:
-                continue
-            if T[(S[g + F_CARD] & PRINTING) * Q_SIZE + Q_LIGHT_DARK] >= 0:
-                return False
-    return True
 
 
 def last_known(S, uid):

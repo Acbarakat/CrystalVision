@@ -45,9 +45,9 @@ def start(R, mode):
     R[r + R_MODE] = mode
     R[r + R_STATUS] = RUNS
     R[r + R_RESULT] = NONE
-    R[r + R_CURSOR] = R[r + R_USED] = R[r + R_NLISTS] = 0
+    R[r + R_CURSOR] = R[r + R_USED] = R[r + R_NLISTS] = R[r + R_MODE_CURSOR] = 0
     if mode != LIVE:
-        R[r + E_NPICKS] = R[r + E_NCHOSEN] = 0
+        R[r + E_NPICKS] = R[r + E_NCHOSEN] = R[r + E_NMODES] = 0
 
 
 def stop(R, status):
@@ -209,7 +209,7 @@ def declare(S, D, T, R):
     of the block."""
     r = R[0]
     handler = R[r + E_HANDLER]
-    R[r + E_DECLARED] = R[r + E_NPICKS] = R[r + E_NCHOSEN] = 0
+    R[r + E_DECLARED] = R[r + E_NPICKS] = R[r + E_NCHOSEN] = R[r + E_NMODES] = 0
     if not handler or T[handler + H_KIND] == CHOOSES_NOT:
         return DONE
     R[r + E_DECLARED] = 1
@@ -232,6 +232,9 @@ def declare(S, D, T, R):
         status = R[r + R_STATUS]
         if D[S_OVERFLOW]:
             return LEFT_OVERFLOW
+        for i in range(R[r + E_NCHOSEN]):
+            if R[r + E_CHOSEN + 2 * i] >= S[S_NEXT_UID]:
+                return LEFT_LIMIT  # it only entered on the copy
     if status < 0:
         return status
     return announce(S, T, R)
@@ -342,6 +345,66 @@ def declared(S, T, R, spec):
 # ----------------------------------------------------------------------
 # Choices
 # ----------------------------------------------------------------------
+def select_mode(S, G, T, R, labels, available):
+    """``ctx:select_mode``: which of several actions, from 1 on; 0 if none can be
+    selected. ``available``: linked nodes that say whether each one can."""
+    r = R[0]
+    k = R[r + R_MODE_CURSOR]
+    if R[r + E_DECLARED] and R[r + R_MODE] == LIVE and k < R[r + E_NMODES]:
+        R[r + R_MODE_CURSOR] = k + 1
+        return R[r + E_MODES + k] + 1
+    i, node = 0, available
+    while node and value(S, G, T, R, T[node + N_A]) != 1:
+        i, node = i + 1, T[node + N_NEXT]
+    if R[r + R_STATUS] != RUNS:
+        return NONE
+    if i >= T[labels] or available and not node:
+        if R[r + R_MODE] == LIVE:
+            tell(S, SAYS_NO_MODE, R[r + E_CARD], 0, 0, 0)
+        return 0
+    if S[S_ASKS] & ASKS_MODE:
+        stop(R, LEFT_CHOICE)
+        return NONE
+    if R[r + R_MODE] == LIVE:
+        tell(S, SAYS_MODE, R[r + E_CARD], T[labels + 1 + i], 0, 0)
+    else:
+        if R[r + E_NMODES] >= MODES_MAX:
+            stop(R, LEFT_LIMIT)
+            return NONE
+        R[r + E_MODES + R[r + E_NMODES]] = i
+        R[r + E_NMODES] += 1
+        if R[r + R_MODE] == FIRST:
+            stop(R, CHOSE)
+    return i + 1
+
+
+def snapshot(S, T, R, spec):
+    """All that match, but only those that did as the ability was put on the stack."""
+    r = R[0]
+    at = candidates(S, T, R, spec, False)
+    if not R[r + E_DECLARED]:
+        return at
+    if R[r + R_MODE] != LIVE:
+        record(S, R, at, SNAPSHOT)
+        return at
+    k = R[r + R_CURSOR]
+    if k >= R[r + E_NPICKS]:
+        return at
+    pick, first = R[r + E_PICKS + k], R[r + R_USED]
+    R[r + R_CURSOR] = k + 1
+    R[r + R_USED] = first + (pick & PICKED)
+    if pick & UNDECLARED:
+        return at
+    kept = new_list(R)
+    for i in range(R[r + R_LISTS + at]):
+        uid, known = R[r + R_LISTS + at + 1 + i], 0
+        for j in range(first, first + (pick & PICKED)):
+            known |= R[r + E_CHOSEN + 2 * j] == uid
+        if known:
+            add(R, kept, uid)
+    return kept
+
+
 def new_list(R):
     """An empty list; it can grow until the next one is made."""
     r = R[0]
@@ -695,33 +758,27 @@ def draw(S, seat, amount):
         drawn += 1
     if drawn:
         say(S, SAYS_DRAWS, seat, drawn, 0)
+    return drawn
 
 
 def search(S, T, R, spec):
-    """Look for a card in the deck, add it to the hand and shuffle."""
+    """Look for a card in the deck, the first that ``spec`` describes, and shuffle.
+    Returns the card, which is in no zone now, or ``NONE``."""
     r = R[0]
     p, by = S_PLAYERS + R[r + E_SEAT] * P_SIZE, R[r + E_CARD]
     n, found = S[p + P_NDECK], NONE
     if S[S_ASKS] & ASKS_SEARCH:
         stop(R, LEFT_CHOICE)
-        return 0
+        return NONE
     seen = 0
     for i in range(n):  # the last one is the top card
-        q = (S[p + P_DECK + i] & PRINTING) * Q_SIZE
         seen |= S[p + P_DECK + i]
-        if T[spec + 1] != NONE and T[q + Q_KIND] != T[spec + 1]:
-            continue
-        if T[spec + 2] or T[spec + 3]:
-            shared = T[q + Q_CATEGORIES] & T[spec + 2]
-            if not shared | T[q + Q_CATEGORIES + 1] & T[spec + 3]:
-                continue
-        if T[T[spec + 4]] and not has_any(T, q, T[spec + 4]):
-            continue
-        found = i
+        if card_matches(T, (S[p + P_DECK + i] & PRINTING) * Q_SIZE, spec):
+            found = i
     if seen >= SEEN:
         stop(R, LEFT_LIMIT)
-        return 0
-    card = 0
+        return NONE
+    card = NONE
     if found == NONE:
         tell(S, SAYS_FINDS_NONE, by, 0, 0, 0)
     else:
@@ -730,18 +787,167 @@ def search(S, T, R, spec):
         n -= 1
     if S[S_COPY]:
         S[S_COPY] = 2
+        return card
+    top = p + P_DECK + n - 1
+    for i in range(n - 1, 0, -1):
+        k = ask_engine(ASK_SHUFFLE, i + 1, 0)
+        other = S[top - i]
+        S[top - i] = S[top - k]
+        S[top - k] = other
+    return card
+
+
+def cards_in(S, T, R, spec, how):
+    """A list of cards that are not on the field: the first ``SP_COUNT`` that ``spec``
+    describes, or ``EVERY_CARD``. ``how``: ``FROM_...`` which zone."""
+    r = R[0]
+    at, seat, chosen = new_list(R), R[r + E_SEAT], 0
+    if S[S_ASKS] & ASKS_SEARCH and not how & EVERY_CARD:
+        stop(R, LEFT_CHOICE)
+        return at
+    zone = TEXT_BREAK_ZONE
+    if how & (FROM_HAND | FROM_REMOVED):
+        zone = TEXT_HAND if how & FROM_HAND else TEXT_REMOVED_FROM_GAME
+    for side in range(2):  # the turn player's first
+        owner = S[S_TURN_PLAYER] if side == 0 else 1 - S[S_TURN_PLAYER]
+        if T[spec + SP_SCOPE] and (T[spec + SP_SCOPE] == 1) != (owner == seat):
+            continue
+        p = S_PLAYERS + owner * P_SIZE
+        count, cards = p + P_NBREAK, p + P_BREAK
+        if zone == TEXT_HAND:
+            count, cards = p + P_NHAND, p + P_HAND
+        elif zone == TEXT_REMOVED_FROM_GAME:
+            count, cards = p + P_NREMOVED, p + P_REMOVED
+        for i in range(S[count]):
+            card = S[cards + i] & CARD
+            if not card_matches(T, (card & PRINTING) * Q_SIZE, spec):
+                continue
+            if how & EVERY_CARD:
+                add(R, at, card)
+                continue
+            if chosen >= T[spec + SP_COUNT]:
+                break
+            chosen += 1
+            if R[r + R_MODE] != LIVE and T[spec + SP_UP_TO]:
+                continue  # nobody has to choose one yet
+            twice = False
+            for k in range(R[r + R_LISTS + at]):
+                twice |= R[r + R_LISTS + at + 1 + k] == card
+            if twice:  # one object in two places
+                stop(R, LEFT_LIMIT)
+                return at
+            add(R, at, card)
+    if R[r + R_LISTS + at] and not how & EVERY_CARD and R[r + R_MODE] == LIVE:
+        tell(S, SAYS_SELECTS, R[r + E_CARD], R[r + R_LISTS + at], zone, 0)
+        for i in range(R[r + R_LISTS + at]):
+            say(S, SAYS_MEMBER, R[r + R_LISTS + at + 1 + i], 0, 0)
+    return at
+
+
+def drop(S, count, cards, card):
+    """Remove ``card`` from a zone. Returns whether it was there."""
+    for i in range(S[count]):
+        if S[cards + i] & CARD == card:
+            take(S, count, cards, i)
+            return True
+    return False
+
+
+def detach(S, p, card):
+    """Take a card out of the zones of its player. Returns which one it was in, as a
+    text, or 0 (``LuaEffectContext._detach_card``)."""
+    if drop(S, p + P_NHAND, p + P_HAND, card):
+        return TEXT_HAND
+    if drop(S, p + P_NBREAK, p + P_BREAK, card):
+        return TEXT_BREAK_ZONE
+    for i in range(S[p + P_NDECK] - 1, -1, -1):
+        if S[p + P_DECK + i] & CARD == card:
+            if S[S_COPY] == 2:  # nobody knows where it is
+                S[S_OVERFLOW] = 1
+            take(S, p + P_NDECK, p + P_DECK, i)
+            return TEXT_DECK
+    if drop(S, p + P_NREMOVED, p + P_REMOVED, card):
+        return TEXT_REMOVED_FROM_GAME
+    return 0
+
+
+def move_card(S, op, seat, card):
+    """What happens to a card that a program holds."""
+    p = S_PLAYERS + seat * P_SIZE
+    if op == V_TO_REMOVED:
+        remove_card(S, card)
+        return
+    zone = detach(S, p, card)
+    if op == V_TO_HAND:
+        put(S, p + P_NHAND, p + P_HAND, HAND_MAX, card | SEEN | SEEN << 1)
+        say(S, SAYS_TO_HAND, seat, card, zone)
+    elif op == V_TO_TOP:
+        put(S, p + P_NDECK, p + P_DECK, DECK_MAX, card)
+        say(S, SAYS_ON_TOP, card, 0, 0)
+    elif op == V_TO_BOTTOM:
+        put_first(S, p + P_NDECK, p + P_DECK, DECK_MAX, card)
+        say(S, SAYS_AT_BOTTOM, card, 0, 0)
     else:
-        top = p + P_DECK + n - 1
-        for i in range(n - 1, 0, -1):
-            k = ask_engine(ASK_SHUFFLE, i + 1, 0)
-            other = S[top - i]
-            S[top - i] = S[top - k]
-            S[top - k] = other
-    if found == NONE:
-        return 0
-    put(S, p + P_NHAND, p + P_HAND, HAND_MAX, card | SEEN | SEEN << 1)
-    say(S, SAYS_TO_HAND, R[r + E_SEAT], card, 0)
-    return 1
+        put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, card)
+        say(S, SAYS_TO_BREAK, card, 0, 0)
+
+
+def remove_card(S, card):
+    """Remove a card of any player from the game."""
+    for seat in range(2):
+        p = S_PLAYERS + seat * P_SIZE
+        for zone in range(3):
+            if zone == 0:
+                found = drop(S, p + P_NBREAK, p + P_BREAK, card)
+            elif zone == 1:
+                found = drop(S, p + P_NHAND, p + P_HAND, card)
+            else:
+                found = drop(S, p + P_NDECK, p + P_DECK, card)
+                if found and S[S_COPY] == 2:
+                    S[S_OVERFLOW] = 1
+            if found:
+                put(S, p + P_NREMOVED, p + P_REMOVED, REMOVED_MAX, card)
+                say(S, SAYS_REMOVED_CARD, card, 0, 0)
+                return
+    S[S_OVERFLOW] = 1
+
+
+def mill(S, seat, amount):
+    """Put the top cards of a deck into the Break Zone. Returns how many."""
+    p = S_PLAYERS + seat * P_SIZE
+    first, n = S[p + P_NBREAK], 0
+    if amount > 0 and S[S_COPY] == 2:  # nobody knows the order of this deck
+        S[S_OVERFLOW] = 1
+    while n < amount and S[p + P_NDECK] and not S[S_OVERFLOW]:
+        card = take(S, p + P_NDECK, p + P_DECK, S[p + P_NDECK] - 1)
+        put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, card)
+        n += 1
+    if n and not S[S_OVERFLOW]:
+        say(S, SAYS_MILLS, seat, n, 0)
+        for i in range(n):
+            say(S, SAYS_MEMBER, S[p + P_BREAK + first + i], 0, 0)
+    return n
+
+
+def for_players(S, T, R, op, whose, amount):
+    """What an effect does to one player or to both, the turn player first."""
+    r = R[0]
+    seat, total = R[r + E_SEAT], 0
+    for side in range(2):
+        player = S[S_TURN_PLAYER] if side == 0 else 1 - S[S_TURN_PLAYER]
+        if whose and (whose == 1) != (player == seat):
+            continue
+        if op == V_MILL:
+            total += mill(S, player, amount)
+        elif op == V_DRAW_CARDS:
+            total += draw(S, player, amount)
+        else:
+            by_one(S, R[r + E_UID], R[r + E_CARD])
+            dealt = damage_player(S, T, R, player, amount)
+            if dealt < 0:
+                stop(R, dealt)
+                return NONE
+    return total
 
 
 def return_card(S, T, seat, only_characters):
@@ -773,25 +979,50 @@ def play_broken(S, T, R, how, most):
     if card == NONE:
         tell(S, SAYS_NONE_BROKEN, by, how & ~PLAYED_DULL, most, 0)
         return NONE
-    board = field_has(S, T, S_PLAYERS, Q_FLAGS) | T[q + Q_FLAGS]
-    board |= field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)
     if S[S_ASKS] & ASKS_SEARCH:
         stop(R, LEFT_CHOICE)
         return NONE
-    if board & ENTRY_RULE:
+    tell(S, SAYS_FROM_BREAK, by, card, 0, 0)
+    return deploy(S, T, R, seat, card, how & PLAYED_DULL, TEXT_BREAK_ZONE)
+
+
+def play_card_free(S, T, R, card, dull):
+    """``LuaEffectContext.play_card``: a card that the program holds enters. Returns
+    its uid, or ``NONE`` if it may not."""
+    r = R[0]
+    seat, q = R[r + E_SEAT], (card & PRINTING) * Q_SIZE
+    p = S_PLAYERS + seat * P_SIZE
+    if T[q + Q_KIND] == SUMMON:
+        stop(R, LEFT_SCRIPT)
+        return NONE
+    if not name_free(S, T, p, q):
+        say(S, SAYS_CANNOT_ENTER, card, 0, 0)
+        return NONE
+    return deploy(S, T, R, seat, card, dull, detach(S, p, card))
+
+
+def deploy(S, T, R, seat, card, dull, zone):
+    """``Game.deploy_card``: put a card onto the field that came from ``zone``, a text.
+    Returns its uid."""
+    p, q = S_PLAYERS + seat * P_SIZE, (card & PRINTING) * Q_SIZE
+    board = field_has(S, T, S_PLAYERS, Q_FLAGS) | T[q + Q_FLAGS]
+    if (board | field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)) & ENTRY_RULE:
         stop(R, LEFT_FIELD_RULE)
         return NONE
-    dull = how & PLAYED_DULL or T[q + Q_KIND] == BACKUP
-    f = enter(S, T, p, card, DULL if dull else 0)
-    if not f or not fits_in(S, T, p, f):
-        stop(R, LEFT_LIMIT)
-        return NONE
-    tell(S, SAYS_FROM_BREAK, by, card, 0, 0)
-    say(S, SAYS_ENTERS, card, 0, 0)
+    f = enter(S, T, p, card, DULL if dull or T[q + Q_KIND] == BACKUP else 0)
+    if not f:
+        return NONE  # there is no room for it
     uid = S[f + F_UID]
+    left = enforce_limits(S, T, R, p)
+    if left:
+        stop(R, left)
+        return NONE
+    say(S, SAYS_ENTERS, card, 0, 0)
+    if not find(S, uid):
+        return NONE
     event(S, EVENT_ENTERS, S[S_TURN_PLAYER], uid, card)
     S[S_EVENT + EV_CAUSER] = seat
-    S[S_EVENT + EV_ZONE] = TEXT_BREAK_ZONE
+    S[S_EVENT + EV_ZONE] = zone
     left = collect(S, T)
     if left:
         stop(R, left)
@@ -816,7 +1047,7 @@ def change(S, T, R, op, uid, x):
     f, by, seat = find(S, uid), R[r + E_CARD], R[r + E_SEAT]
     if not f:
         # It has left the field. Only the log would tell what an effect did to it.
-        if op == V_DESTROY or op == V_RETURN:
+        if op == V_DESTROY or op >= V_PUT_IN_BREAK or op == V_RETURN:
             return 0
         g = last_known(S, uid)
         if not g or op == V_DAMAGE or op == V_ONCE:
@@ -857,7 +1088,20 @@ def change(S, T, R, op, uid, x):
         if S[f + F_FLAGS] & RARE:
             stop(R, LEFT_RARE)
         S[f + F_KEYWORDS] |= x
+        S[f + F_LOST] &= ~x
         note(S, NOTE_KEYWORD, f, by, seat, x)
+    elif op == V_LOSE:
+        if S[f + F_FLAGS] & RARE:
+            stop(R, LEFT_RARE)
+        S[f + F_LOST] |= x
+        note(S, NOTE_LOST, f, by, seat, x)
+    elif op == V_PUT_IN_BREAK or op == V_REMOVE:
+        zone, says = TEXT_BREAK_ZONE, SAYS_IN_BREAK
+        if op == V_REMOVE:
+            zone, says = TEXT_REMOVED_FROM_GAME, SAYS_REMOVED_CARD
+        left = depart(S, T, R, f, zone, says, False, BY_NOTHING, NONE)
+        if left:
+            stop(R, left)
     elif op == V_ONCE:
         if S[f + F_ONCE] & x:
             return 0
@@ -898,6 +1142,8 @@ def say_change(S, op, by, card, x):
         tell(S, SAYS_FREEZES, by, card, 0, 0)
     elif op == V_GRANT:
         tell(S, SAYS_GRANTS, by, card, x, 0)
+    elif op == V_LOSE:
+        tell(S, SAYS_REMOVES_KEYWORD, by, card, x, 0)
 
 
 # ----------------------------------------------------------------------
@@ -991,6 +1237,37 @@ def watch(S, R, uid):
     S[w], S[w + 1] = uid, R[r + E_SEAT]
     S[w + 2], S[w + 3] = R[r + E_UID], R[r + E_CARD]
     S[S_NWATCHES] = n + 1
+
+
+def enforce_limits(S, T, R, p):
+    """What has to leave because a card has entered: every Light and Dark one if there
+    are two (``Game._enforce_field_limits``)."""
+    if S[p + P_NFIELD + BACKUP] > S[S_MAX_BACKUPS]:
+        return LEFT_LIMIT
+    count = 0
+    for z in range(3):
+        for i in range(S[p + P_NFIELD + z]):
+            count += light_or_dark(S, T, p + P_FIELD + z * ZONE + i * F_SIZE)
+    if count < 2:
+        return DONE
+    if S[S_NWATCHES]:
+        return LEFT_LIMIT
+    for z in range(3):
+        i = 0
+        while i < S[p + P_NFIELD + z]:
+            f = p + P_FIELD + z * ZONE + i * F_SIZE
+            if light_or_dark(S, T, f) and S[f + F_UNBREAKABLE] != S[S_TURN]:
+                left = destroy(S, T, R, f, BY_NOTHING, NONE)
+                if left:
+                    return left
+            else:
+                i += 1
+    return DONE
+
+
+def light_or_dark(S, T, f):
+    q = (S[f + F_CARD] & PRINTING) * Q_SIZE
+    return T[q + Q_LIGHT_DARK] >= 0 and not T[q + Q_FLAGS] & LIGHT_DARK_EXCEPTION
 
 
 def destroy(S, T, R, f, cause, causer):
@@ -1267,6 +1544,19 @@ def value(S, G, T, R, node):
             if elements_of(S, T, find(S, R[r + R_LISTS + at + 1 + i])) & element:
                 return 1
         return 0
+    if op == V_MODE:
+        return select_mode(S, G, T, R, a, b)
+    if op == V_SNAPSHOT:
+        return snapshot(S, T, R, a)
+    if op == V_PARTY_MEMBERS:
+        return attacking(S, R)
+    if op == V_CARDS:
+        return cards_in(S, T, R, a, b)
+    if op == V_ITEM:
+        at, place = value(S, G, T, R, a), value(S, G, T, R, b)
+        if R[r + R_STATUS] != RUNS or place < 1 or place > R[r + R_LISTS + at]:
+            return NONE
+        return R[r + R_LISTS + at + place]
     if op == V_HAS_TARGET:
         return R[r + R_LISTS + candidates(S, T, R, a, True)] > 0
     stop(R, LEFT_SCRIPT)
@@ -1341,6 +1631,8 @@ def about_event(S, T, R, op):
         return 1 if what else NONE
     if op == V_PARTY:
         return R[e + EV_FLAGS] & AS_PARTY != 0
+    if op == V_ENTERED_FROM:
+        return R[e + EV_ZONE] if what == EVENT_ENTERS and R[e + EV_ZONE] else NONE
     if not what:
         return NONE
     if op == V_EVENT_PLAYER:
@@ -1396,6 +1688,8 @@ def ask_about(S, G, T, R, op, a, b):
         return power_of(S, T, f, board)
     if op == V_COST:
         return T[q + Q_PRICE]
+    if op == V_CARD_OF:
+        return S[f + F_CARD] & CARD
     if op == V_IS_ACTIVE:
         return S[f + F_FLAGS] & DULL == 0
     if op == V_IS_DULL:
@@ -1419,8 +1713,22 @@ def act_on(S, G, T, R, op, a, b):
     p, o = S_PLAYERS + seat * P_SIZE, S_PLAYERS + (1 - seat) * P_SIZE
     if op == V_MAY:
         return accepts(S, G, T, R)
-    if op == V_SEARCH:
+    if op == V_FIND:
         return search(S, T, R, a)
+    if op == V_SEARCH:
+        card = search(S, T, R, a)
+        if card == NONE:
+            return 0
+        put(S, p + P_NHAND, p + P_HAND, HAND_MAX, card | SEEN | SEEN << 1)
+        say(S, SAYS_TO_HAND, seat, card, 0)
+        return 1
+    if op == V_PLAY_CARD:
+        card = value(S, G, T, R, a)
+        if R[r + R_STATUS] == RUNS and card != NONE:
+            return play_card_free(S, T, R, card, b)
+        if card == NONE:  # an error in Lua
+            stop(R, LEFT_SCRIPT)
+        return NONE
     if op == V_RETURN_CARD:
         return return_card(S, T, seat, a)
     if op == V_ACTIVATE_BACKUPS:
@@ -1455,6 +1763,11 @@ def act_on(S, G, T, R, op, a, b):
     if op == V_DRAW:
         draw(S, seat, target)
         return NONE
+    if V_TO_HAND <= op <= V_TO_REMOVED:
+        move_card(S, op, seat, target)
+        return NONE
+    if op == V_MILL or op == V_DRAW_CARDS or op == V_DAMAGE_PLAYERS:
+        return for_players(S, T, R, op, target, x)
     if op == V_DAMAGE_ME:
         by_one(S, uid, R[r + E_CARD])
         dealt = damage_player(S, T, R, seat, target)

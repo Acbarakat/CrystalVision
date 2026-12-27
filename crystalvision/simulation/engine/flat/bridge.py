@@ -49,7 +49,7 @@ from .blocks import (
 from .layout import *  # noqa: F403
 from .messages import lines
 from .printings import NotFlat, Printings, current_printings
-from .programs import KEYWORDS
+from .programs import KEYWORDS, LOSABLE
 from .waiting import Waiting, apply_note
 
 
@@ -143,7 +143,7 @@ class Bridge:
         self.waiting = Waiting(self)
         #: uid -> the lists of a permanent before the notes of the block, which began
         #: in the turn ``since``
-        self.noted: dict[int, tuple[dict, list, dict]] = {}
+        self.noted: dict[int, tuple[dict, list, dict, dict]] = {}
         self.since = 0
         self.logged = 0  # log lines before those that the block has
         self.quiet = False  # leave out log lines: nobody reads them
@@ -345,7 +345,6 @@ class Bridge:
             flags |= ABILITIES
         if (
             permanent.next_damage_reduction
-            or permanent.lost_keywords
             or permanent.granted_abilities
             or permanent.granted_uses_left
             or permanent.damage_multipliers
@@ -365,10 +364,17 @@ class Bridge:
         ):
             flags |= MINOR
         # These are most of them, and most of these end with the turn.
-        S[f + F_KEYWORDS] = S[f + F_ONCE] = 0
+        S[f + F_KEYWORDS] = S[f + F_LOST] = S[f + F_ONCE] = 0
         keywords, records = permanent.temporary_keywords, permanent.effect_records
-        if keywords or records or permanent.once_per_turn_used:
+        lost = permanent.lost_keywords
+        if keywords or records or lost or permanent.once_per_turn_used:
             known, others = 0, flags & (RARE | MINOR)
+            for name in lost:
+                if name not in LOSABLE or lost[name] != turn:
+                    flags |= RARE
+                    others = RARE
+                else:
+                    S[f + F_LOST] |= LOSABLE[name]
             for name in keywords:
                 if name not in KEYWORDS or keywords[name] != turn:
                     flags |= RARE
@@ -479,6 +485,8 @@ class Bridge:
         has no place in the block, so all else stays as it is."""
         state: GameState = game.state
         S, B = pointer(self.block), pointer(self.synced)
+        if S[S_NEXT_UID] > self.next_uid:
+            self.meet()
         if not equal(S, B, 0, S_NSTACK):
             self.read_numbers(S, B, state, game)
         n = S[S_NCASTS]
@@ -495,7 +503,6 @@ class Bridge:
             self.read_notes(S, B)
         n = S[S_NWATCHES]
         if n != B[S_NWATCHES] or not equal(S, B, S_WATCHES, n * WATCH_SIZE):
-            self.meet()
             watches = game.delayed_break_watches = []
             for i in range(n):
                 watches.append(self.watch(S, state, S_WATCHES + i * WATCH_SIZE))
@@ -525,13 +532,25 @@ class Bridge:
             copy_player(B, S, p)
         self.read_dealt(S, B, state)
         self.waiting.read(S, B, state, game)
+        self.read_log(S, B, state)
+        copy_rest(B, S)
+
+    def read_log(self, S, B, state: GameState) -> None:
+        """What the block says beyond the last time."""
         if S[S_NLOG] != B[S_NLOG]:
             if B[S_NLOG]:
                 del state.log[self.logged :]
             if S[S_NLOG]:
                 names = tuple([player.name for player in state.players])
                 state.log.extend(lines(self.block, self.printings, names))
-        copy_rest(B, S)
+
+    def empty_log(self, game: Game) -> None:
+        """Make room for more to say. All else in ``game`` stays behind."""
+        state: GameState = game.state
+        S, B = pointer(self.block), pointer(self.synced)
+        self.read_log(S, B, state)
+        S[S_NLOG] = B[S_NLOG] = 0
+        self.logged = len(state.log)
 
     def read_field(self, S, B, zone, count, f) -> bool:
         """The permanents of a zone, and what is different in them. Returns whether
@@ -541,10 +560,7 @@ class Bridge:
             return False
         rows = []
         for _ in range(n):
-            permanent: Permanent | None = self.permanents.get(S[f + F_UID])
-            if permanent is None:
-                self.meet()
-                permanent = self.permanents[S[f + F_UID]]
+            permanent: Permanent = self.permanents[S[f + F_UID]]
             if not equal(S, B, f, F_SIZE):
                 self.read_permanent(S, permanent, f)
             rows.append(permanent)
@@ -617,6 +633,8 @@ class Bridge:
                 p.effect_records.clear()
             if p.once_per_turn_used:
                 p.once_per_turn_used.clear()
+            if p.lost_keywords:
+                p.lost_keywords = {}
 
     def read_notes(self, S, B) -> None:
         """What effects did to permanents, in the lists that these have for it. Usually
@@ -629,27 +647,27 @@ class Bridge:
             for uid, lists in self.noted.items():
                 permanent: Permanent = self.permanents[uid]
                 if turn != self.since:  # what there was has ended
-                    lists = ({}, [], {})
+                    lists = ({}, [], {}, {})
                 permanent.temporary_keywords = dict(lists[0])
                 permanent.effect_records = list(lists[1])
                 permanent.once_per_turn_used = dict(lists[2])
+                permanent.lost_keywords = dict(lists[3])
         for i in range(first, n):
             f = S_NOTES + i * NOTE_SIZE
             uid = S[f + NOTE_UID]
-            permanent = self.permanents.get(uid)
-            if permanent is None:
-                self.meet()
-                permanent = self.permanents[uid]
+            permanent = self.permanents[uid]
             if uid not in self.noted:
                 self.noted[uid] = (
                     dict(permanent.temporary_keywords),
                     list(permanent.effect_records),
                     dict(permanent.once_per_turn_used),
+                    dict(permanent.lost_keywords),
                 )
                 if turn != self.since:
                     permanent.temporary_keywords = {}
                     permanent.effect_records = []
                     permanent.once_per_turn_used = {}
+                    permanent.lost_keywords = {}
             apply_note(
                 permanent,
                 self.cards[S[f + NOTE_CARD] // COPY],

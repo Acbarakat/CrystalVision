@@ -33,6 +33,11 @@ MOVES = {
     SAYS_LEAVES: "is discarded",
     SAYS_REMOVED_CARD: "is removed from the game",
     SAYS_ENTERS: "is put onto the field",
+    SAYS_CANNOT_ENTER: "cannot be played onto the field",
+    SAYS_ON_TOP: "is put on top of the deck",
+    SAYS_AT_BOTTOM: "is put at the bottom of the deck",
+    SAYS_TO_BREAK: "is put into the Break Zone",
+    SAYS_IN_BREAK: "is put in the Break Zone",
     SAYS_BURST: "EX Burst resolves",
 }
 #: What happens to a Summon or an ability
@@ -44,6 +49,7 @@ WAITS = {
 #: What an effect does
 EFFECTS = {
     SAYS_NO_TARGET: "no legal target",
+    SAYS_NO_MODE: "no mode can be selected",
     SAYS_NONE_CHOSEN: "chooses no target",
     SAYS_CANCELLED: "no valid target remains; it is cancelled",
     SAYS_STOPPED: "its effect is cancelled",
@@ -56,6 +62,12 @@ VERBS = {
     SAYS_DESTROYS: "breaks",
     SAYS_NOT_BROKEN: "cannot break",
     SAYS_NOT_DULLED: "cannot dull",
+}
+ZONE_NAMES = {
+    TEXT_HAND: "hand",
+    TEXT_DECK: "deck",
+    TEXT_BREAK_ZONE: "break zone",
+    TEXT_REMOVED_FROM_GAME: "removed from game",
 }
 KINDS = {1 << FORWARD: "Forward", 1 << BACKUP: "Backup", 1 << MONSTER: "Monster"}
 COSTS = {
@@ -79,9 +91,9 @@ def lines(block: array, printings: Printings, names: tuple[str, str]) -> list[st
         # The entries of the members of a party follow, or those of the targets or of
         # the parts of a cost.
         count = 0
-        if what == SAYS_PARTY or what == SAYS_BLOCKS:
+        if what == SAYS_PARTY or what == SAYS_BLOCKS or what == SAYS_MILLS:
             count = b
-        elif what == SAYS_CHOOSES or what == SAYS_USES:
+        elif what == SAYS_CHOOSES or what == SAYS_USES or what == SAYS_SELECTS:
             count = a
         elif what == SAYS_TAKES:
             count = 1
@@ -90,7 +102,7 @@ def lines(block: array, printings: Printings, names: tuple[str, str]) -> list[st
                 S[entry + count * L_SIZE + L_CODE] == SAYS_MEMBER
             ):
                 count += 1
-        members = []
+        members = [printings.texts[a]] if what == SAYS_MODE else []
         for _ in range(count):
             if what == SAYS_PARTY:
                 members.append(code(cards, S[entry + L_A]))
@@ -99,6 +111,8 @@ def lines(block: array, printings: Printings, names: tuple[str, str]) -> list[st
                 members.append(f"{forward(cards, S[entry + L_A])} ({power} power)")
             elif what == SAYS_CHOOSES:
                 members.append(label(cards, S[entry + L_A]))
+            elif what == SAYS_MILLS or what == SAYS_SELECTS:
+                members.append(card(cards, S[entry + L_A]))
             elif what == SAYS_USES:
                 members.append(cost(cards, S[entry + L_A], S[entry + L_B]))
             else:
@@ -146,6 +160,13 @@ def lines(block: array, printings: Printings, names: tuple[str, str]) -> list[st
             text = f"{names[a]} discards {card(cards, b)}"
         elif what == SAYS_TO_HAND:
             text = f"{code(cards, b)} is added to {names[a]}'s hand"
+            if c:
+                text += f" from the {ZONE_NAMES[c]}"
+        elif what == SAYS_MILLS:
+            text = (
+                f"{names[a]} puts the top {b} card(s) of their deck into the Break "
+                f"Zone: {', '.join(members)}"
+            )
         elif what == SAYS_FROM_HAND:
             text = f"{code(cards, b)} is discarded from hand"
         elif what == SAYS_DRAWS:
@@ -177,6 +198,12 @@ def about_effect(cards, what, by, a, b, c, members) -> str:
         text = f"searches; chooses {card(cards, a)}"
     elif what == SAYS_FROM_BREAK:
         text = f"chooses {card(cards, a)} from the Break Zone"
+    elif what == SAYS_MODE:
+        text = f'selects "{members[0]}"'
+    elif what == SAYS_REMOVES_KEYWORD:
+        text = f"removes {label(cards, a)} {KEYWORD_OF[b]} until end of turn"
+    elif what == SAYS_SELECTS:
+        text = f"chooses {', '.join(members)} in the {ZONE_NAMES[b]}"
     elif what == SAYS_NONE_BROKEN:
         kind = KINDS.get(a, "Character")
         limit = f" of cost {b} or less" if b != -NONE else ""

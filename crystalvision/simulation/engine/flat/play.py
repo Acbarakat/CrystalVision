@@ -286,6 +286,8 @@ class BlockPlay(Asked):
                 asks |= ASKS_SEVERAL
         if game.search_choice_selector is not None:
             asks |= ASKS_SEARCH
+        if game.mode_selector is not None:
+            asks |= ASKS_MODE
         if game.trigger_order_selector is not None:
             asks |= ASKS_ORDER
         S[S_ASKS] = asks
@@ -445,9 +447,11 @@ class BlockPlay(Asked):
         it back, bring the objects up to date and return False."""
         S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
         who = pointer(self.who)
-        if S[S_NLOG] > LOG_MAX // 2 or S[S_NNOTES] > NOTES_MAX // 2:
-            self.behind = True  # no room for what this step says
+        if S[S_NNOTES] > NOTES_MAX // 2 or S[S_NGONE] - S[S_TAKEN] > GONE_MAX // 2:
+            self.behind = True  # no room for what this step does
             self.refresh(self.game)
+        elif S[S_NLOG] > LOG_MAX // 2:
+            self.bridge.empty_log(self.game)
         room = ROOM.pop() if ROOM else new_room()
         kept, D, R = pointer(room[0]), pointer(room[1]), pointer(room[2])
         copy_block(kept, S)
@@ -464,8 +468,6 @@ class BlockPlay(Asked):
             answer = LEFT_OVERFLOW
         self.count(what, answer)
         if answer == DONE:
-            if S[S_NEXT_UID] != self.bridge.next_uid:
-                self.bridge.meet()
             if self.drawn:
                 self.drawn = []
             if self.shuffled:

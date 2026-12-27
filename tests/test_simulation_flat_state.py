@@ -283,13 +283,36 @@ def test_reading_makes_new_permanents(busy):
     row = at.S_PLAYERS + at.P_FIELD + 2 * at.F_SIZE
     block[row : row + at.F_SIZE] = block[row - at.F_SIZE : row]
     block[row + at.F_CARD] = ours.codes[id(card)]
-    block[row + at.F_UID] = block[at.S_NEXT_UID]
+    uid = block[row + at.F_UID] = block[at.S_NEXT_UID]
+    block[at.S_NEXT_UID] += 1  # as ``core.enter`` does
     block[row + at.F_ENTERED] = 7
     block[at.S_PLAYERS + at.P_NFIELD] = 3
     ours.read(busy)
     made = player.forwards[2]
     assert made.card is card and made.entered_turn == 7
-    assert ours.permanents[block[at.S_NEXT_UID]] is made
+    assert ours.permanents[uid] is made
+
+
+def test_reading_makes_permanents_that_have_left_again(busy):
+    ours = Bridge()
+    ours.write(busy)
+    player, block = busy.state.players[0], ours.block
+    before = list(player.forwards)
+    first = at.S_PLAYERS + at.P_FIELD
+    uid = block[at.S_NEXT_UID]
+    # One left the field after it had entered; another one is still there.
+    for row, number in ((at.S_GONE, uid + 1), (first + 2 * at.F_SIZE, uid)):
+        block[row : row + at.F_SIZE] = block[first : first + at.F_SIZE]
+        block[row + at.F_CARD] = ours.codes[id(player.hand[0])]
+        block[row + at.F_UID] = number
+    block[at.S_NEXT_UID] += 2
+    block[at.S_NGONE] = 1
+    block[at.S_PLAYERS + at.P_NFIELD] = 3
+    ours.read(busy)
+    expected = [*before, ours.permanents[uid]]
+    assert list(map(id, player.forwards)) == list(map(id, expected))
+    assert ours.permanents[uid + 1] is not ours.permanents[uid]
+    assert ours.next_uid == uid + 2
 
 
 @pytest.mark.parametrize("zone", ["deck", "hand", "break_zone"])

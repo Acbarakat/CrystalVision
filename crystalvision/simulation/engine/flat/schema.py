@@ -19,6 +19,7 @@ FIELD_MAX = 16  # rows of Forwards, of Backups and of Monsters
 DEALT_MAX = 64
 WATCHES_MAX, WATCH_SIZE = 8, 4
 STEPS_MAX = 8  # that change one damage
+MODES_MAX = 2  # actions that an effect selects
 LOG_MAX = 128
 CP_MAX = 32  # of one payment
 PRINTINGS_MAX = 1 << 13
@@ -101,6 +102,7 @@ def layout() -> dict[str, int]:
         "REMOVAL",  # turn it is removed instead of put into the Break Zone
         "MUST_BLOCK",  # uid of the attacker it must block
         "KEYWORDS",  # those it has until the end of the turn
+        "LOST",  # and those it has lost
         "ONCE",  # effects of it that were used and can be once per turn: bits
     )
     zone = FIELD_MAX * permanent["F_SIZE"]
@@ -154,6 +156,8 @@ def layout() -> dict[str, int]:
         ("PICKS", PICKS_MAX),  # how many targets, and flags
         "NCHOSEN",
         ("CHOSEN", 2 * CHOSEN_MAX),  # uid and card of each, pick after pick
+        "NMODES",  # and which of several actions
+        ("MODES", MODES_MAX),
     )
     # A temporary effect on a permanent, for the lists of the engine
     note = _fields("NOTE_", "WHAT", "UID", "CARD", "SEAT", "VALUE")
@@ -167,6 +171,7 @@ def layout() -> dict[str, int]:
         "RESULT",
         "CURSOR",  # the pick that is next
         "USED",  # the target that is
+        "MODE_CURSOR",  # and the action that is
         "NLISTS",
         ("LOCALS", LOCALS_MAX),
         ("LISTS", LISTS_MAX),
@@ -282,6 +287,7 @@ def layout() -> dict[str, int]:
     # Which permanents may be chosen. NONE: it does not matter
     spec = _fields(
         "SP_",
+        "COSTS",  # as bits, 0 for any
         "ZONES",  # bits
         "SCOPE",  # 0 both players, 1 the controller, 2 the opponent
         "COUNT",
@@ -422,7 +428,9 @@ def layout() -> dict[str, int]:
         # What an effect does; the names of L_CARD and L_BY come first
         "SAYS_DEALS SAYS_GIVES SAYS_SETS SAYS_DULLS SAYS_ACTIVATES SAYS_FREEZES "
         "SAYS_DESTROYS SAYS_NOT_BROKEN SAYS_NOT_DULLED SAYS_GRANTS SAYS_FINDS "
-        "SAYS_FINDS_NONE SAYS_FROM_BREAK SAYS_NONE_BROKEN SAYS_ENTERS "
+        "SAYS_FINDS_NONE SAYS_FROM_BREAK SAYS_NONE_BROKEN SAYS_SELECTS "
+        "SAYS_ENTERS SAYS_CANNOT_ENTER SAYS_ON_TOP SAYS_AT_BOTTOM SAYS_TO_BREAK SAYS_MILLS "
+        "SAYS_IN_BREAK SAYS_REMOVES_KEYWORD SAYS_MODE SAYS_NO_MODE "
         "SAYS_RETURNS SAYS_TO_HAND SAYS_FROM_HAND SAYS_DRAWS SAYS_CANNOT_DRAW "
         "SAYS_USES SAYS_PAID SAYS_FOR_COST SAYS_BACKUP_FOR_COST SAYS_LEAVES "
         "SAYS_REMOVED_CARD"
@@ -431,19 +439,22 @@ def layout() -> dict[str, int]:
         "V_NOTHING V_CONSTANT V_LOCAL V_SET V_DO V_IF V_RETURN V_EACH V_CALL "
         "V_NOT V_AND V_OR V_GIVEN V_CHOICE V_ELSE V_EQUAL V_LESS V_AT_MOST "
         "V_ADD V_SUBTRACT V_MULTIPLY V_LENGTH "
-        "V_SEAT V_EVENT V_EVENT_SOURCE V_EVENT_PLAYER V_EVENT_ZONE V_EVENT_TITLE "
+        "V_SEAT V_EVENT V_EVENT_SOURCE V_EVENT_PLAYER V_ENTERED_FROM V_EVENT_ZONE V_EVENT_TITLE "
         "V_EVENT_BROKEN V_WAS_BACKUP V_WAS_FORWARD V_PARTY "
         "V_SOURCE V_FORWARDS V_CONTROLS V_CAST V_IS_BLOCKING V_SOURCE_ATTACKS "
         "V_SOURCE_BLOCKS V_ATTACKER V_BLOCKER V_HAS_BLOCKER V_DAMAGE_TAKEN V_MY_TURN "
         "V_X V_PAID_POWER V_HAND V_LIST_FORWARDS V_HAS_TARGET V_LIST V_COUNT "
-        "V_ATTACKS_WITH V_SUMMONS V_MEETS "
+        "V_ATTACKS_WITH V_SUMMONS V_MEETS V_PARTY_MEMBERS V_ITEM V_CARDS "
+        "V_MODE V_SNAPSHOT "
         "V_POWER V_COST V_DAMAGED V_IS_ACTIVE V_IS_DULL V_IS_FORWARD V_ON_FIELD V_HAS_NAME "
-        "V_HAS_ELEMENT V_SAME V_CHOOSE V_CHOOSE_SOME "
+        "V_HAS_ELEMENT V_CARD_OF V_SAME V_CHOOSE V_CHOOSE_SOME "
         # What changes the game follows
         "V_ACTS V_DRAW V_ACTIVATE_BACKUPS V_SWEEP V_MAY_DISCARD V_DISCARD "
         "V_DISCARD_FROM V_DAMAGE_ME V_WATCH V_TOP_TO_BOTTOM V_PLAY_BROKEN V_MAY V_ONCE "
-        "V_SEARCH V_RETURN_CARD V_DAMAGE V_GAIN_POWER V_SET_POWER V_SUPPRESS V_UNBREAKABLE V_SHIELD V_DULL V_ACTIVATE V_FREEZE "
-        "V_DESTROY V_RETURN V_GRANT"
+        "V_SEARCH V_FIND V_RETURN_CARD V_PLAY_CARD V_TO_HAND V_TO_TOP V_TO_BOTTOM "
+        "V_TO_BREAK V_TO_REMOVED V_MILL V_DRAW_CARDS V_DAMAGE_PLAYERS V_DAMAGE "
+        "V_GAIN_POWER V_SET_POWER V_SUPPRESS V_UNBREAKABLE V_SHIELD V_DULL V_ACTIVATE "
+        "V_FREEZE V_DESTROY V_RETURN V_GRANT V_LOSE V_PUT_IN_BREAK V_REMOVE"
     )
     kinds = _numbered(
         "DO_PLAY DO_ATTACK DO_PARTY DO_ABILITY DO_PASS DO_END_TURN DO_BLOCK "
@@ -511,6 +522,8 @@ def layout() -> dict[str, int]:
             "UNCHOSEN": 1 << 10,
             "UNCHOSEN_BY_OPPONENT": 1 << 11,
             "UNCHOSEN_BY_SUMMONS": 1 << 12,
+            "UNBLOCKED": 1 << 13,
+            "MUST_BLOCK": 1 << 14,
         },
         # Events a printing's script reacts to. ANY: also those of other cards
         _bits(
@@ -547,6 +560,7 @@ def layout() -> dict[str, int]:
         ),
         _numbered("OF_ITSELF OF_FORWARDS OF_OTHERS OF_PARTY OF_ALL"),
         {"TO_FORWARD": 1, "TO_PLAYER": 2},
+        {"FROM_HAND": 1, "FROM_REMOVED": 2, "EVERY_CARD": 4},  # V_CARDS
         {"PLAYED_DULL": 8},  # after the kinds of Character
         _numbered("NOT_CHOSEN NOT_BROKEN NOT_DULLED"),
         _numbered("FROM_ANY FROM_SUMMON FROM_ABILITY FROM_BACKUP"),
@@ -567,11 +581,11 @@ def layout() -> dict[str, int]:
         _numbered("CHOOSES_NOT CHOOSES_ANY CHOOSES_ONCE CHOOSES_ELSEWHERE"),
         # How a seat chooses. OTHERWISE: only the engine can ask it
         _numbered("TAKES_FIRST DRAWS_LOTS AIMS OTHERWISE"),
-        _bits("ASKS_SEARCH ASKS_ORDER ASKS_SEVERAL"),
+        _bits("ASKS_SEARCH ASKS_ORDER ASKS_SEVERAL ASKS_MODE"),
         _numbered("NEITHER HARMS HELPS"),
         _numbered(
             "NOTE_POWER NOTE_OVERRIDE NOTE_KEYWORD NOTE_SUPPRESSED NOTE_UNBREAKABLE "
-            "NOTE_SHIELD NOTE_ONCE",
+            "NOTE_SHIELD NOTE_ONCE NOTE_LOST",
             1,
         ),
         {f"ON_{name}_handler".upper(): i for i, name in enumerate(HANDLERS)},
@@ -633,6 +647,7 @@ def layout() -> dict[str, int]:
             "WATCHES_MAX": WATCHES_MAX,
             "WATCH_SIZE": WATCH_SIZE,
             "STEPS_MAX": STEPS_MAX,
+            "MODES_MAX": MODES_MAX,
             "LOG_MAX": LOG_MAX,
             "CP_MAX": CP_MAX,
             "PRINTINGS_MAX": PRINTINGS_MAX,

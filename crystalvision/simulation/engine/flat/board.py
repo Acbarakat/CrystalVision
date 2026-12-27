@@ -143,6 +143,8 @@ def card_fits(T, q, spec):
         return False
     if T[spec + SP_MAX] != NONE and cost > T[spec + SP_MAX]:
         return False
+    if T[spec + SP_COSTS] and not T[spec + SP_COSTS] >> cost & 1:
+        return False
     if T[spec + SP_NAMES] and not has_any(T, q, T[spec + SP_NAMES]):
         return False
     if T[spec + SP_NOT_NAMES] and has_any(T, q, T[spec + SP_NOT_NAMES]):
@@ -342,7 +344,7 @@ def power_of(S, T, f, board):
 
 def has_keyword(S, T, f, keyword, board):
     """1 or 0; ``board`` as above."""
-    if S[f + F_SUPPRESSED] == S[S_TURN]:
+    if S[f + F_SUPPRESSED] == S[S_TURN] or S[f + F_LOST] & keyword:
         return 0
     if S[f + F_FLAGS] & RARE or board & KEYWORD_RULE:
         return ask(S, ASK_KEYWORD, f, keyword)

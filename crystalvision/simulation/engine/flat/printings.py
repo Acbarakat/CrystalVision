@@ -314,7 +314,15 @@ class Printings:
     def spec(self, known: dict[str, int]) -> int:
         """Where a description of targets is written: ``SP_`` name -> number."""
         row = [at.NONE] * at.SP_SIZE
-        for name in ("SCOPE", "UP_TO", "ELEMENTS", "NOT_ELEMENTS", "NAMES", "JOBS"):
+        for name in (
+            "SCOPE",
+            "COSTS",
+            "UP_TO",
+            "ELEMENTS",
+            "NOT_ELEMENTS",
+            "NAMES",
+            "JOBS",
+        ):
             row[getattr(at, f"SP_{name}")] = 0
         for name in ("NOT_NAMES", "CATEGORIES", "CATEGORIES_2", "ANY", "NEXT"):
             row[getattr(at, f"SP_{name}")] = 0

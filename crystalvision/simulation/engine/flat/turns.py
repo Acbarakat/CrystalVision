@@ -241,7 +241,7 @@ def clean_up(S, T):
                 if flags & (RARE | MINOR) and not flags & PASSING:
                     return LEFT_RARE
                 S[f + F_FLAGS] = flags & ~(RARE | MINOR | PASSING | NOTED)
-                S[f + F_KEYWORDS] = S[f + F_ONCE] = 0
+                S[f + F_KEYWORDS] = S[f + F_LOST] = S[f + F_ONCE] = 0
                 S[f + F_DAMAGE] = S[f + F_BONUS] = 0
                 S[f + F_USED] = S[f + F_MUST_BLOCK] = NONE
                 if S[f + F_ATTACK_LIMIT] > 1:
@@ -522,9 +522,11 @@ def play_card(S, D, T, R, seat, code, cards):
     f = enter(S, T, p, card, DULL if kind == BACKUP else 0)
     if not f:
         return LEFT_OVERFLOW
-    if not fits_in(S, T, p, f):
-        return LEFT_LIMIT
-    event(S, EVENT_ENTERS, S[S_TURN_PLAYER], S[f + F_UID], card)
+    uid = S[f + F_UID]
+    left = enforce_limits(S, T, R, p)
+    if left or not find(S, uid):
+        return left
+    event(S, EVENT_ENTERS, S[S_TURN_PLAYER], uid, card)
     S[S_EVENT + EV_CAUSER] = seat
     S[S_EVENT + EV_ZONE] = TEXT_HAND
     return collect(S, T)

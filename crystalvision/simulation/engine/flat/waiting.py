@@ -15,6 +15,7 @@ from typing import Any
 from ..abilities import (
     CANNOT_BE_BROKEN,
     LOSES_ABILITIES,
+    LOSES_KEYWORD,
     NEXT_DAMAGE_ZERO,
     AbilityDefinition,
     AttackPhaseStart,
@@ -60,6 +61,7 @@ CAUSE_OF = {number: cause for cause, number in CAUSES.items()}
 KEYWORD_OF = {bit: name for name, bit in KEYWORDS.items()}
 #: Notes about an effect that is not a number of the engine: its words
 OTHERS = {
+    NOTE_LOST: LOSES_KEYWORD,
     NOTE_SUPPRESSED: LOSES_ABILITIES,
     NOTE_UNBREAKABLE: CANNOT_BE_BROKEN,
     NOTE_SHIELD: NEXT_DAMAGE_ZERO,
@@ -195,8 +197,11 @@ class Waiting:
         """What was chosen for an entry already."""
         if declaration is None:
             return True
-        if declaration.modes or declaration.cards:
+        if declaration.cards or len(declaration.modes) > MODES_MAX:
             return False
+        for i, mode in enumerate(declaration.modes):
+            S[e + E_MODES + i] = mode
+        S[e + E_NMODES] = len(declaration.modes)
         S[e + E_DECLARED] = 1
         S[e + E_CANCELLED] = declaration.cancelled
         count = chosen = 0
@@ -365,6 +370,7 @@ class Waiting:
             return None
         found = TargetDeclaration()
         found.cancelled = S[e + E_CANCELLED] != 0
+        found.modes = [S[e + E_MODES + i] for i in range(S[e + E_NMODES])]
         place = e + E_CHOSEN
         for k in range(S[e + E_NPICKS]):
             pick = S[e + E_PICKS + k]
@@ -444,6 +450,8 @@ def apply_note(
     """Write down in the lists of ``permanent`` what an effect of ``card`` did to it,
     as ``LuaTarget`` does. The numbers that it changed are in the row."""
     records: list = permanent.effect_records
+    if what == NOTE_LOST:
+        permanent.lost_keywords[KEYWORD_OF[value]] = turn
     if what == NOTE_ONCE:
         for key in table.once_keys(value):
             permanent.once_per_turn_used[key] = turn
@@ -461,7 +469,8 @@ def apply_note(
         kind, amount, text = "override", value, None
     else:
         kind, amount, text = "other", None, OTHERS[what]
-        records[:] = [r for r in records if r.kind != "other" or r.value != text]
+        if what != NOTE_LOST:
+            records[:] = [r for r in records if r.kind != "other" or r.value != text]
     records.append(
         AppliedEffect(
             kind=kind,

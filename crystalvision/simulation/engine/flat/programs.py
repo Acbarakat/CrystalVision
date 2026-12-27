@@ -54,7 +54,11 @@ KEYWORDS = {
     "Cannot Be Chosen": at.UNCHOSEN,
     "Cannot Be Chosen By Opponent": at.UNCHOSEN_BY_OPPONENT,
     "Cannot Be Chosen By Summons": at.UNCHOSEN_BY_SUMMONS,
+    "Cannot Be Blocked": at.UNBLOCKED,
+    "Must Block": at.MUST_BLOCK,
 }
+#: Those that a card can lose for a turn
+LOSABLE = {name: KEYWORDS[name] for name in ("Haste", "Brave", "First Strike")}
 #: Operations of ``ctx`` without a choice of their own:
 #: name -> (node, types of the arguments, type of the result, whether it acts).
 #: ``(type, value)`` is an argument that may be left out.
@@ -90,6 +94,21 @@ CONTEXT: dict[str, tuple] = {
     "damage_controller": (at.V_DAMAGE_ME, ("number",), "nothing", True),
     "mark_delayed_break": (at.V_WATCH, ("target",), "nothing", True),
     "put_top_card_on_bottom": (at.V_TOP_TO_BOTTOM, (), "nothing", True),
+    "party_members": (at.V_PARTY_MEMBERS, (), "list", False),
+    "entered_from": (at.V_ENTERED_FROM, (), "text", False),
+    "add_to_hand": (at.V_TO_HAND, ("card",), "nothing", True),
+    "put_on_top_of_deck": (at.V_TO_TOP, ("card",), "nothing", True),
+    "put_on_bottom_of_deck": (at.V_TO_BOTTOM, ("card",), "nothing", True),
+    "put_card_in_break_zone": (at.V_TO_BREAK, ("card",), "nothing", True),
+    "remove_card_from_game": (at.V_TO_REMOVED, ("card",), "nothing", True),
+    "mill": (at.V_MILL, (("hands", 2), ("number", 1)), "number", True),
+    "draw_cards": (at.V_DRAW_CARDS, (("hands", 1), ("number", 1)), "number", True),
+    "damage_player": (
+        at.V_DAMAGE_PLAYERS,
+        (("hands", 2), ("number", 1)),
+        "nothing",
+        True,
+    ),
     "discard_from_hand": (
         at.V_DISCARD_FROM,
         (("hands", 2), ("number", 1)),
@@ -110,6 +129,7 @@ TARGET: dict[str, tuple] = {
     "is_on_field": (at.V_ON_FIELD, (), "truth", False),
     "has_name": (at.V_HAS_NAME, ("name",), "truth", False),
     "has_element": (at.V_HAS_ELEMENT, ("element",), "truth", False),
+    "card": (at.V_CARD_OF, (), "card", False),
     "same_as": (at.V_SAME, ("target",), "truth", False),
     "deal_damage": (at.V_DAMAGE, ("number",), "nothing", True),
     "gain_power": (at.V_GAIN_POWER, ("number",), "nothing", True),
@@ -122,6 +142,9 @@ TARGET: dict[str, tuple] = {
     "freeze": (at.V_FREEZE, (), "nothing", True),
     "destroy": (at.V_DESTROY, (), "truth", True),
     "return_to_hand": (at.V_RETURN, (), "nothing", True),
+    "remove_keyword": (at.V_LOSE, ("losable",), "nothing", True),
+    "put_in_break_zone": (at.V_PUT_IN_BREAK, (), "nothing", True),
+    "remove_from_game": (at.V_REMOVE, (), "nothing", True),
     "grant_keyword": (at.V_GRANT, ("keyword",), "nothing", True),
 }
 EVENT_FIELDS = {
@@ -138,6 +161,8 @@ PLACES = {
     "removed_from_game": at.COUNTS_REMOVED,
     "damage": at.COUNTS_DAMAGE,
 }
+#: What there is in a list
+ITEMS = {"list": "target", "cards": "card"}
 MINE = ("mine", "self", "you")
 MOST = -at.NONE  # more than there can be of anything
 CHARACTERS = 7
@@ -148,6 +173,7 @@ COMPARED = {
     "<=": (at.V_AT_MOST, False),
     ">=": (at.V_AT_MOST, True),
 }
+LITERALS = ("true", "false", "number", "string")
 SEARCHES = ("search_card_name", "search_card_names", "search_card_type")
 CARD_KINDS = {
     "Forward": at.FORWARD,
@@ -189,6 +215,15 @@ def replaced(value: Any, given: dict[str, tuple]) -> Any:
     return tuple([replaced(item, given) for item in value])
 
 
+def sets(value: Any, name: str) -> bool:
+    """Whether these statements give the variable ``name`` another value."""
+    if not isinstance(value, tuple) or not value:
+        return False
+    if value[0] == "set" and value[1] == ("name", name):
+        return True
+    return any(sets(item, name) for item in value)
+
+
 class Compiler:
     """Makes the programs of one script. ``table`` is the printing table."""
 
@@ -197,6 +232,7 @@ class Compiler:
         self.acts = False
         self.kinds = ZONES
         self.file: dict[str, Local] = {}
+        self.scope: list[dict[str, Local]] = []  # of the statement at hand
         self.result: dict[str, Any] = {}
         try:
             block = parse(source)
@@ -219,11 +255,14 @@ class Compiler:
         return {key[1]: item for key, item in value[1] if key and key[0] == "string"}
 
     def known(self, value: tuple) -> tuple:
-        """What a name of the file stands for, or a call of a function of the file
-        that only returns something."""
+        """What a name stands for that never changes, or a call of a function of the
+        file that only returns something."""
         while True:
-            if value[0] == "name" and value[1] in self.file:
-                value = self.file[value[1]].constant
+            if value[0] == "name":
+                local = self.found(value[1], self.scope)
+                if local is None or local.kind != "constant":
+                    return value
+                value = local.constant
                 continue
             if value[0] != "call" or value[1][0] != "name":
                 return value
@@ -247,6 +286,7 @@ class Compiler:
         if value is None or value[0] != "function":
             raise NoProgram("Not a function")
         self.slots = self.choices = self.loops = self.depth = 0
+        self.scope = []
         scope = [{name: Local("nil") for name in value[1]}]
         if value[1]:
             scope[0][value[1][0]] = Local("context")
@@ -278,6 +318,7 @@ class Compiler:
     def block(self, statements: tuple, outer: list) -> int:
         """The first node of a block; 0 for an empty one."""
         scope = [*outer, {}]
+        before, self.scope = self.scope, scope
         first = last = 0
         for statement in statements:
             node = getattr(self, "do_" + statement[0], self.unknown)(statement, scope)
@@ -286,6 +327,7 @@ class Compiler:
             if last:
                 self.table.fill(last + at.N_NEXT, (node,))
             first, last = first or node, node
+        self.scope = before
         return first
 
     def unknown(self, statement: tuple, _scope: list) -> int:
@@ -350,11 +392,11 @@ class Compiler:
         if value[:2] != ("call", ("name", "ipairs")) or len(names) != 2:
             raise NoProgram("A loop that is not over a list")
         node, kind = self.value(value[2][0], scope)
-        if kind != "list":
+        if kind not in ITEMS:
             raise NoProgram(f"A loop over {kind}")
         place, item = self.slot(), self.slot()
         inner = [*scope, {names[0]: Local("number", place)}]
-        inner[-1][names[1]] = Local("target", item)
+        inner[-1][names[1]] = Local(ITEMS[kind], item)
         return self.node(at.V_EACH, item, node, self.body(block, inner), place)
 
     def body(self, block: tuple, scope: list) -> int:
@@ -369,13 +411,28 @@ class Compiler:
     def constant(self, value: int) -> int:
         return self.node(at.V_CONSTANT, value)
 
-    def look_up(self, name: str, scope: list) -> Local:
+    def found(self, name: str, scope: list) -> Local | None:
         for names in reversed(scope):
             if name in names:
                 return names[name]
-        if name in self.file:
-            return self.file[name]
-        raise NoProgram(f"The name {name}")
+        return self.file.get(name)
+
+    def look_up(self, name: str, scope: list) -> Local:
+        local = self.found(name, scope)
+        if local is None:
+            raise NoProgram(f"The name {name}")
+        return local
+
+    def settled(self, value: Any) -> Any:
+        """An argument that is known here, for a function that has other names."""
+        if not isinstance(value, tuple) or not value:
+            return value
+        if value[0] == "name" and len(value) == 2:
+            known = self.known(value)
+            if known[0] == "name":
+                raise NoProgram(f"The argument {known[1]}")
+            return self.settled(known)
+        return tuple([self.settled(item) for item in value])
 
     def value(self, value: tuple, scope: list) -> tuple[int, str]:
         """The node of an expression and its type."""
@@ -416,7 +473,10 @@ class Compiler:
 
     def of_index(self, value, scope) -> tuple[int, str]:
         _, owner, key = value
-        _node, kind = self.value(owner, scope)
+        node, kind = self.value(owner, scope)
+        if kind in ITEMS:
+            place = self.typed(key, "number", scope)
+            return self.node(at.V_ITEM, node, place), ITEMS[kind]
         name = key[1] if key[0] == "string" else None
         if kind == "context" and name == "controller":
             return self.node(at.V_SEAT), "number"
@@ -436,7 +496,7 @@ class Compiler:
 
     def of_length(self, value, scope) -> tuple[int, str]:
         node, kind = self.value(value[1], scope)
-        if kind != "list":
+        if kind not in ITEMS:
             raise NoProgram(f"The length of {kind}")
         return self.node(at.V_LENGTH, node), "number"
 
@@ -451,7 +511,7 @@ class Compiler:
             return node
         if kind == "nil":
             return self.node(at.V_GIVEN, node)
-        if kind in ("number", "text", "target", "event"):
+        if kind in ("number", "text", "target", "card", "event"):
             return self.node(at.V_GIVEN, node)
         raise NoProgram(f"Whether {kind} is true")
 
@@ -512,8 +572,9 @@ class Compiler:
         first, last, inner = 0, 0, {}
         for i, name in enumerate(body[1]):
             given = arguments[i] if i < len(arguments) else ("nil",)
-            if given[0] == "table":
-                inner[name] = Local("constant", constant=given)
+            known = self.known(given)
+            if known[0] == "table" or known[0] in LITERALS and not sets(body[2], name):
+                inner[name] = Local("constant", constant=self.settled(known))
                 continue
             node, kind = self.value(given, scope)
             if kind == "context":
@@ -563,7 +624,7 @@ class Compiler:
                 if given == ("nil",):
                     nodes.append(self.constant(default))
                     continue
-            if kind in ("number", "target"):
+            if kind in ("number", "target", "card"):
                 nodes.append(self.typed(given, kind, scope))
             else:
                 nodes.append(self.constant(self.known_text(kind, given)))
@@ -588,6 +649,8 @@ class Compiler:
         if kind == "once":
             return self.table.once(text)
         known = {"scope": SCOPES, "hands": HANDS, "keyword": KEYWORDS}.get(kind)
+        if kind == "losable":
+            known = LOSABLE
         if kind == "element":
             known = {name: 1 << i for i, name in enumerate(self.table.ELEMENTS)}
         if text not in known:
@@ -636,14 +699,52 @@ class Compiler:
             raise NoProgram(f"A search for {kind!r}")
         return self.search([name] if name else [], CARD_KINDS[kind], category)
 
-    def search(self, names, kind=at.NONE, category=None) -> tuple[int, str]:
-        first = second = 0
+    def search(self, names, kind=None, category=None) -> tuple[int, str]:
+        spec = {"SP_ZONES": CARDS["any"] if kind is None else 1 << kind}
         if category:
             first, second = self.table.categories((category,))
-        known = [self.table.name(str(name).strip().lower()) for name in names]
-        wanted = self.table.numbers(known)
-        spec = self.table.numbers([kind, first, second, wanted])
-        return self.node(at.V_SEARCH, spec), "truth"
+            spec["SP_CATEGORIES"], spec["SP_CATEGORIES_2"] = first, second
+        spec["SP_NAMES"] = self.names([str(name) for name in names])
+        self.acts = True
+        return self.node(at.V_SEARCH, self.table.spec(spec)), "truth"
+
+    def ctx_search(self, arguments, _scope) -> tuple[int, str]:
+        spec = self.card_spec(arguments[0] if arguments else ("nil",))
+        self.acts = True
+        return self.node(at.V_FIND, self.table.spec(spec)), "card"
+
+    # Cards that are not on the field
+    def zone_cards(self, arguments, every: int) -> tuple[int, str]:
+        """``ctx:select_cards`` and ``ctx:cards``."""
+        value = self.known(arguments[0]) if arguments else ("nil",)
+        if value[0] not in ("nil", "table"):
+            raise NoProgram("A description that is not written out")
+        entries = value[1] if value[0] == "table" else ()
+        given = {key[1]: item for key, item in entries if key}
+        zone = self.written(given.pop("zone", ("nil",))) or "break_zone"
+        scope = self.written(given.pop("scope", ("nil",))) or "mine"
+        places = {"break_zone": 0, "hand": at.FROM_HAND}
+        if every:
+            places["removed_from_game"] = at.FROM_REMOVED
+        if zone not in places or scope not in HANDS:
+            raise NoProgram(f"Cards of {scope} in {zone}")
+        rest = tuple([(("string", key), item) for key, item in given.items()])
+        spec = self.card_spec(("table", rest))
+        spec["SP_SCOPE"] = HANDS[scope]
+        where = places[zone] | every
+        return self.node(at.V_CARDS, self.table.spec(spec), where), "cards"
+
+    def ctx_select_cards(self, arguments, _scope) -> tuple[int, str]:
+        return self.zone_cards(arguments, 0)
+
+    def ctx_cards(self, arguments, _scope) -> tuple[int, str]:
+        return self.zone_cards(arguments, at.EVERY_CARD)
+
+    def ctx_play_card(self, arguments, scope) -> tuple[int, str]:
+        node = self.typed(arguments[0], "card", scope)
+        dull = len(arguments) > 1 and bool(self.written(arguments[1]))
+        self.acts = True
+        return self.node(at.V_PLAY_CARD, node, int(dull)), "target"
 
     # Choices
     def chosen(self, spec: int, several: bool, listed: bool) -> tuple[int, str]:
@@ -703,8 +804,32 @@ class Compiler:
         return self.node(at.V_HAS_TARGET, self.table.spec(spec)), "truth"
 
     def ctx_all_matching(self, arguments, _scope) -> tuple[int, str]:
-        spec = self.spec(arguments[0] if arguments else ("nil",))
-        return self.node(at.V_LIST, self.table.spec(spec)), "list"
+        given = arguments[0] if arguments else ("nil",)
+        spec = self.table.spec(self.spec(given, {"snapshot"}))
+        value = self.known(given)
+        for key, item in value[1] if value[0] == "table" else ():
+            if key == ("string", "snapshot") and self.written(item):
+                self.choices += 2  # it is no choice that a probe can make
+                return self.node(at.V_SNAPSHOT, spec), "list"
+        return self.node(at.V_LIST, spec), "list"
+
+    def ctx_select_mode(self, arguments, scope) -> tuple[int, str]:
+        labels = self.known(arguments[0])
+        if labels[0] != "table" or len(labels[1]) > 8:
+            raise NoProgram("Actions that are not written out")
+        texts = [self.table.text(self.written(item)) for _, item in labels[1]]
+        given = self.known(arguments[1]) if len(arguments) > 1 else ("table", ())
+        if given[0] == "nil":
+            given = ("table", ())
+        if given[0] != "table" or any(key for key, _ in given[1]):
+            raise NoProgram("Whether an action can be selected")
+        first = 0
+        for _, item in reversed(given[1]):
+            node = self.node(at.V_DO, self.truth(item, scope))
+            self.table.fill(node + at.N_NEXT, (first,))
+            first = node
+        self.choices += 1
+        return self.node(at.V_MODE, self.table.numbers(texts), first), "number"
 
     def ctx_count(self, arguments, _scope) -> tuple[int, str]:
         how, spec = self.counted(self.plain(arguments[0]) or {} if arguments else {})
@@ -843,6 +968,11 @@ class Compiler:
         elif key == "category":
             first, second = self.table.categories(self.texts(item))
             found["SP_CATEGORIES"], found["SP_CATEGORIES_2"] = first, second
+        elif key == "cost" and item[0] == "table":
+            costs = [self.written(cost) for _, cost in item[1]]
+            if any(cost != int(cost) or not 0 <= cost < 31 for cost in costs):
+                raise NoProgram(f"cost = {costs} in a description")
+            found["SP_COSTS"] = sum(1 << int(cost) for cost in set(costs))
         elif key == "any_of":
             following = 0
             if item[0] != "table":

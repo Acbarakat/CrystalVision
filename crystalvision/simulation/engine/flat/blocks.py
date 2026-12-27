@@ -177,6 +177,7 @@ def describe_entry(entry: array, place) -> dict[str, object]:
     if event[at.EV_WHAT] == at.EVENT_BLOCKS:
         event[at.EV_CAUSER] = place(event[at.EV_CAUSER])
     known["E_EVENT"] = event[: at.EV_MEMBERS], [place(uid) for uid in members]
+    known["E_MODES"] = list(entry[at.E_MODES :][: entry[at.E_NMODES]])
     known["E_PICKS"] = list(entry[at.E_PICKS :][: entry[at.E_NPICKS]])
     chosen = entry[at.E_CHOSEN :][: 2 * entry[at.E_NCHOSEN]]
     known["E_CHOSEN"] = [(place(a), b) for a, b in zip(chosen[::2], chosen[1::2])]

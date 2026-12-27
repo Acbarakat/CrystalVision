@@ -60,7 +60,7 @@ cdef class Bridge:
     cpdef object begin(self, Game game)
     @cython.locals(codes=dict, known=dict, seen=dict, last=list, reverse=bint, n=int, i=int, step=int, viewer=int)
     cdef object write_cards(self, int* S, object zone, int which, int count, int start, int most)
-    @cython.locals(flags=int, keywords=dict, records=list, known=int, others=int)
+    @cython.locals(flags=int, keywords=dict, records=list, lost=dict, known=int, others=int)
     cdef int write_permanent(self, int* S, Permanent permanent, int f, object turn) except -1
     @cython.locals(permanent=Permanent, n=int, seat=int, z=int, p=int, f=int, _=int)
     cdef int write_references(self, int* S, GameState state) except -1
@@ -76,6 +76,9 @@ cdef class Bridge:
     cdef int read_permanent(self, int* S, Permanent permanent, int f) except -1
     @cython.locals(n=int, first=int, turn=int, i=int, f=int, permanent=Permanent, lists=tuple)
     cdef object read_notes(self, int* S, int* B)
+    cdef object read_log(self, int* S, int* B, GameState state)
+    @cython.locals(state=GameState, S=cython.p_int, B=cython.p_int)
+    cpdef object empty_log(self, Game game)
     @cython.locals(source=Permanent)
     cdef tuple watch(self, int* S, GameState state, int w)
     @cython.locals(permanent=Permanent, dealer=Permanent, n=int, first=int, i=int)
