@@ -6,20 +6,20 @@ to the original version (f987977). The one exception is opt-in:
 
 The target was a tenth of the time and a tenth of the memory. With the
 [compiled engine](#the-compiled-engine) and [games on the block](#games-on-the-block)
-searches and random games take far less than that. Snapshot games come close, the other
-games do not yet, and memory is far from it:
+every kind of game without a network takes a tenth of the time or less. Games with a
+network player do not, and memory is far from it:
 
-- searches are **52x to 54x faster**, random games **41x to 47x**, linear-Q snapshot
-  games **8.7x to 9.4x**, and rendered frames 13x;
+- searches are **44x to 54x faster**, random games **39x to 41x**, linear-Q snapshot
+  games **15x to 16x**, and rendered frames 13x;
+- command-line games are **47x** faster, recorded games **11x** and replays **10x**;
 - games with a network player are **2.4x** (raw network) and **2.3x** (guided
   search) faster one at a time, and **3.6x** and **5.0x** with batching;
-- command-line games are **6.1x** faster, recorded games **4.6x** and replays **4.1x**;
 - a process without torch needs **1.9x to 2.5x less memory**, a pool of 12
   workers **3.0x to 5.1x less**, and a game in progress **2.0x less**.
 
 The changes before the compiled engine (#129) made games 1.6x to 2.8x faster, the
 compiled engine and the smaller savings with it another 1.2x to 2.1x, and games on
-the block 9x to 10x for searches and random games and 3x for snapshot games, but only up
+the block 8x to 10x for searches and random games and 5x for snapshot games, but only up
 to 1.2x with a network player.
 [What is left](#what-is-left-on-the-way-to-10x) says what the rest would take.
 
@@ -32,9 +32,9 @@ cores in WSL, Python 3.12.3):
 - **before:** 24cd2ae, `main` just before the compiled engine;
 - **now:** the compiled engine, tuned build, before games moved to the block. What
   that adds is measured in the plan, for [phase 2](flat-state-plan.md#phase-2-result),
-  [phase 3](flat-state-plan.md#phase-3-result) and
-  [phase 4](flat-state-plan.md#phase-4-result). The numbers at the top include all of
-  it, except for frames, batching and pools.
+  [phase 3](flat-state-plan.md#phase-3-result), [phase 4](flat-state-plan.md#phase-4-result)
+  and [phase 5](flat-state-plan.md#phase-5-result). The numbers at the top include all of
+  it, except for batching and pools.
 
 Six processes ran at a time, each on a physical core of its own, with the
 versions mixed. Short games are medians of three runs. Single runs were within
@@ -96,8 +96,8 @@ the process has to itself.
 | 10 | 1025 | 1946 | 4440 | **4.3x** | 49 MB | 24 MB | 23 MB |
 | 100 | 949 | 2383 | 4693 | **4.9x** | 71 MB | 35 MB | 34 MB |
 
-On the block, 100 games make about 7,000 decisions per second. One game in progress
-takes 141 KB of Python memory instead of 285 KB (measured with 100 live games after
+On the block, 100 games make 6,000 to 7,000 decisions per second. One game in progress
+takes 142 KB of Python memory instead of 285 KB (measured with 100 live games after
 60 decisions each), but a new game takes 94 KB instead of 54 KB. Without the block
 these were 103 KB and 35 KB: a game now has its objects and its block. On the Python engine the numbers are 169 KB and
 78 KB, because every copy of a card in a deck has a larger attribute dictionary there.
@@ -422,19 +422,19 @@ Two limits remain for a server:
 
 ## What is left on the way to 10x
 
-Searches and random games are past it. For the others, the [plan](flat-state-plan.md)
-moves the rest of the game to the block:
+Every kind of game without a network is there. What remains:
 
-- **Snapshot players.** Moves only take a fifth of the time of their games. About 40%
-  goes to the features they compute and to the objects they compute them from. This is
-  phase 5.
-- **Recorded games, replays, the command line and the interface** play on objects,
-  because they call `Game.apply` themselves. This is phase 5 too.
+- **Recorded games and replays** are just there. Three quarters of their time goes to
+  the state digest after each step, a quarter to SHA-256 alone. Less would take another
+  format for new records.
+- **The interface** (`engine/ui.py`) plays on objects, because it calls `Game.apply`
+  itself. It waits for a human most of the time.
 - **Memory.** Python with numpy and the card database takes about 50 MB before
   the first game, so a tenth of the original 136 MB is out of reach for one
   process. Many games per process and forked workers share it: a live game adds
   about 0.14 MB, a worker 15 to 23 MB. A live game has its objects and its block
-  now. It gets much smaller only when the objects go.
+  now. It gets much smaller only when the objects go, which is phase 6 of the
+  [plan](flat-state-plan.md).
 - **torch.** One process with a network player spends nearly all its memory on
   it. Batching moves that to one process for all games.
 - **Fewer simulated decisions**, with shorter rollouts or a leaf evaluator. That

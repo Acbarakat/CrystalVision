@@ -11,9 +11,9 @@ the environment play on the block when the engine is compiled. The plain Python
 engine stays on its objects, because the block makes it slower. With
 [phase 3](#phase-3-result), agents and simulations choose, pay and play on the block
 too, and searches and random games pass 10x. With [phase 4](#phase-4-result), most card
-scripts run on the block: searches are more than 50x faster than the original, random
-games more than 40x and snapshot games about 9x. Next is phase 5, the loops of the
-players.
+scripts run on the block: searches are about 50x faster than the original and random
+games about 40x. With [phase 5](#phase-5-result), snapshot games, recorded games, replays
+and command-line games pass 10x too. Next is phase 6, memory and the server.
 
 ## Summary
 
@@ -590,18 +590,121 @@ bringing the objects up to date for them an eighth. That is phase 5. With decks 
 sets, 4% of the steps still go to the engine. Most of these come from cards that become
 Forwards, look at the top of the deck, or choose cards in the Break Zone.
 
+### Phase 5 result
+
+What surrounds the moves is on numbers now too. `rules.py` and `abilities.py` are
+unchanged.
+
+- **Features from the block.** `facts.py` reads the features of a position, and of every
+  legal action in it, from the block. Snapshot players and arms A2 and A3 value and play
+  their actions by number, so most actions of a game never become objects.
+- **Command-line games.** `engine/loop.py` plays a game between two agents on the block.
+  `simulate.py` and replays use it, and any other program can.
+- **Recorded games and replays.** A recorder notes the choices that the block makes, and
+  a replay feeds them back to it. Records are the same to the last byte.
+- **State digests.** A digest hashes a text of 17 KB. Only the zones, permanents and
+  fields that changed are written again.
+
+**Speed, compiled.** Time per game with tuned builds and a core for each process, on the
+same games. The times for `main` (phase 4) and now are medians, mostly of three
+to nine runs, of 750 random or snapshot games, 100 network, 10 ISMCTS10 and 5 other games.
+The last column comes from separate runs of the original and this version side by side.
+The times of the original for searches and network players are those of phase 4.
+
+| Players | Original | `main` | Now | Than `main` | Than the original |
+| --- | --- | --- | --- | --- | --- |
+| ISMCTS10 v snapshot | 19.7 s | 0.42 s | 0.42 s | same | 44x |
+| ISMCTS50 v snapshot | 101 s | 2.10 s | 2.03 s | same | 45x |
+| ISMCTS50, heuristic sub-decisions | 127 s | 2.45 s | 2.42 s | same | 46x |
+| ISMCTS50 v2, arm A2 | | 5.08 s | 3.71 s | **1.4x** | |
+| ISMCTS50 v2, arm A3 | | 1.61 s | 1.63 s | same | |
+| random v random | 127 ms | 3.0 ms | 3.0 ms | same | 41x |
+| random, heuristic sub-decisions | 134 ms | 3.1 ms | 3.0 ms | same | 39x |
+| snapshot v snapshot | 81.9 ms | 8.6 ms | 4.9 ms | **1.76x** | **16x** |
+| snapshot, heuristic sub-decisions | 80.4 ms | 8.6 ms | 5.2 ms | **1.65x** | **15x** |
+| network v snapshot | 207 ms | 97 ms | 99 ms | same | 2.4x |
+| guided ISMCTS50 v snapshot | 14.8 s | 6.12 s | 6.04 s | same | 2.3x |
+
+"Same" is a difference of at most 4%, which is less than that between two runs. Searches
+are as fast as on `main`, but next to the original they came out at 44x to 46x this time,
+not at the 52x to 54x of phase 4. That ratio depends on how busy the machine is.
+
+| Loop | Original | `main` | Now | Than `main` | Than the original |
+| --- | --- | --- | --- | --- | --- |
+| Command-line game, two `RandomAgent` seats | 113 ms | 23.1 ms | 2.4 ms | **9.5x** | **47x** |
+| The same game, recorded | 238 ms | 61.3 ms | 21.0 ms | **2.9x** | **11x** |
+| Verified replay of the record | 218 ms | 53.8 ms | 21.4 ms | **2.5x** | **10x** |
+| One pygame frame (`rgb_array`) | 149 ms | 13.2 ms | 11.9 ms | same | 13x |
+
+Every kind of game without a network is now at least 10x faster than the original.
+Snapshot games are where the plan expected them (10x to 20x), and command-line games are
+well past it (15x). Recorded games reach 11x and replays 10x, not the 15x of the plan. Three
+quarters of their time goes to state digests, one after each step. SHA-256 alone takes a
+quarter, and what it hashes cannot change without making old records unreadable. The
+objects have to follow the block for each digest too. Arm A2 gains because it values
+every position with features.
+
+**The plain Python engine** is as fast as on `main` in all of these games.
+
+**Memory** is what it was: a process needs 66 to 74 MB (**1.9x to 2.5x** less than
+the original) and a game in progress 142 KB (**2.0x** less). Objects and block still
+exist side by side. That is phase 6.
+
+**Exactness.**
+
+| Check | Size | Different |
+| --- | --- | --- |
+| Traced games against `main`, compiled engine | 950 games, 2,666 searches | **0** |
+| Traced games against `main`, Python engine, block off and on | 1,800 games, 2,180 searches | **0** |
+| Every move on the engine and on the block, new random and snapshot games | 745,137 moves | **0** |
+| The same for ISMCTS10 games, simulated moves included | 3,320,867 moves | **0** |
+| The same for random decks from all sets | 3,600 games, 387,308 moves | **0** |
+| The same for boards that suit each card with a script | 6,000 games, 106,102 moves | **0** |
+| Recorded games and replays, on the engine and on the block (new) | 1,200 games, 131,971 moves | **0** |
+| Records against `main`, compared byte by byte | 400 games | **0** |
+| Command-line runs against `main`: output and saved files | 90 seeds, 383 runs | **0** |
+
+All of them ran on the final version of the code. The full test suite passes on both
+engines. The shadow check has a new workload, `records`: games between random and heuristic
+agents that are recorded, replayed, and compared with the engine's own record.
+
+```bash
+python -m crystalvision.simulation.engine.flat.shadow --workloads records --games 100
+```
+
+**Bugs.** The checks of this phase found two small faults of phase 4, which are on `main`
+until this is merged. Both are fixed and have a test.
+
+- **Effects on a Forward that has left.** Cloud gives +1000 power to each Forward that
+  attacks. If the first member of a party was broken before that, the block did not
+  remember its bonus. The opponent can still block the rest of the party, and features
+  look at the power of that first member. So the value of the block was slightly wrong
+  for snapshot players and arms A2 and A3. It was found once in 3,000 new random games
+  and never in 3,000 snapshot games. The shadow check now compares everything about
+  permanents that have left, as long as a battle, the stack or an ability refers to them.
+- **Abilities that wait for a Forward to break** (Rygdea, Cid Raines) were lost if the
+  block then had to leave a choice to the engine. That only happens without the
+  `SeededSelectors` that all traced games and experiments use.
+
+#134 (2-077L stopped a game under heuristic targeting) is an older bug in `abilities.py`.
+It is fixed in a pull request of its own (#149).
+
+**What is left.** Speed is where the plan wanted it, except with a network player, where
+the network itself takes the time. Phase 6 is about memory and the server: a live game
+that needs no objects, and the old code that nothing uses any more.
+
 ### Other kinds of games
 
-| Kind | Before the rewrite | After the rewrite |
-| --- | --- | --- |
-| Recorded game | 4.0x | 16–29x (phase 3 writes the state digests in Cython) |
-| Verified replay | 3.8x | 15–27x |
-| Human game, command line | 5.7x | at least 15x for the engine's part |
-| Human game, pygame frame | 19x | same; drawing is the rest |
-| Network v snapshot, exact | 1.8x | **about 2.5x at most** |
-| Guided search v snapshot, exact | 2.1x | **about 3.3x at most** |
-| Network v snapshot, batched | 2.7x | about 10–16x |
-| Guided search v snapshot, batched | 5x | about 7.5–13x |
+| Kind | Before the rewrite | Planned | Now (phase 5) |
+| --- | --- | --- | --- |
+| Recorded game | 4.0x | 16–29x | **11x** |
+| Verified replay | 3.8x | 15–27x | **10x** |
+| Human game, command line | 5.7x | at least 15x for the engine's part | **47x** |
+| Human game, pygame frame | 19x | same; drawing is the rest | unchanged; 13x when measured again |
+| Network v snapshot, exact | 1.8x | **about 2.5x at most** | 2.4x |
+| Guided search v snapshot, exact | 2.1x | **about 3.3x at most** | 2.3x |
+| Network v snapshot, batched | 2.7x | about 10–16x | not measured again |
+| Guided search v snapshot, batched | 5x | about 7.5–13x | not measured again |
 
 The network alone takes 104 of 157 ms in a network game. Exact results need the
 same one-at-a-time calculation on the CPU, so the engine cannot help there.
@@ -612,16 +715,16 @@ output: 1 of 430 moves differed.
 
 | | Original | Today | After the rewrite |
 | --- | --- | --- | --- |
-| One live game | 285 KB | 141 KB | about 15–25 KB (**11–19x**) |
-| One process without a network | 132–181 MB | 67–73 MB | about 50–60 MB (**about 3x**) |
+| One live game | 285 KB | 142 KB | about 15–25 KB (**11–19x**) |
+| One process without a network | 132–181 MB | 66–74 MB | about 50–60 MB (**about 3x**) |
 | Extra worker in a pool (private) | 50–60 MB | 15–16 MB | about the same |
 
 - A live game keeps its objects next to the block until nothing needs them. Until
-  then it takes more, not less: it was 103 KB before phase 2. Of the 141 KB, the block,
+  then it takes more, not less: it was 103 KB before phase 2. Of the 142 KB, the block,
   the copy that says what has changed and the lists of actions take about 55, and
   script objects that wait for Lua's garbage collector 5 (37 before phase 4). The rest
   is the state, the cards of the decks, the log and the random generators. All of that
-  shrinks in phases 5 and 6.
+  shrinks in phase 6.
 - A process cannot get 10x smaller while it uses Python (11 MB), numpy (14 MB),
   gymnasium (11 MB) and the card database (5 MB). A server that skips numpy and
   gymnasium could save about 25 MB of that.
@@ -652,13 +755,13 @@ output: 1 of 430 moves differed.
 
 ## Games per server process
 
-| | Today (measured) | After the rewrite (estimate) |
-| --- | --- | --- |
-| Random decisions per second, one process | 2,819 | 8,000–16,000 |
-| Memory for 1,000 live games | about 100 MB | about 25 MB |
-| CPU for 1,000 human games, one decision per 5 s each | about 7% of a core | about 2% of a core |
-| One ISMCTS50 bot move | about 1 s | about 0.2–0.3 s |
-| Games per core against an ISMCTS50 bot that moves every 5 s | about 3–5 | about 10–20 |
+| | PR #131 | Now (phase 5) | After the rewrite (estimate) |
+| --- | --- | --- | --- |
+| Random decisions per second, one process | 2,819 | about 6,500 | 8,000–16,000 |
+| Memory for 1,000 live games | about 100 MB | about 140 MB | about 25 MB |
+| CPU for 1,000 human games, one decision per 5 s each | about 7% of a core | about 3% of a core | about 2% of a core |
+| One ISMCTS50 bot move, on average | about 1 s | about 0.07 s | about 0.2–0.3 s |
+| Games per core against an ISMCTS50 bot that moves every 5 s | about 3–5 | about 50 | about 10–20 |
 
 - **Human games:** plan for 1,000 per process. By CPU and memory 10,000 would
   fit after the rewrite, but then one crash ends more games. PR #131 can already
