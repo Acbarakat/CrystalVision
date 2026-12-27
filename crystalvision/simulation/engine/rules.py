@@ -61,6 +61,7 @@ from .abilities import (
     PendingAbility,
     PermanentRef,
     SummonCast,
+    TargetBudgetError,
     TargetSelector,
     NO_EXPIRY,
     ATTACK_LIMIT,
@@ -3777,6 +3778,8 @@ class Game:
                 pass
             except ActedFirst:
                 declaration = None
+            except TargetBudgetError:
+                raise
             except Exception:  # noqa: BLE001 - choose on resolution instead
                 return None
             if declaration is not None:
@@ -3889,6 +3892,8 @@ class Game:
                     declaration=declaration,
                     paid_power=paid_power,
                 )
+            except TargetBudgetError:
+                raise
             except Exception:  # noqa: BLE001 - choose on resolution instead
                 return None
             declaration.translate(originals)

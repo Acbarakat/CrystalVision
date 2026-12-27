@@ -8,6 +8,7 @@ without changing the event and stack interface.
 from __future__ import annotations
 
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Sequence, TypeAlias
@@ -443,6 +444,27 @@ def sequential_target_selection(
         chosen.append(picked)
         remaining.remove(picked)
     return tuple(chosen)
+
+
+class TargetBudgetError(Exception):
+    """A player who must not be asked again quietly went over a total cost limit.
+
+    Raised by a selector. It also stops a declaration, where other errors leave
+    the choice to resolution.
+    """
+
+
+#: Set while a multi-target selector is asked; read with :func:`target_budget`
+_TARGET_BUDGET: ContextVar = ContextVar("target_budget", default=None)
+
+
+def target_budget() -> int | None:
+    """The total cost that the targets being chosen may not exceed, or None.
+
+    For a multi-target selector that answers to a human or a model and so must
+    not go over it (2-077L). Any other selector may: it is then asked again.
+    """
+    return _TARGET_BUDGET.get()
 
 
 class EffectCancelled(Exception):
@@ -2066,17 +2088,21 @@ class LuaEffectContext:
                 self.game.ability_resolver.multi_target_selector
                 or sequential_target_selection
             )
-            selected = tuple(
-                chooser(
-                    self.game,
-                    self.controller,
-                    self.source_card,
-                    refs,
-                    min_count,
-                    max_count,
+            asking = _TARGET_BUDGET.set(None if budget is None else int(budget))
+            try:
+                selected = tuple(
+                    chooser(
+                        self.game,
+                        self.controller,
+                        self.source_card,
+                        refs,
+                        min_count,
+                        max_count,
+                    )
+                    or ()
                 )
-                or ()
-            )
+            finally:
+                _TARGET_BUDGET.reset(asking)
         if len(set(selected)) != len(selected):
             raise ValueError("Target selection must not repeat a target")
         if not min_count <= len(selected) <= max_count:
@@ -2091,9 +2117,8 @@ class LuaEffectContext:
             sum(self.game.resolve_permanent(ref).card.cost for ref in selected)
             > int(budget)
         ):
-            raise ValueError(
-                f"Chosen targets must have a total cost of {int(budget)} or less"
-            )
+            # A heuristic or scripted selector: ask again, one at a time.
+            selected = self._choose_within_budget(refs, int(budget), max_count)
         # Every chosen Character fires its "when chosen" auto-abilities.
         self._record_pick(selected, True)
         return selected
@@ -2103,12 +2128,14 @@ class LuaEffectContext:
     ) -> tuple[PermanentRef, ...]:
         """Sequential picks whose total printed cost stays within ``budget``.
 
-        Uses ``target_selector`` one pick at a time (``None`` stops), offering
-        only targets that still fit; the chooser may stop at any point.
+        Uses ``target_selector`` one pick at a time (``None`` stops), or
+        ``multi_target_selector`` for at most one, offering only targets that
+        still fit; the chooser may stop at any point.
         """
         chosen: list[PermanentRef] = []
         spent = 0
         selector = self.game.ability_resolver.target_selector
+        several = self.game.ability_resolver.multi_target_selector
         while len(chosen) < max_count:
             fitting = tuple(
                 ref
@@ -2118,7 +2145,12 @@ class LuaEffectContext:
             )
             if not fitting:
                 break
-            picked = selector(self.game, self.controller, self.source_card, fitting)
+            asked = (self.game, self.controller, self.source_card, fitting)
+            if several is None:
+                picked = selector(*asked)
+            else:
+                picks = several(*asked, 0, 1) or (None,)
+                picked = picks[0] if len(picks) == 1 else picks
             if picked is None:
                 break
             if picked not in fitting:

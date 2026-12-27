@@ -6,8 +6,17 @@ negative, timing, controller and boundary cases next to it.
 
 from __future__ import annotations
 
+import json
+
+import pytest
+
 from crystalvision.simulation.engine.abilities import LuaTarget, has_keyword
 from crystalvision.simulation.engine.actions import PlayCard
+from crystalvision.simulation.engine.ui import PygameUI
+from crystalvision.simulation.envs.pettingzoo import SeededSelectors
+from crystalvision.simulation.llm import LLMAgent
+from crystalvision.simulation.llm.agent import LLMTargetBudgetError
+from crystalvision.simulation.llm.backends import ScriptedChatModel
 from tests.opus2_support import (
     activate,
     activation,
@@ -424,17 +433,176 @@ def test_vincent_death_penalty_total_cost_seven():
     ) == ["A", "B"]
 
 
-def test_vincent_death_penalty_rejects_targets_over_seven():
-    import pytest
+def _death_penalty(selector, *theirs, mine=()):
+    """Who breaks when ``selector`` chooses for Death Penalty, and what it was asked."""
+    game = new_game()
+    put(game, 0, "2-077L", *mine)
+    cp_backups(game, 0, "Earth", 5)
+    game.state.players[0].hand = [card("2-077L")]
+    put(game, 1, *theirs)
+    asked = []
 
+    def asking(game, controller, source, refs, low, high):
+        asked.append((len(refs), low, high))
+        return selector(game, controller, source, refs, low, high)
+
+    game.ability_resolver.multi_target_selector = asking
+    activate(game, activation(game, "2-077L"))
+    broken = [card for p in game.state.players for card in p.break_zone]
+    return [c.name for c in broken if c.code != "2-077L"], asked
+
+
+def test_vincent_death_penalty_asks_again_over_seven():
+    """#134: no selector is told the limit. One that goes over it is asked again, for
+    one target at a time among those that still fit."""
+    four, five = vanilla("A", cost=4), vanilla("B", cost=5)
+    broken, asked = _death_penalty(pick_cards_named("A", "B"), four, five)
+    assert broken == ["A"]
+    assert asked == [(3, 0, 3), (3, 0, 1)]  # after A, nothing fits any more
+
+
+def test_vincent_death_penalty_asks_once_up_to_seven():
+    four, three = vanilla("A", cost=4), vanilla("B", cost=3)
+    broken, asked = _death_penalty(pick_cards_named("A", "B"), four, three)
+    assert broken == ["A", "B"]
+    assert asked == [(3, 0, 3)]
+
+
+def test_vincent_death_penalty_rejects_targets_over_seven():
+    def both(_game, _controller, _source, refs, _low, _high):
+        return refs[1:]
+
+    with pytest.raises(ValueError):
+        _death_penalty(both, vanilla("A", cost=4), vanilla("B", cost=4))
+
+
+def test_vincent_death_penalty_of_a_heuristic_player():
+    """#134: it takes the strongest opposing Forwards that fit, and none of its own."""
+    selectors = SeededSelectors(1, "heuristic")
+    broken, _asked = _death_penalty(
+        selectors.multi_target,
+        vanilla("Strong", cost=5, power=9000),
+        vanilla("Next", cost=4, power=8000),
+        vanilla("Weak", cost=2, power=3000),
+        mine=[vanilla("Own", cost=1, power=1000)],
+    )
+    assert broken == ["Strong", "Weak"]
+
+
+# #134: a human or a model that goes over the limit is told, not quietly re-asked
+def _death_penalty_game(*theirs):
+    """Player 0 can use Death Penalty against ``theirs``."""
     game = new_game()
     put(game, 0, "2-077L")
     cp_backups(game, 0, "Earth", 5)
     game.state.players[0].hand = [card("2-077L")]
-    put(game, 1, vanilla("A", cost=4), vanilla("B", cost=4))
-    game.ability_resolver.multi_target_selector = pick_cards_named("A", "B")
-    with pytest.raises(ValueError):
+    put(game, 1, *theirs)
+    return game
+
+
+def _broken(game):
+    return [card.name for card in game.state.players[1].break_zone]
+
+
+def _model(game, *replies, **options):
+    """Player 0 is an ``LLMAgent`` that answers ``replies``; its prompts."""
+    left = [json.dumps({"choice": reply}) for reply in replies]
+    prompts = []
+
+    def answer(messages, _schema):
+        prompts.append(messages[-1]["content"])
+        return left.pop(0)
+
+    agent = LLMAgent(ScriptedChatModel(answer), seed=1, tracer=False, **options)
+    agent.attach(game, 0)
+    return agent, prompts
+
+
+def test_death_penalty_of_a_model_over_seven_is_an_error():
+    """The options are Vincent, A, B: it takes A, then B."""
+    game = _death_penalty_game(vanilla("A", cost=4), vanilla("B", cost=5))
+    agent, prompts = _model(game, 1, 1)
+    with pytest.raises(LLMTargetBudgetError, match="total cost of 9, over the limit"):
         activate(game, activation(game, "2-077L"))
+    assert len(prompts) == 2  # not asked again, not even on resolution
+    assert "total cost of 7 or less" in prompts[0] and "| cost 4" in prompts[0]
+    assert agent.stats["invalid"] == agent.stats["failed"] == 1
+    assert "over the limit of 7" in agent.last_error
+    assert _broken(game) == []
+
+
+def test_death_penalty_of_a_model_up_to_seven():
+    game = _death_penalty_game(vanilla("A", cost=4), vanilla("B", cost=3))
+    agent, prompts = _model(game, 1, 1, 1)  # A, B, then "Done"
+    activate(game, activation(game, "2-077L"))
+    assert _broken(game) == ["A", "B"]
+    assert len(prompts) == 3 and agent.stats["invalid"] == 0
+
+
+def test_death_penalty_of_a_model_with_a_fallback_keeps_what_fits():
+    game = _death_penalty_game(vanilla("A", cost=4), vanilla("B", cost=5))
+    agent, prompts = _model(game, 1, 1, fallback=True)
+    activate(game, activation(game, "2-077L"))
+    assert _broken(game) == ["A"]
+    assert len(prompts) == 2
+    assert agent.stats["invalid"] == agent.stats["fallback"] == 1
+
+
+def _human(monkeypatch, game, *keys):
+    """A pygame UI for player 0 that gets ``keys``; what each target panel showed."""
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    ui = PygameUI(game, human_player=0, animations=False)
+    events = [
+        (
+            pygame.event.Event(pygame.QUIT)
+            if key == "quit"
+            else pygame.event.Event(pygame.KEYDOWN, key=getattr(pygame, f"K_{key}"))
+        )
+        for key in keys
+    ]
+    monkeypatch.setattr(ui.renderer.pygame.event, "wait", lambda: events.pop(0))
+    shown = []
+    draw = ui._draw_permanent_choice_panel
+
+    def panel(refs, selected, source, marked, done, error=None, costs=False):
+        shown.append((done, error, costs))
+        return draw(refs, selected, source, marked, done, error, costs)
+
+    monkeypatch.setattr(ui, "_draw_permanent_choice_panel", panel)
+    return ui, shown
+
+
+# Marks A and B, which are below Vincent in the list.
+MARK_BOTH = ("DOWN", "RETURN", "DOWN", "RETURN")
+OVER = "The chosen targets exceed the total cost of 7 (total 9). Choose again."
+
+
+@pytest.mark.parametrize("confirm", ["d", "ESCAPE"])
+def test_death_penalty_of_a_human_over_seven_chooses_again(monkeypatch, confirm):
+    game = _death_penalty_game(vanilla("A", cost=4), vanilla("B", cost=5))
+    # confirm: refused; unmark B; confirm
+    ui, shown = _human(monkeypatch, game, *MARK_BOTH, confirm, "RETURN", "d")
+    try:
+        activate(game, activation(game, "2-077L"))
+    finally:
+        ui.renderer.pygame.quit()
+    assert _broken(game) == ["A"]
+    assert shown[0] == ("Done (0 chosen; 0-3; total cost 0 of 7)", None, True)
+    assert shown[4] == ("Done (2 chosen; 0-3; total cost 9 of 7)", None, True)
+    assert shown[5] == ("Done (2 chosen; 0-3; total cost 9 of 7)", OVER, True)
+    assert shown[6] == ("Done (1 chosen; 0-3; total cost 4 of 7)", None, True)
+    assert len(shown) == 7  # the same panel: the engine did not ask again
+
+
+def test_death_penalty_of_a_human_who_closes_the_window(monkeypatch):
+    game = _death_penalty_game(vanilla("A", cost=4), vanilla("B", cost=5))
+    ui, _shown = _human(monkeypatch, game, *MARK_BOTH, "quit")
+    try:
+        activate(game, activation(game, "2-077L"))
+    finally:
+        ui.renderer.pygame.quit()
+    assert _broken(game) == []
 
 
 # ---------------------------------------------------------------- 2-078R Vincent

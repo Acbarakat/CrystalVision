@@ -23,6 +23,7 @@ from .abilities import (
     describe_activation,
     find_granted_ability,
     sequential_target_selection,
+    target_budget,
 )
 from .actions import (
     Action,
@@ -1411,6 +1412,8 @@ class PygameUI:
         source,
         marked: Sequence[PermanentRef] | None = None,
         done_label: str | None = None,
+        error: str | None = None,
+        costs: bool = False,
     ) -> list:
         pygame = self.renderer.pygame
         screen = self.renderer.inner.screen
@@ -1437,11 +1440,11 @@ class PygameUI:
             size=22,
         )
         self.renderer.inner.blit_text(
-            "Only legal targets are listed.",
+            error or "Only legal targets are listed.",
             x + 16,
             y + 38,
             size=15,
-            color=(220, 220, 215),
+            color=(255, 110, 90) if error else (220, 220, 215),
         )
         if printed:
             self.renderer.inner.blit_text(
@@ -1472,6 +1475,8 @@ class PygameUI:
                 f"P{reference.player + 1} {reference.zone} - {card.code} "
                 f"{card.name} - {card.card_type} - {state}"
             )
+            if costs:
+                label += f" - cost {card.cost}"
             if permanent.card.is_forward:
                 label += f" - power {self.game.power_of(permanent)}"
                 if permanent.damage:
@@ -1506,6 +1511,10 @@ class PygameUI:
         Enter/click toggles a target; the final "Done" row (or D) confirms
         once the count is legal. Escape/quit confirms the current marks
         topped up with the first unmarked legal targets to reach the minimum.
+
+        With a total cost limit (:func:`target_budget`), marks over it are not
+        confirmed: the panel says so and the human chooses again. Only closing
+        the window then chooses no target.
         """
         references = tuple(references)
         if not references or max_count <= 0:
@@ -1514,14 +1523,34 @@ class PygameUI:
         marked: list[PermanentRef] = []
         selected = 0
         done_index = len(references)
+        budget = target_budget()
+        error: str | None = None
+
+        def total() -> int:
+            return sum(self.game.resolve_permanent(r).card.cost for r in marked)
+
+        def over() -> bool:
+            return budget is not None and total() > budget
+
+        def confirm(result):
+            nonlocal error
+            if not over():
+                return result
+            error = (
+                f"The chosen targets exceed the total cost of {budget} "
+                f"(total {total()}). Choose again."
+            )
+            return None
 
         def fallback() -> tuple[PermanentRef, ...]:
             extra = [ref for ref in references if ref not in marked]
             return tuple(marked + extra[: max(0, min_count - len(marked))])
 
         def toggle(index: int) -> tuple[PermanentRef, ...] | None:
+            nonlocal error
             if index == done_index:
-                return tuple(marked) if len(marked) >= min_count else None
+                return confirm(tuple(marked)) if len(marked) >= min_count else None
+            error = None
             reference = references[index]
             if reference in marked:
                 marked.remove(reference)
@@ -1530,20 +1559,27 @@ class PygameUI:
             return None
 
         while True:
-            done_label = f"Done ({len(marked)} chosen; {min_count}-{max_count})"
+            cost = "" if budget is None else f"; total cost {total()} of {budget}"
+            done_label = f"Done ({len(marked)} chosen; {min_count}-{max_count}{cost})"
             self._draw()
             rows = self._draw_permanent_choice_panel(
-                references, selected, source, marked, done_label
+                references,
+                selected,
+                source,
+                marked,
+                done_label,
+                error,
+                costs=budget is not None,
             )
             pygame.display.flip()
             event = pygame.event.wait()
             result = None
             if event.type == pygame.QUIT:
-                return fallback()
+                return () if over() else fallback()
             if event.type == pygame.KEYDOWN:
                 if event.key in (pygame.K_ESCAPE, pygame.K_q):
-                    return fallback()
-                if event.key in (pygame.K_DOWN, pygame.K_s):
+                    result = confirm(fallback())
+                elif event.key in (pygame.K_DOWN, pygame.K_s):
                     selected = (selected + 1) % (done_index + 1)
                 elif event.key in (pygame.K_UP, pygame.K_w):
                     selected = (selected - 1) % (done_index + 1)
