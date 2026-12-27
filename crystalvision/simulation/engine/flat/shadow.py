@@ -50,7 +50,7 @@ from ..actions import Attack, Payment, PlayCard
 from ..agents import RandomAgent
 from ..cards import Card, load_card_database
 from ..clone import clone
-from ..digest import game_text
+from ..digest import game_text, permanent_text
 from ..heuristics import HeuristicPaymentAgent
 from ..replay import GameRecorder, Replay, state_digest
 from ..rules import Game, IllegalAction
@@ -148,6 +148,8 @@ class Shadow:
             found.append(f"log: {ours.state.log[-5:]} != {theirs.state.log[-5:]}")
         if _seen(ours) != _seen(theirs):
             found.append(f"seen cards: {_seen(ours)} != {_seen(theirs)}")
+        if _spoken_of(ours) != _spoken_of(theirs):
+            found.append(f"in play: {_spoken_of(ours)} != {_spoken_of(theirs)}")
         if not env.over and twin._actions != env._actions:  # else an old list
             found.append(f"legal actions: {twin._actions} != {env._actions}")
         player = twin._block_play
@@ -257,6 +259,20 @@ def _seen(game) -> list[tuple[int, ...]]:
         for zone in (player.deck, player.hand)
         for viewer in (0, 1)
     ]
+
+
+def _spoken_of(game) -> list[str]:
+    """All about the permanents of the battle and the sources on the stack. A digest has
+    only their cards, but effects can still change those that have left the field, and
+    players and abilities still read them."""
+    state = game.state
+    found = [state.attacker, state.blocker, *state.party]
+    found += [item.source for item in (*state.stack, *game.ability_resolver.stack)]
+    for item in state.stack:
+        found += item.targets
+    for _turn, target, _seat, source, _code in game.delayed_break_watches:
+        found += [target, source]
+    return [permanent_text(item) for item in found if isinstance(item, Permanent)]
 
 
 @contextmanager

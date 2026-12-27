@@ -11,7 +11,13 @@ pytest.importorskip("lupa")
 
 from crystalvision.simulation.engine import digest, loop  # noqa: E402
 from crystalvision.simulation.engine.abilities import ActivateAbility  # noqa: E402
-from crystalvision.simulation.engine.actions import EndTurn, PlayCard  # noqa: E402
+from crystalvision.simulation.engine.actions import (  # noqa: E402
+    Block,
+    EndTurn,
+    PartyAttack,
+    Pass,
+    PlayCard,
+)
 from crystalvision.simulation.engine.agents import RandomAgent  # noqa: E402
 from crystalvision.simulation.engine.cards import load_card_database  # noqa: E402
 from crystalvision.simulation.engine.clone import clone  # noqa: E402
@@ -297,6 +303,49 @@ def test_a_choice_inside_an_effect_is_left_to_the_engine_with_the_effect():
             game.apply(action)
         assert knight.dull
         ends.append((state_digest(game), game.state.log))
+    assert ends[0] == ends[1]
+
+
+def test_an_attacker_that_left_still_gets_what_effects_do_to_it(off):
+    """Cloud gives +1000 to each member of a party, but Tifa breaks the first before
+    that. The opponent can block the others, and still looks at the power of the first.
+    """
+    cards, ends = load_card_database(), []
+    for on_block in (True, False):
+        if not on_block:
+            off()
+        env = shadow.any_env(6)
+        env.selectors.seat_modes = ("deterministic", "deterministic")
+        state = env.game.state
+        me, other = env.decision_player, 1 - env.decision_player
+        for player in state.players:
+            player.forwards[:] = player.hand[:] = []
+        squire, tifa, cloud, red = [
+            Permanent(cards.get(code), entered_turn=0)
+            for code in ("1-025C", "1-189S", "1-187S", "1-191S")
+        ]
+        state.players[me].forwards[:] = [squire, tifa, cloud]
+        state.players[other].forwards.append(red)
+        state.players[me].hand[:] = [copy.copy(tifa.card) for _ in range(2)]
+        state.turn = 3  # nobody attacks in the first
+        env._actions = env.game.legal_actions()
+        env.play_trusted()
+        env.advance(env.legal_actions.index(PartyAttack((0, 1))))
+        kinds = [type(action) for action in env.legal_actions]
+        env.advance(kinds.index(ActivateAbility))
+        while env.decision_player == me:
+            env.advance(env.legal_actions.index(Pass()))
+        assert env.legal_actions == [Block(0), Pass()]
+        assert (env._block_play is not None) == on_block
+        phis = decision_phis(env, other).tobytes()
+        state = env.game.state
+        assert [each.card.code for each in state.players[me].forwards] == [
+            "1-189S",
+            "1-187S",
+        ]
+        assert state.attacker.card.code == "1-025C"
+        assert state.attacker.power_bonus == 1000
+        ends.append((phis, digest.permanent_text(state.attacker)))
     assert ends[0] == ends[1]
 
 

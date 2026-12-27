@@ -1095,17 +1095,16 @@ def deal(S, T, R, f, amount):
 def change(S, T, R, op, uid, x):
     """What an effect does to one permanent."""
     r = R[0]
-    f, by, seat = find(S, uid), R[r + E_CARD], R[r + E_SEAT]
+    f, by, seat, gone = find(S, uid), R[r + E_CARD], R[r + E_SEAT], False
     if not f:
-        # It has left the field. Only the log would tell what an effect did to it.
+        # It has left the field, but effects still change it, and an attacker or the
+        # source of an ability is still looked at.
         if op == V_DESTROY or op >= V_PUT_IN_BREAK or op == V_RETURN:
             return 0
-        g = last_known(S, uid)
-        if not g or op == V_DAMAGE or op == V_ONCE:
+        f, gone = last_known(S, uid), True
+        if not f or op == V_DAMAGE or op == V_ONCE:
             stop(R, LEFT_LIMIT)
             return 0
-        say_change(S, op, by, S[g + F_CARD] & CARD, x)
-        return 0
     card = S[f + F_CARD] & CARD
     if op == V_DAMAGE:
         deal(S, T, R, f, x)
@@ -1127,7 +1126,7 @@ def change(S, T, R, op, uid, x):
         S[f + F_SHIELD] = S[S_TURN]
         note(S, NOTE_SHIELD, f, by, seat, 0)
     elif op == V_DULL:
-        if kept_from(S, T, R, f, NOT_DULLED):
+        if not gone and kept_from(S, T, R, f, NOT_DULLED):
             tell(S, SAYS_NOT_DULLED, by, card, 0, 0)
             return 0
         S[f + F_FLAGS] |= DULL

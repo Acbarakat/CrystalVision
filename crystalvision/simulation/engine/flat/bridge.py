@@ -506,9 +506,11 @@ class Bridge:
             watches = game.delayed_break_watches = []
             for i in range(n):
                 watches.append(self.watch(S, state, S_WATCHES + i * WATCH_SIZE))
-        for i in range(S[S_NGONE] - S[S_TAKEN]):
-            f = S_GONE + (S[S_TAKEN] + i) % GONE_MAX * F_SIZE
-            self.read_permanent(S, self.permanents[S[f + F_UID]], f)
+        n = S[S_NGONE]
+        for i in range(max(n - GONE_MAX, 0), n):
+            f = S_GONE + i % GONE_MAX * F_SIZE
+            if i >= S[S_TAKEN] or not equal(S, B, f, F_SIZE):  # changed after it left
+                self.read_permanent(S, self.permanents[S[f + F_UID]], f)
         S[S_TAKEN] = S[S_NGONE]
         for seat in range(2):
             player: PlayerState = state.players[seat]
