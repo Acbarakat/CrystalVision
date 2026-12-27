@@ -243,6 +243,8 @@ class ISMCTSPolicy:
             SeededSelectors.from_spec(None, sim_sub_decisions)  # validates
         self.sim_sub_decisions = sim_sub_decisions
         self.last_root: dict | None = None
+        # Copies whose simulation is over and that can be the next one.
+        self._copies: list = []
         self.stats = {
             "decisions": 0,
             "searches": 0,
@@ -273,7 +275,10 @@ class ISMCTSPolicy:
 
     def choose_index(self, env, seat: int) -> int:
         with fewer_gc_passes():
-            index = self._search(env, seat)
+            try:
+                index = self._search(env, seat)
+            finally:
+                self._end_search()
         choice = card_choice(env, env.look_at_actions()[index])
         if choice is not None:
             counts = self.card_log[choice[0]]
@@ -337,27 +342,43 @@ class ISMCTSPolicy:
 
     # ------------------------------------------------------------------
     def _simulation_env(self, env, observer: int, rng: random.Random):
-        sim = env.copy_to_simulate()
+        sim = self._copies.pop() if self._copies else None
+        again = sim is not None and sim.start_again(env)
+        if not again:
+            sim = env.copy_to_simulate()
         kept = sim.redeal(observer, rng, self.reveal_mode)
         if kept is None:
             kept = determinize(sim.game, observer, rng, self.reveal_mode)
         self.stats["known_opponent_cards_kept"] += kept
-        numbers = random.Random(rng.getrandbits(64))
+        game_seed = rng.getrandbits(64)
         payment_seed = rng.getrandbits(64)
         selectors, others = sim.selectors, None
-        if self.sim_sub_decisions is not None:
+        if self.sim_sub_decisions is not None and not again:
             selectors = others = SeededSelectors.from_spec(
                 rng.getrandbits(64), self.sim_sub_decisions
             )
-        elif selectors is not None and selectors.needs_reseed:
+        elif self.sim_sub_decisions is not None or (
+            selectors is not None and selectors.needs_reseed
+        ):
             selectors.reseed(rng.getrandbits(64))
         agent = (
             RandomAgent(payment_seed)
             if selectors is None
             else selectors.make_payment_agent(payment_seed)
         )
-        sim.choose_with(numbers, others, agent)
+        sim.choose_with(game_seed, others, agent)
         return sim
+
+    def _end_simulation(self, sim) -> None:
+        if sim.has_no_objects():
+            self._copies.append(sim)
+        else:
+            sim.discard()
+
+    def _end_search(self) -> None:
+        """Copies are only good for one position."""
+        while self._copies:
+            self._copies.pop().discard()
 
     def _iterate(self, env, observer: int, root: Node) -> None:
         rng = random.Random(self.rng.getrandbits(64))
@@ -406,7 +427,7 @@ class ISMCTSPolicy:
         for visited, seat in path:
             visited.visits += 1
             visited.reward += outcome if seat == 0 else 1.0 - outcome
-        sim.discard()
+        self._end_simulation(sim)
 
     def _rollout(self, sim, rng: random.Random, steps: int) -> tuple[int, float]:
         """Play the simulation out; ``(steps, reward of seat 0)``.

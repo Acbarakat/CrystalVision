@@ -1,11 +1,13 @@
 # cython: language_level=3, boundscheck=False, wraparound=False, cdivision=True
 # cython: initializedcheck=False, nonecheck=False
-"""The distillation network (``network.DistillNet``) for one position, bit for bit.
+"""The distillation network (``network.DistillNet``), bit for bit as for one position.
 
 torch needs about 2.3 ms for a position with 16 tokens, and nearly all of that goes into
 starting its 100 or so small operations. The arithmetic itself takes about 0.1 ms. This
 module does the same arithmetic in the same order, so every bit of the result is the
 same. ``inference.py`` checks that against the installed torch before it uses this.
+Several positions can go through it side by side. Torch would pad them to one size, and
+so change the last bits; here each has its own products.
 
 A sum of floats depends on the order of its additions. What torch 2.x does with one
 thread on a CPU with AVX2 (MKL for products, oneDNN for GELU, SLEEF for ``exp``):
@@ -82,6 +84,8 @@ cdef enum:
     WIDE = 256  # numbers per token inside of a feed-forward layer
     STATE = 8  # tokens before the entities: the scalars and seven zones
     ROWS = 55  # tokens, or actions, that a product can have
+    MANY = 8  # positions side by side: what they need at a time fits in the L2 cache
+    MOST = 440  # MANY * ROWS
     # The step of a ``range`` has to be the number itself
     LANES = 8
     PANEL = 16
@@ -96,7 +100,7 @@ cdef float* room_for(size_t count) except NULL:
     return <float*> found
 
 
-cdef float ZEROS[4 * D]
+cdef float ZEROS[CHAIN]
 memset(ZEROS, 0, sizeof(ZEROS))
 
 
@@ -293,57 +297,87 @@ cdef inline void _loose(
         _finish(a2, a3, c[1], out[1])
 
 
-cdef void _product(
-    int rows,
+cdef struct Rows:
+    # Rows to multiply, of one or more matrices, and where the results go. Which sums a
+    # row has depends on its place in its matrix (``_put``) and on nothing else, so rows
+    # of different matrices can share a block.
+    int chained, paired, loose
+    In x[3 * MOST]
+    float* out[3 * MOST]
+
+
+cdef inline void _put(Rows* rows, int row, int of, In x, float* out) noexcept nogil:
+    """Add row number ``row`` of a matrix with ``of`` rows, which has at least two."""
+    cdef int left = of % 6, i
+    if left > 3 or row < of - left:
+        i = rows.chained
+        rows.chained += 1
+    elif left == 3:
+        i = MOST + rows.paired
+        rows.paired += 1
+    else:
+        i = 2 * MOST + rows.loose
+        rows.loose += 1
+    rows.x[i], rows.out[i] = x, out
+
+
+cdef inline void _empty(Rows* rows) noexcept nogil:
+    rows.chained = rows.paired = rows.loose = 0
+
+
+cdef void _products(
+    Rows* rows,
     int places,
     int columns,
-    In x,
-    long x_step,  # from one row to the next
     In w,
     long panel,  # from one PANEL of columns to the next
     long step,  # from one place to the next
     In bias,  # NULL for none
-    float* out,  # a row needs room for whole panels
-    long out_step,
 ) noexcept nogil:
-    """``out = bias + x @ w``"""
+    """``out = bias + x @ w`` for each of ``rows``; ``out`` needs room for whole panels.
+    All rows meet a panel of ``w`` before the next one: to load it takes about as long as
+    to multiply it with ten rows."""
     cdef In xs[6]
     cdef In cs[6]
     cdef float* outs[6]
     cdef float nowhere[PANEL]
     cdef In b
-    cdef int first, part, i, j, r, some
+    cdef int first, part, i, j, r, some, at, kind, count, most
     for first in range(0, places, 256):
         part = min(CHAIN, places - first)
         for j in range(0, columns, 16):
             b = w + (j // PANEL) * panel + first * step
-            i = 0
-            while i < rows:
-                some = min(6, rows - i)
-                for r in range(6):
-                    if r < some:
-                        xs[r] = x + (i + r) * x_step + first
-                        outs[r] = out + (i + r) * out_step + j
-                        cs[r] = outs[r] if first else bias + j if bias != NULL else ZEROS
+            for kind in range(3):
+                most = 6 if kind == 0 else 3 if kind == 1 else 2
+                count = rows.chained if kind == 0 else rows.paired if kind == 1 else rows.loose
+                at = kind * MOST
+                while count > 0:
+                    some = min(most, count)
+                    for r in range(6):
+                        if r < some:
+                            xs[r] = rows.x[at + r] + first
+                            outs[r] = rows.out[at + r] + j
+                            cs[r] = outs[r] if first else bias + j if bias != NULL else ZEROS
+                        else:
+                            xs[r], outs[r], cs[r] = ZEROS, nowhere, ZEROS
+                    if kind == 1:
+                        _pairs(part, xs, b, step, cs, outs)
+                    elif kind == 2 and some == 2:
+                        _loose(2, part, xs, b, step, cs, outs)
+                    elif kind == 2:
+                        _loose(1, part, xs, b, step, cs, outs)
+                    elif columns - j <= LANES:
+                        _narrow(part, xs, b, step, cs, outs)
+                    elif some == 6 and at == 0 and step == PANEL:
+                        _chain(6, part, xs, b, step, cs, outs, b + panel)
+                    elif some == 6:
+                        _chain(6, part, xs, b, step, cs, outs, NULL)
+                    elif some == 5:
+                        _chain(5, part, xs, b, step, cs, outs, NULL)
                     else:
-                        xs[r], outs[r], cs[r] = ZEROS, nowhere, ZEROS
-                if some > 3 and columns - j <= LANES:
-                    _narrow(part, xs, b, step, cs, outs)
-                elif some == 6 and i == 0 and step == PANEL:
-                    _chain(6, part, xs, b, step, cs, outs, b + panel)
-                elif some == 6:
-                    _chain(6, part, xs, b, step, cs, outs, NULL)
-                elif some == 5:
-                    _chain(5, part, xs, b, step, cs, outs, NULL)
-                elif some == 4:
-                    _chain(4, part, xs, b, step, cs, outs, NULL)
-                elif some == 3:
-                    _pairs(part, xs, b, step, cs, outs)
-                elif some == 2:
-                    _loose(2, part, xs, b, step, cs, outs)
-                else:
-                    _loose(1, part, xs, b, step, cs, outs)
-                i += some
+                        _chain(4, part, xs, b, step, cs, outs, NULL)
+                    at += some
+                    count -= some
 
 
 cdef inline float _sum(__m256 a) noexcept nogil:
@@ -491,9 +525,12 @@ cdef float _sigmoid(float x) noexcept nogil:
 # ----------------------------------------------------------------------
 # Layers
 # ----------------------------------------------------------------------
+cdef int EACH[ROWS]
 cdef float SHARES[VECTORS]  # 1, 1/2, 1/3...
 cdef float WEIGHTS[LANES]  # what a lane counts after those before it
 cdef int _i
+for _i in range(ROWS):
+    EACH[_i] = _i
 for _i in range(VECTORS):
     SHARES[_i] = <float> 1 / <float> (_i + 1)
 for _i in range(LANES):
@@ -547,12 +584,21 @@ cdef void _layer_norm(In x, In gamma, In beta, float eps, float* out, int rows) 
             out += D
 
 
-cdef void _attend(int tokens, bint padded, In qkv, float* out, float* room) noexcept nogil:
-    """One head: ``softmax(q @ k / sqrt(HEAD)) @ v``. ``padded``: nobody looks at the
-    last token."""
+cdef void _attend(
+    int tokens,
+    bint padded,
+    int count,
+    const int* which,
+    In qkv,
+    float* out,
+    float* room,
+    Rows* rows,
+) noexcept nogil:
+    """One head: ``softmax(q @ k / sqrt(HEAD)) @ v`` for ``count`` of the tokens.
+    ``padded``: nobody looks at the last token."""
     cdef int i, j, k, wide = (tokens + PANEL - 1) // PANEL * PANEL
     cdef In key = qkv + D
-    cdef float* keys = room + tokens * wide
+    cdef float* keys = room + count * wide
     cdef __m256 scale = _mm256_set1_ps(5.656854249492381)
     if tokens % PANEL:
         memset(keys + (wide - PANEL) * HEAD, 0, PANEL * HEAD * sizeof(float))
@@ -560,14 +606,19 @@ cdef void _attend(int tokens, bint padded, In qkv, float* out, float* room) noex
         for k in range(HEAD):
             keys[(j // PANEL * HEAD + k) * PANEL + j % PANEL] = key[k]
         key += 3 * D
-    _product(tokens, HEAD, tokens, qkv, 3 * D, keys, PANEL * HEAD, PANEL, NULL, room, wide)
-    for i in range(tokens):
+    _empty(rows)
+    for i in range(count):
+        _put(rows, which[i], tokens, qkv + which[i] * 3 * D, room + i * wide)
+    _products(rows, HEAD, tokens, keys, PANEL * HEAD, PANEL, NULL)
+    _empty(rows)
+    for i in range(count):
         for j in range(i * wide, i * wide + tokens, 8):
             _mm256_storeu_ps(room + j, _mm256_div_ps(_mm256_loadu_ps(room + j), scale))
         if padded:
             room[i * wide + tokens - 1] = -1e9
         _softmax(room + i * wide, tokens)
-    _product(tokens, tokens, HEAD, room, wide, qkv + 2 * D, PANEL, 3 * D, NULL, out, D)
+        _put(rows, which[i], tokens, room + i * wide, out + i * D)
+    _products(rows, tokens, HEAD, qkv + 2 * D, PANEL, 3 * D, NULL)
 
 
 cdef class Linear:
@@ -600,14 +651,28 @@ cdef class Linear:
         free(self.rows)
         free(self.bias)
 
-    cdef void go(self, In x, int rows, float* out, long out_step) noexcept nogil:
+    cdef void go(self, In x, int count, float* out, long out_step, Rows* rows) noexcept nogil:
+        """A matrix with ``count`` rows"""
+        cdef int i
+        _empty(rows)
+        self.put(x, count, out, out_step, rows)
+        self.multiply(rows, 0, self.columns)
+
+    cdef void put(self, In x, int count, float* out, long out_step, Rows* rows) noexcept nogil:
+        """The same, but what is not done yet when this returns waits in ``rows``."""
         cdef int i, n = self.places
-        if rows == 1 or self.columns == 1:
-            for i in range(rows):
+        for i in range(count):
+            if count == 1 or self.columns == 1:
                 _dots(n, self.columns, x + i * n, self.rows, self.bias, out + i * out_step)
-        else:
-            _product(
-                rows, n, self.columns, x, n, self.panels, PANEL * n, PANEL, self.bias, out, out_step
+            else:
+                _put(rows, i, count, x + i * n, out + i * out_step)
+
+    cdef void multiply(self, Rows* rows, int first, int columns) noexcept nogil:
+        """The columns from ``first`` on"""
+        cdef int n = self.places
+        if rows.chained + rows.paired + rows.loose:
+            _products(
+                rows, n, columns, self.panels + first * n, PANEL * n, PANEL, self.bias + first
             )
 
 
@@ -626,6 +691,23 @@ cdef class Norm:
         _layer_norm(x, self.gamma, self.beta, 1e-5, out, rows)
 
 
+cdef struct Batch:
+    # Positions that go through the network side by side
+    int count
+    int tokens[MANY]
+    int actions[MANY]
+    bint padded[MANY]
+    int used[MANY]  # how many tokens the heads look at
+    int which[MANY][ROWS]  # which these are
+    int place[MANY][ROWS]  # token -> its place among them
+    float* x[MANY]  # the tokens
+    float* a[MANY]  # and other numbers of each of them, or of the actions
+    float* b[MANY]  # up to four times as many
+    float* acts[MANY]  # what is known of the actions themselves
+    short* about[MANY]  # their entities, and then the targets
+    Rows rows
+
+
 cdef class Block:
     """One layer of the transformer."""
 
@@ -638,21 +720,91 @@ cdef class Block:
         self.widen = _linear(weights, name + "ff.0")
         self.narrow = _linear(weights, name + "ff.2")
 
-    cdef void go(
-        self, float* x, int tokens, bint padded, float* a, float* b, float* room
+    cdef void go(self, Batch* these, bint last, float* room) noexcept nogil:
+        """``last``: the results are only for the tokens that are used, which come to the
+        front. They look at all of the tokens, but nobody looks at the others."""
+        cdef int i, r, head, tokens, count
+        cdef int counts[MANY]
+        cdef const int* which[MANY]
+        cdef float* x
+        cdef float* a
+        cdef float* b
+        cdef Rows* rows = &these.rows
+        for i in range(these.count):
+            if last:
+                counts[i], which[i] = these.used[i], these.which[i]
+            else:
+                counts[i], which[i] = these.tokens[i], EACH
+        # Queries, keys and values
+        _empty(rows)
+        for i in range(these.count):
+            tokens, a, b = these.tokens[i], these.a[i], these.b[i]
+            self.before.go(these.x[i], tokens, a)
+            for r in range(tokens):
+                _put(rows, r, tokens, a + r * D, b + r * 3 * D + (D if last else 0))
+        self.qkv.multiply(rows, D if last else 0, 2 * D if last else 3 * D)
+        if last:
+            _empty(rows)
+            for i in range(these.count):
+                for r in range(counts[i]):
+                    _put(
+                        rows,
+                        which[i][r],
+                        these.tokens[i],
+                        these.a[i] + which[i][r] * D,
+                        these.b[i] + which[i][r] * 3 * D,
+                    )
+            self.qkv.multiply(rows, 0, D)
+        for i in range(these.count):
+            tokens, a, b = these.tokens[i], these.a[i], these.b[i]
+            for head in range(HEADS):
+                _attend(
+                    tokens,
+                    these.padded[i],
+                    counts[i],
+                    which[i],
+                    b + HEAD * head,
+                    a + HEAD * head,
+                    room,
+                    rows,
+                )
+        _empty(rows)
+        for i in range(these.count):
+            self.put(these, i, counts[i], which[i], these.a[i], D, these.b[i], D)
+        self.mix.multiply(rows, 0, D)
+        _empty(rows)
+        for i in range(these.count):
+            count, x = counts[i], these.x[i]
+            for r in range(count):
+                if which[i][r] != r:
+                    memcpy(x + r * D, x + which[i][r] * D, D * sizeof(float))
+            _add(x, these.b[i], count * D)
+            self.between.go(x, count, these.a[i])
+            self.put(these, i, count, which[i], these.a[i], D, these.b[i], WIDE)
+        self.widen.multiply(rows, 0, WIDE)
+        _empty(rows)
+        for i in range(these.count):
+            _gelu(these.b[i], counts[i] * WIDE)
+            self.put(these, i, counts[i], which[i], these.b[i], WIDE, these.a[i], D)
+        self.narrow.multiply(rows, 0, D)
+        for i in range(these.count):
+            _add(these.x[i], these.a[i], counts[i] * D)
+
+    cdef void put(
+        self,
+        Batch* these,
+        int i,
+        int count,
+        const int* which,
+        In x,
+        int x_step,
+        float* out,
+        int out_step,
     ) noexcept nogil:
-        cdef int head
-        self.before.go(x, tokens, a)
-        self.qkv.go(a, tokens, b, 3 * D)
-        for head in range(HEADS):
-            _attend(tokens, padded, b + HEAD * head, a + HEAD * head, room)
-        self.mix.go(a, tokens, b, D)
-        _add(x, b, tokens * D)
-        self.between.go(x, tokens, a)
-        self.widen.go(a, tokens, b, WIDE)
-        _gelu(b, tokens * WIDE)
-        self.narrow.go(b, tokens, a, D)
-        _add(x, a, tokens * D)
+        """Rows of position ``i``: these tokens, one after the other"""
+        cdef int r
+        for r in range(count):
+            _put(&these.rows, which[r], these.tokens[i], x + r * x_step, out + r * out_step)
 
 
 def _linear(weights: dict, name: str) -> Linear:
@@ -671,6 +823,8 @@ cdef class Network:
     cdef list blocks
     cdef float[:, ::1] zone, pool_token, act_type
     cdef float* room
+    cdef Batch these
+    cdef short about[MANY][2 * ROWS]
     cdef int cards, dyns, pools, scalars, feats
 
     def __cinit__(self, weights: dict):
@@ -686,36 +840,85 @@ cdef class Network:
         self.act_type = np.array(weights["act_type_emb.weight"], np.float32)
         layers = len([name for name in weights if name.endswith(".qkv.weight")])
         self.blocks = [Block(weights, f"blocks.{i}.") for i in range(layers)]
-        # Tokens, two times three numbers for each of theirs, attention, and cards
-        self.room = room_for(ROWS * (1 + 4 + 4 + 2) * D)
+        # For each position: ``Batch``, and then the attention of one
+        self.room = room_for((MANY * (1 + 1 + 4 + 1) + 2) * ROWS * D)
 
     def __dealloc__(self):
         free(self.room)
 
-    def evaluate(
-        self,
-        const float[:, ::1] table,  # the features of cards
-        const int[::1] rows,  # which of them the entities are
-        const signed char[::1] zones,
-        const float[:, ::1] dyn,
-        const float[:, ::1] pools,
-        const float[::1] scalars,
-        const signed char[::1] act_type,
-        const short[::1] act_src,
-        const short[::1] act_tgt,
-        const float[:, ::1] act_feats,
-    ):
-        """``(logits, P(win))`` of one position (``encoder.py``) that :func:`fits`."""
-        cdef int entities = rows.shape[0], actions = act_type.shape[0], i, k, n
-        # Without entities, torch gets one that is masked.
-        cdef int tokens = STATE + max(entities, 1)
-        cdef float* x = self.room
-        cdef float* a = x + ROWS * D
-        cdef float* b = a + ROWS * 4 * D
-        cdef float* room = b + ROWS * 4 * D
-        cdef float* y
+    def evaluate(self, *position):
+        """``(logits, P(win))`` of one position (``encoder.py``) that :func:`fits`: the
+        features of cards, which of them the entities are, and ``encoder.ARRAY_KEYS``."""
+        return self.evaluate_many(position[0], [position[1:]])[0]
+
+    def evaluate_many(self, const float[:, ::1] table, list positions):
+        """The same for each of ``positions``, which have all but the first. It is faster
+        than one after the other, and every bit is the same."""
+        cdef int first
+        found = []
+        for first in range(0, len(positions), 8):
+            self._go(table, positions[first : first + MANY], found)
+        return found
+
+    cdef int _go(self, const float[:, ::1] table, list positions, list found) except -1:
+        cdef Batch* these = &self.these
+        cdef Rows* rows = &these.rows
+        cdef float* room = self.room
         cdef float value[PANEL]
+        cdef float[::1] out
         cdef Block block
+        cdef int i, n, layer
+        these.count = len(positions)
+        for i in range(these.count):
+            these.x[i], these.about[i] = room, self.about[i]
+            room += self._read(these, i, table, positions[i])
+        for layer in range(len(self.blocks)):
+            block = self.blocks[layer]
+            block.go(these, layer == len(self.blocks) - 1, room)
+        _empty(rows)
+        for i in range(these.count):
+            self.last.go(these.x[i], these.used[i], these.a[i])
+            self._gather(these, i)
+            self.act_in.put(these.b[i], these.actions[i], these.x[i], D, rows)
+        self.act_in.multiply(rows, 0, D)
+        _empty(rows)
+        for i in range(these.count):
+            _gelu(these.x[i], these.actions[i] * D)
+            self.act_mid.put(these.x[i], these.actions[i], these.b[i], D, rows)
+        self.act_mid.multiply(rows, 0, D)
+        for i in range(these.count):
+            n = these.actions[i]
+            _gelu(these.b[i], n * D)
+            logits = np.empty(n, np.float32)
+            out = logits
+            self.act_out.go(these.b[i], n, &out[0], 1, rows)
+            self.value_in.go(these.a[i], 1, these.x[i], D, rows)
+            _gelu(these.x[i], D)
+            self.value_out.go(these.x[i], 1, value, 1, rows)
+            found.append((logits, <double> _sigmoid(value[0])))
+        return 0
+
+    cdef long _read(
+        self, Batch* these, int which, const float[:, ::1] table, tuple position
+    ) except -1:
+        """The tokens of a position, and how much room it needs from ``x`` on."""
+        cdef const int[::1] rows = position[0]
+        cdef const signed char[::1] zones = position[1]
+        cdef const float[:, ::1] dyn = position[2]
+        cdef const float[:, ::1] pools = position[3]
+        cdef const float[::1] scalars = position[4]
+        cdef const signed char[::1] act_type = position[5]
+        cdef const short[::1] act_src = position[6]
+        cdef const short[::1] act_tgt = position[7]
+        cdef const float[:, ::1] act_feats = position[8]
+        cdef int entities = rows.shape[0], actions = act_type.shape[0], i, n
+        # Without entities, torch gets one that is masked.
+        cdef int tokens = STATE + max(entities, 1), most = max(tokens, actions)
+        cdef float* x = these.x[which]
+        cdef float* a = x + most * D
+        cdef float* b = a + most * D
+        cdef float* acts = b + most * 4 * D
+        cdef float* y
         if not fits(entities, actions):
             raise ValueError(f"{entities} entities and {actions} actions do not fit")
         if not (
@@ -739,48 +942,64 @@ cdef class Network:
                 and act_tgt[i] < entities
             ):
                 raise IndexError("no such type of action, or entity")
-        # Tokens
+            these.about[which][i] = act_src[i]
+            these.about[which][ROWS + i] = act_tgt[i]
         n = self.card.places
         for i in range(entities):
             memcpy(b + i * n, &table[rows[i], 0], n * sizeof(float))
-        self.scalar.go(&scalars[0], 1, x, D)
+        self.scalar.go(&scalars[0], 1, x, D, &these.rows)
         y = x + D
-        self.pool.go(&pools[0, 0], STATE - 1, y, D)
+        self.pool.go(&pools[0, 0], STATE - 1, y, D, &these.rows)
         _add(y, &self.pool_token[0, 0], (STATE - 1) * D)
         y = x + STATE * D
         if entities:
-            self.card.go(b, entities, y, D)
+            self.card.go(b, entities, y, D, &these.rows)
             for i in range(entities):
                 _add(y + i * D, &self.zone[zones[i], 0], D)
-            self.dyn.go(&dyn[0, 0], entities, a, D)
+            self.dyn.go(&dyn[0, 0], entities, a, D, &these.rows)
             _add(y, a, entities * D)
         else:
             memset(y, 0, D * sizeof(float))
-        for block in self.blocks:
-            block.go(x, tokens, entities == 0, a, b, room)
-        self.last.go(x, tokens, a)
-        # Actions: the state, the action, the entity it is with and its target
-        y = b
-        self.act.go(&act_feats[0, 0], actions, x, D)
+        self.act.go(&act_feats[0, 0], actions, b, D, &these.rows)
         for i in range(actions):
+            memcpy(acts + i * D, &self.act_type[act_type[i], 0], D * sizeof(float))
+        _add(acts, b, actions * D)
+        self._look(these, which, actions, tokens)
+        these.tokens[which], these.actions[which] = tokens, actions
+        these.padded[which] = entities == 0
+        these.a[which], these.b[which], these.acts[which] = a, b, acts
+        return most * 7 * D
+
+    cdef void _look(self, Batch* these, int which, int actions, int tokens) noexcept nogil:
+        """Which tokens the heads look at: the state, and the entities of the actions"""
+        cdef int* place = these.place[which]
+        cdef int i, k, used = 1
+        for i in range(tokens):
+            place[i] = 0
+        for i in range(2 * ROWS):
+            k = these.about[which][i]
+            if k >= 0 and i % ROWS < actions:
+                place[STATE + k] = 1
+        these.which[which][0] = 0
+        for i in range(STATE, tokens):
+            if place[i]:
+                these.which[which][used], place[i] = i, used
+                used += 1
+        these.used[which] = used
+
+    cdef void _gather(self, Batch* these, int which) noexcept nogil:
+        """Actions: the state, the action, the entity it is with and its target"""
+        cdef float* a = these.a[which]
+        cdef float* y = these.b[which]
+        cdef int i, k, side
+        for i in range(these.actions[which]):
             memcpy(y, a, D * sizeof(float))
-            memcpy(y + D, &self.act_type[act_type[i], 0], D * sizeof(float))
-            _add(y + D, x + i * D, D)
-            for k in (act_src[i], act_tgt[i]):
-                y += D
+            memcpy(y + D, these.acts[which] + i * D, D * sizeof(float))
+            for side in range(2):
+                k = these.about[which][side * ROWS + i]
                 if k < 0:
-                    memset(y + D, 0, D * sizeof(float))
+                    memset(y + (2 + side) * D, 0, D * sizeof(float))
                 else:
-                    memcpy(y + D, a + (STATE + k) * D, D * sizeof(float))
-            y += 2 * D
-        self.act_in.go(b, actions, x, D)
-        _gelu(x, actions * D)
-        self.act_mid.go(x, actions, b, D)
-        _gelu(b, actions * D)
-        logits = np.empty(actions, np.float32)
-        cdef float[::1] out = logits
-        self.act_out.go(b, actions, &out[0], 1)
-        self.value_in.go(a, 1, x, D)
-        _gelu(x, D)
-        self.value_out.go(x, 1, value, 1)
-        return logits, <double> _sigmoid(value[0])
+                    k = these.place[which][STATE + k]
+                    memcpy(y + (2 + side) * D, a + k * D, D * sizeof(float))
+            y += 4 * D

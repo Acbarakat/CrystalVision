@@ -1033,6 +1033,23 @@ class FFTCGAECEnv(AECEnv):
         copy.simulate()
         return copy
 
+    def has_no_objects(self) -> bool:
+        """Whether this copy (:meth:`copy_to_simulate`) can :meth:`start_again`."""
+        return self._block_play is not None and self._block_play.has_no_objects()
+
+    def start_again(self, env: FFTCGAECEnv) -> bool:
+        """Be a new copy of ``env``, as ``env.copy_to_simulate()`` made this one, for a
+        tenth of the time. False if that cannot be."""
+        player, like = self._block_play, env._block_play
+        if player is None or like is None or not player.start_again(like):
+            return False
+        self._picked_discards = env._picked_discards[:]
+        self._party_options = env._party_options
+        picked = env._party_pick
+        self._party_pick = None if picked is None else picked[:]
+        self._choices = self._settled = None
+        return True
+
     def redeal(self, observer: int, rng: random.Random, reveal_mode: str) -> int | None:
         """``ismcts.determinize`` of the game, or None if somebody has to do that with
         its objects."""
@@ -1041,10 +1058,13 @@ class FFTCGAECEnv(AECEnv):
             return None
         return player.redeal(observer, rng, reveal_mode == "persist")
 
-    def choose_with(self, rng, selectors, payment_agent) -> None:
+    def choose_with(self, seed: int, selectors, payment_agent) -> None:
         """What the rest of the game gets its random numbers and choices from.
         ``selectors``: None for those that it has."""
-        self._game.rng = rng
+        if self.has_no_objects():
+            self._block_play.bridge.seed = seed  # most simulations draw none
+        else:
+            self._game.rng = random.Random(seed)
         if selectors is not None:
             selectors.install(self._game)
             self.selectors = selectors

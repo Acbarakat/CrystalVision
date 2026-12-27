@@ -18,6 +18,7 @@ worthless.
 # ruff: noqa: F405
 from __future__ import annotations
 
+import random
 from array import array
 from typing import Any
 
@@ -123,6 +124,7 @@ class Bridge:
         "shared",
         "asleep",
         "original",
+        "seed",
     )
 
     def __init__(self, like: Bridge | None = None, blocks: Any = None) -> None:
@@ -165,6 +167,8 @@ class Bridge:
         #: Of a copy that has no objects yet: the game that it is a copy of, its bridge
         #: and the memo of ``clone.py``
         self.original: tuple | None = None
+        #: The seed of its random numbers, until somebody draws one
+        self.seed: int | None = None
 
     def code(self, card: Card) -> int:
         """The number of ``card``, a new one if it was not seen before."""
@@ -268,6 +272,7 @@ class Bridge:
         """The cards of a game that has rested, and a state in which nothing is yet. Or
         the objects of a copy (:meth:`copy_from`), as ``synced`` says they are."""
         if self.original is not None:
+            self.numbers(game)
             (game_, bridge, memo), self.original = self.original, None
             S, B = pointer(bridge.block), pointer(self.synced)
             if not (
@@ -301,6 +306,12 @@ class Bridge:
         copy_block(pointer(self.synced), S)
         self.next_uid, self.since = like.next_uid, S[S_TURN]
         self.original = game, like, memo
+
+    def numbers(self, game: Game) -> random.Random:
+        """The random numbers of ``game``."""
+        if self.seed is not None:
+            game.rng, self.seed = random.Random(self.seed), None
+        return game.rng
 
     # ------------------------------------------------------------------
     # From the objects to the block

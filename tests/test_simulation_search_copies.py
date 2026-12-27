@@ -2,7 +2,9 @@
 choices and copies are the same as those that are made with the objects."""
 
 import random
+import zlib
 
+import numpy as np
 import pytest
 
 pytest.importorskip("pettingzoo")
@@ -16,7 +18,7 @@ from crystalvision.simulation.engine.flat import play, shadow  # noqa: E402
 from crystalvision.simulation.engine.replay import state_digest  # noqa: E402
 from crystalvision.simulation.envs.pettingzoo import SeededSelectors  # noqa: E402
 from crystalvision.simulation.learning import encoder as enc  # noqa: E402
-from crystalvision.simulation.learning import ismcts  # noqa: E402
+from crystalvision.simulation.learning import guided, ismcts  # noqa: E402
 from crystalvision.simulation.learning.policies import RandomPolicy  # noqa: E402
 
 
@@ -43,6 +45,15 @@ def _moments(games, every=1, limit=400):
 def _all_of(game):
     """The game but for its log, and which hidden cards are known to whom."""
     return state_digest(game), shadow._seen(game)
+
+
+def _play_some(sim, rng, moves):
+    """Random moves that no object has to be made for (a ``RandomPolicy`` looks at the
+    game)."""
+    for _ in range(moves):
+        if sim.over:
+            break
+        sim.advance(rng.randrange(sim.count_actions()))
 
 
 def _reseen(game, rng):
@@ -97,7 +108,7 @@ def test_copies_get_the_objects_of_the_game():
     assert without > 30
 
 
-@pytest.mark.parametrize("late", [0, 3])
+@pytest.mark.parametrize("late", [0, 3, 12])
 def test_simulations_are_those_of_whole_copies(late):
     """Also if the objects of the copy are made after some moves."""
     for env, _seat in _moments(range(4), every=11):
@@ -106,16 +117,37 @@ def test_simulations_are_those_of_whole_copies(late):
         whole.simulate()
         ends = []
         for sim in (copy, whole):
-            sim.choose_with(random.Random(5), SeededSelectors(6), RandomAgent(7))
-            policy = RandomPolicy(3)
-            for step in range(60):
-                if sim.over:
-                    break
-                if step == late:
-                    _all_of(sim.game)
-                sim.advance(policy.choose_index(sim, sim.decision_player))
+            sim.choose_with(5, SeededSelectors(6), RandomAgent(7))
+            rng = random.Random(3)
+            _play_some(sim, rng, late)
+            _all_of(sim.game)
+            _play_some(sim, rng, 40)
             ends.append((sim.over, _all_of(sim.game)))
         assert ends[0] == ends[1]
+
+
+def test_a_copy_can_be_used_again():
+    """Wherever it was played to, it then is as a new one."""
+    again = 0
+    for env, seat in _moments(range(6), every=5):
+        used, rng = env.copy_to_simulate(), random.Random(8)
+        used.redeal(seat, rng, "forget")
+        used.choose_with(9, SeededSelectors(9), RandomAgent(9))
+        _play_some(used, rng, 4)
+        if not used.start_again(env):
+            assert not used.has_no_objects()
+            continue
+        again += 1
+        ends = []
+        for sim in (used, env.copy_to_simulate()):
+            assert sim.legal_actions == env.look_at_actions()
+            assert sim.start_again(env)
+            sim.choose_with(5, SeededSelectors(6), RandomAgent(7))
+            _play_some(sim, random.Random(3), again % 20)
+            ends.append((sim.over, _all_of(sim.game)))
+        assert ends[0] == ends[1]
+    assert again > 60
+    assert not used.start_again(clone(env))  # a copy of another game
 
 
 def test_a_game_waits_for_its_copies():
@@ -177,3 +209,45 @@ def test_copies_have_every_break_watch():
         )
         return
     pytest.fail("no game with two watches")
+
+
+class _Opinions:
+    """Stands in for a network: any numbers, but the same ones for a position."""
+
+    def __init__(self):
+        self.asked = []
+
+    def evaluate(self, encoding):
+        rng = np.random.default_rng(zlib.crc32(repr(enc.comparable(encoding)).encode()))
+        logits = rng.standard_normal(len(encoding["act_type"])).astype(np.float32)
+        return logits, float(rng.random())
+
+    def evaluate_many(self, encodings):
+        self.asked.append(len(encodings))
+        return [self.evaluate(encoding) for encoding in encodings]
+
+
+class _OneByOne(guided.GuidedISMCTSPolicy):
+    """An iteration begins when the one before it has ended."""
+
+    def _visit(self, env, seat, root, order):
+        for key in order:
+            seeds = [self.rng.getrandbits(64)]
+            self._take_turns([self._iterations(env, seat, root, seeds, key)])
+
+
+def test_root_candidates_that_take_turns_change_nothing():
+    searches, opinions = 0, _Opinions()
+    for env, seat in _moments(range(3), every=13):
+        if env.count_actions() < 2:
+            continue
+        found = []
+        for policy in (guided.GuidedISMCTSPolicy, _OneByOne):
+            search = policy(opinions, iterations=20, seed=searches, verify=True)
+            choices = [search.choose_index(env, seat) for _ in range(2)]
+            calls = search.stats["network_calls"], search.stats["sim_steps"]
+            found.append((choices, search.last_root, calls, search.rng.getstate()))
+            assert not search._copies
+        assert found[0] == found[1]
+        searches += 1
+    assert searches > 5 and max(opinions.asked) > 3

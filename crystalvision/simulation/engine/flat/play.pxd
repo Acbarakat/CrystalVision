@@ -68,6 +68,10 @@ cdef class BlockPlay(Asked):
     cpdef object renew(self, Bridge like, object blocks=*)
     @cython.locals(new=BlockPlay)
     cpdef object copied(self, Game game, dict memo)
+    cdef object continue_from(self, BlockPlay like, Game game, dict memo)
+    cpdef bint has_no_objects(self) except -1
+    @cython.locals(bridge=Bridge)
+    cpdef bint start_again(self, BlockPlay like) except -1
     @cython.locals(S=cython.p_int, W=cython.p_int, ranks=cython.p_int, p=int, o=int, n=int, last=int, hand=int, kept=int, i=int, card=int)
     cpdef int redeal(self, int observer, object rng, bint persist) except -1
     @cython.locals(bridge=Bridge)

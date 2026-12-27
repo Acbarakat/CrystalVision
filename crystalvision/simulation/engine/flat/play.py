@@ -269,11 +269,30 @@ class BlockPlay(Asked):
         with it as long as there are such copies. The log of the copy is not kept."""
         new = BlockPlay(self, False)
         new.quiet = new.bridge.quiet = new.lazy = True
-        new.bridge.copy_from(self.bridge, game, memo)
-        new.n, new.listed = self.n, self.listed
-        copy_part(pointer(new.out), pointer(self.out), 0, self.n)
-        new.current = new.behind = True
+        new.continue_from(self, game, memo)
         return new
+
+    def continue_from(self, like: BlockPlay, game: Game, memo: dict) -> None:
+        self.bridge.copy_from(like.bridge, game, memo)
+        self.n, self.listed = like.n, like.listed
+        copy_part(pointer(self.out), pointer(like.out), 0, like.n)
+        self.current = self.behind = True
+
+    def has_no_objects(self) -> bool:
+        """Whether this is the player of a copy (:meth:`copied`) that has not needed any
+        so far: it can be a copy once more, wherever it was played to."""
+        return self.bridge.original is not None
+
+    def start_again(self, like: BlockPlay) -> bool:
+        """Be the player of a new copy of the game that ``like`` plays, with no more
+        than the numbers of the last one to replace. False if that cannot be."""
+        bridge = self.bridge
+        if bridge.original is None or bridge.original[1] is not like.bridge:
+            return False
+        if like.behind or not like.current:
+            return False
+        self.continue_from(like, bridge.original[0], bridge.original[2])
+        return True
 
     def redeal(self, observer: int, rng: Any, persist: bool) -> int:
         """``ismcts.determinize`` on the block."""
@@ -1347,7 +1366,7 @@ class BlockPlay(Asked):
         if what == ASK_PICK:
             rng, drawn = self.selectors.rng, self.drawn
         else:
-            rng, drawn = self.game.rng, self.shuffled
+            rng, drawn = self.bridge.numbers(self.game), self.shuffled
         size = count.bit_length()
         number_ = count
         while number_ >= count:

@@ -96,16 +96,18 @@ def test_positions_of_a_game_give_the_results_of_torch():
     pytest.importorskip("torch")
     if not inference.proven():
         pytest.skip("another CPU or torch than the compiled network is made for")
-    fast, torchs = inference.exact_evaluator(WEIGHTS)[0], None
+    fast = inference.exact_evaluator(WEIGHTS)[0]
     torchs = inference._torch_evaluator(WEIGHTS)
     assert type(fast) is inference.CompiledEvaluator
-    seen = []
+    seen, positions, answers = [], [], []
 
     class Both:
         def evaluate(self, encoding):
             logits, value = fast.evaluate(encoding)
             wanted, sure = torchs.evaluate(encoding)
             seen.append(logits.tobytes() == wanted.tobytes() and value == sure)
+            positions.append(encoding)
+            answers.append((logits.tobytes(), value))
             return logits, value
 
     from crystalvision.simulation.learning import evaluation
@@ -122,6 +124,11 @@ def test_positions_of_a_game_give_the_results_of_torch():
             assert record["crash"] is None
     assert len(seen) > 20 and all(seen)
     assert fast.calls == len(seen)
+    for many in (2, 3, 8, len(seen)):  # side by side
+        found = []
+        for first in range(0, len(seen), many):
+            found += fast.evaluate_many(positions[first : first + many])
+        assert [(logits.tobytes(), value) for logits, value in found] == answers
 
 
 @compiled_only

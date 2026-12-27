@@ -1,4 +1,4 @@
-"""The distillation network for one position at a time, exact and fast (issue #128).
+"""The distillation network, exact and fast (issue #128).
 
 torch spends more than 90% of a decision on starting small operations. ``_forward.pyx``,
 a part of the compiled engine, does the same arithmetic ten times as fast, and every bit
@@ -183,9 +183,12 @@ def compare_with_torch(rounds: int = 4) -> tuple[int, int]:
         def numbers(*shape) -> np.ndarray:
             return (scale * rng.standard_normal(shape)).astype(np.float32)
 
+        asked: list[dict] = []
+        wanted: list = []
         for e in entities:
-            a = 1 + (positions * 7) % most
-            codes = [f"{positions}/{i}" for i in range(e)]
+            number = positions + len(asked)
+            a = 1 + (number * 7) % most
+            codes = [f"{number}/{i}" for i in range(e)]
             for code in codes or ["none"]:
                 features = numbers(config.card_size)
                 fast.table.add_features(code, features)
@@ -201,10 +204,16 @@ def compare_with_torch(rounds: int = 4) -> tuple[int, int]:
                 "act_tgt": rng.integers(-1, e, a, np.int16),
                 "act_feats": numbers(a, config.action_size),
             }
-            logits, value = fast.evaluate(position)
-            wanted, sure = reference.evaluate(position)
-            positions += 1
-            different += logits.tobytes() != wanted.tobytes() or value != sure
+            asked.append(position)
+            wanted.append(reference.evaluate(position))
+        # One at a time, and side by side with others
+        positions += len(asked)
+        for many in range(1, 1 + len(asked), 4):
+            found = []
+            for first in range(0, len(asked), many):
+                found += fast.evaluate_many(asked[first : first + many])
+            for (logits, value), (right, sure) in zip(found, wanted):
+                different += logits.tobytes() != right.tobytes() or value != sure
     return positions, different
 
 
@@ -274,19 +283,28 @@ class CompiledEvaluator:
 
     def evaluate(self, encoding: dict) -> tuple[np.ndarray, float]:
         """``(logits [A] float32, P(win) for the deciding seat)``."""
+        return self.evaluate_many([encoding])[0]
+
+    def evaluate_many(self, encodings: list) -> list[tuple[np.ndarray, float]]:
+        """The same for each of them: exactly, but faster than one after the other."""
         start = time.perf_counter()
-        codes = encoding["codes"]
-        if not _forward.fits(len(codes), len(encoding["act_type"])):
-            return self._with_torch(encoding)
-        rows = self.table.rows_for(codes, encoding.get("cards"))
-        if len(self._features) != len(self.table.rows):
-            self._features = self.table.matrix()
-        found = self.network.evaluate(
-            self._features, rows, *[encoding[key] for key in enc.ARRAY_KEYS]
-        )
-        self.calls += 1
+        table, positions = self.table, []
+        for x in encodings:
+            if not _forward.fits(len(x["codes"]), len(x["act_type"])):
+                return self._one_by_one(encodings)
+            rows = table.rows_for(x["codes"], x.get("cards"))
+            positions.append((rows, *[x[key] for key in enc.ARRAY_KEYS]))
+        if len(self._features) != len(table.rows):
+            self._features = table.matrix()
+        found = self.network.evaluate_many(self._features, positions)
+        self.calls += len(positions)
         self.seconds += time.perf_counter() - start
         return found
+
+    def _one_by_one(self, encodings: list) -> list:
+        if len(encodings) > 1:
+            return [self.evaluate(encoding) for encoding in encodings]
+        return [self._with_torch(encoding) for encoding in encodings]
 
     def _with_torch(self, encoding: dict) -> tuple[np.ndarray, float]:
         """A position with more than 47 entities or 55 actions"""

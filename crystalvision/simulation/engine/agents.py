@@ -34,7 +34,20 @@ class RandomAgent:
     """
 
     def __init__(self, seed: int | None = None) -> None:
-        self.rng = random.Random(seed)
+        self.seed = seed
+        self._rng: random.Random | None = None
+
+    @property
+    def rng(self) -> random.Random:
+        """The random numbers, made when somebody draws one: many of the agents that
+        only pay in a simulation never do."""
+        if self._rng is None:
+            self._rng = random.Random(self.seed)
+        return self._rng
+
+    @rng.setter
+    def rng(self, value: random.Random) -> None:
+        self._rng = value
 
     def choose(self, game, actions: Sequence[Action]) -> Action:
         narrowed = self._avoid_lethal_pass(game, list(actions))
