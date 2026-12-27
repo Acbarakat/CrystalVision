@@ -29,18 +29,26 @@ commit and the SHA-256 of the ``.pt`` file (:func:`save_checkpoint`,
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
 from . import encoder as enc
 from .evaluation import NetworkPolicy, argmax_first  # noqa: F401
-from .evaluation import batch_arrays, batch_shape, collate
+from .evaluation import PackedBatch, answers_of, collate, packed_parts, packed_shape
+from .inference import (
+    CHECKPOINT_FORMAT,
+    CHECKPOINT_VERSION,
+    card_table_hash,
+    file_sha256,
+    read_sidecar,
+)
 
 try:  # optional dependency (Poetry group "torch")
     import torch
@@ -52,8 +60,6 @@ except ImportError:  # pragma: no cover - exercised by the no-torch test
     F = None
 
 TORCH_AVAILABLE = torch is not None
-CHECKPOINT_FORMAT = "crystalvision.distill-network"
-CHECKPOINT_VERSION = 1
 NEG_INF = -1e9
 
 
@@ -319,19 +325,6 @@ def group_log_probs(logits, group, act_mask, n_groups: int):
 # ----------------------------------------------------------------------
 # Checkpoints
 # ----------------------------------------------------------------------
-def card_table_hash(table: enc.CardTable) -> str:
-    """SHA-256 over (code, feature bytes) of every row, sorted by code."""
-    digest = hashlib.sha256()
-    for code in sorted(table.codes):
-        digest.update(code.encode())
-        digest.update(table.rows[table.index[code]].tobytes())
-    return digest.hexdigest()
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
 def save_checkpoint(model, path, table: enc.CardTable, meta: dict | None = None):
     """Write ``<stem>.pt`` (state_dict) and ``<stem>.json`` (sidecar)."""
     require_torch()
@@ -346,7 +339,7 @@ def save_checkpoint(model, path, table: enc.CardTable, meta: dict | None = None)
         "format": CHECKPOINT_FORMAT,
         "version": CHECKPOINT_VERSION,
         "weights_file": pt.name,
-        "weights_sha256": _sha256(pt),
+        "weights_sha256": file_sha256(pt),
         "config": asdict(model.config),
         "parameters": int(sum(v.numel() for v in state.values())),
         "encoder": {"version": enc.ENCODER_VERSION, "spec_sha256": enc.spec_hash()},
@@ -365,27 +358,9 @@ def load_checkpoint(path, check_cards: bool = True):
     """``(model, sidecar)`` on the CPU in eval mode; refuses a checkpoint whose
     weights hash, encoder spec or card features differ from this code."""
     require_torch()
-    path = Path(path)
-    sidecar = json.loads(path.with_suffix(".json").read_text())
-    if sidecar.get("format") != CHECKPOINT_FORMAT:
-        raise ValueError(f"{path} is not a distillation-network checkpoint")
-    if sidecar.get("version") != CHECKPOINT_VERSION:
-        raise ValueError(
-            f"{path}: unsupported checkpoint version {sidecar.get('version')}"
-        )
-    pt = path.with_suffix(".pt")
-    if _sha256(pt) != sidecar["weights_sha256"]:
-        raise ValueError(f"{pt} does not match the sha256 in its sidecar")
-    if sidecar["encoder"]["spec_sha256"] != enc.spec_hash():
-        raise ValueError(f"{path} was trained with a different encoder spec")
-    if check_cards:
-        table = enc.CardTable(sidecar["card_vocabulary"])
-        if card_table_hash(table) != sidecar["card_table_sha256"]:
-            raise ValueError(
-                f"{path}: card features of its vocabulary changed (card database "
-                "or encoder tags differ from training)"
-            )
+    sidecar = read_sidecar(path, check_cards)
     model = DistillNet(NetConfig(**sidecar["config"]))
+    pt = Path(path).with_suffix(".pt")
     state = torch.load(pt, map_location="cpu", weights_only=True)
     model.load_state_dict(state)
     model.eval()
@@ -396,7 +371,8 @@ def load_checkpoint(path, check_cards: bool = True):
 # Inference and the policy
 # ----------------------------------------------------------------------
 class NetworkEvaluator:
-    """Evaluates encodings with a CPU model (one decision at a time)."""
+    """Evaluates encodings with a CPU model, one decision at a time. ``inference.py`` has
+    a faster one with the same results."""
 
     def __init__(self, model) -> None:
         require_torch()
@@ -429,50 +405,70 @@ class NetworkEvaluator:
         return logits[0, :n].numpy().copy(), float(torch.sigmoid(value[0]))
 
 
+def _forward_packed(model, batch: dict, cards):
+    """``[logits..., P(win)]`` of the tensors of a :class:`PackedBatch`."""
+    whole = {
+        name: value if value.dtype in (torch.float32, torch.bool) else value.long()
+        for name, value in batch.items()
+    }
+    logits, value = model(whole, cards)
+    return torch.cat([logits, torch.sigmoid(value)[:, None]], dim=1)
+
+
+class _Place:
+    """What a pass needs on the host: its input, and room for its output."""
+
+    def __init__(self, shape: tuple[int, int, int]) -> None:
+        size = packed_parts(shape)[1]
+        self.memory = torch.zeros(size, dtype=torch.uint8, pin_memory=True)
+        self.batch = PackedBatch(shape, self.memory.numpy())
+        self.out = torch.empty((shape[0], shape[2] + 1), pin_memory=True)
+        self.done = torch.cuda.Event()
+
+
 class _RecordedPass:
     """The network on one batch shape, recorded as a CUDA graph.
 
     Launching the network's hundred or so small kernels takes the CPU far
     longer than the GPU needs to run them. A recorded pass is one launch, and
-    its inputs are one upload.
+    its inputs are one upload. While one pass runs, the next one can wait in
+    another :class:`_Place`.
     """
 
-    _ALIGNED = 64  # bytes; a multiple of every item size
-
     def __init__(self, shape: tuple[int, int, int], model, cards, pool) -> None:
-        parts, size = {}, 0
-        for name, (dtype, dims, _padding) in batch_arrays(*shape).items():
-            length = int(np.prod(dims)) * np.dtype(dtype).itemsize
-            parts[name] = (dtype, dims, size, size + length)
-            size += -(-length // self._ALIGNED) * self._ALIGNED
-        self._host = torch.empty(size, dtype=torch.uint8, pin_memory=True)
+        self.shape = shape
+        self._places: list[_Place] = []
+        parts, size = packed_parts(shape)
         self._device = torch.zeros(size, dtype=torch.uint8, device=cards.device)
-        raw = self._host.numpy()
-        self.arrays = {
-            name: raw[start:end].view(dtype).reshape(dims)
-            for name, (dtype, dims, start, end) in parts.items()
-        }
         batch = {
             name: self._device[start:end]
             .view(torch.from_numpy(np.empty(0, dtype)).dtype)
             .reshape(dims)
             for name, (dtype, dims, start, end) in parts.items()
         }
-
-        def forward():
-            logits, value = model(batch, cards)
-            return torch.cat([logits, torch.sigmoid(value)[:, None]], dim=1)
-
-        forward()  # libraries set themselves up on first use, not recorded
+        # Libraries set themselves up on first use, which is not recorded.
+        _forward_packed(model, batch, cards)
         self._graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(self._graph, pool=pool):
-            self._out = forward()
+            self._out = _forward_packed(model, batch, cards)
 
-    def run(self) -> np.ndarray:
-        """``[logits..., P(win)]`` of each row of :attr:`arrays`."""
-        self._device.copy_(self._host, non_blocking=True)
+    def start(self, count: int, fill) -> _Place:
+        """Begin a pass for the first ``count`` rows of what ``fill`` puts in a batch."""
+        place = self._places.pop() if self._places else _Place(self.shape)
+        place.batch.clear()
+        fill(place.batch)
+        self._device.copy_(place.memory, non_blocking=True)
         self._graph.replay()
-        return self._out.cpu().numpy()
+        place.out[:count].copy_(self._out[:count], non_blocking=True)
+        place.done.record()
+        return place
+
+    def finish(self, place: _Place, count: int) -> np.ndarray:
+        """Wait for it: ``[logits..., P(win)]`` of each row."""
+        place.done.synchronize()
+        found = place.out[:count].numpy().copy()
+        self._places.append(place)
+        return found
 
 
 class BatchedEvaluator:
@@ -489,6 +485,8 @@ class BatchedEvaluator:
         self.device = torch.device(
             device or ("cuda" if torch.cuda.is_available() else "cpu")
         )
+        #: Whether the CPU can do something else while a pass runs
+        self.overlaps = self.device.type == "cuda"
         self.model = model.to(self.device).eval()
         self.max_batch = int(max_batch)
         self.table = enc.CardTable()
@@ -498,7 +496,7 @@ class BatchedEvaluator:
         self._pool = None
         self.calls = 0
         self.evaluated = 0
-        self.seconds = 0.0
+        self.seconds = 0.0  # which it took to start passes and to wait for them
 
     def _card_tensor(self):
         """The card features on the device. Recorded passes read this very
@@ -515,38 +513,61 @@ class BatchedEvaluator:
             self._sent = len(rows)
         return self._cards
 
+    def evaluate(self, encoding: dict) -> tuple[np.ndarray, float]:
+        return self.evaluate_many([encoding])[0]
+
     def evaluate_many(self, encodings) -> list[tuple[np.ndarray, float]]:
         """``(logits, P(win))`` of each encoding, in order."""
-        results: list = []
-        for start in range(0, len(encodings), self.max_batch):
-            results += self._batch(encodings[start : start + self.max_batch])
-        return results
+        return self.start_many(encodings)()
 
-    def _batch(self, encodings) -> list[tuple[np.ndarray, float]]:
-        began = time.perf_counter()
-        for x in encodings:
-            self.table.rows_for(x["codes"], x.get("cards"))
-        cards = self._card_tensor()
-        with torch.inference_mode():
-            if self.device.type == "cuda":
-                out = self._on_gpu(encodings, cards)
-            else:
-                logits, value = self.model(
-                    to_tensors(collate(encodings, self.table)), cards
-                )
-                out = torch.cat([logits, torch.sigmoid(value)[:, None]], dim=1).numpy()
-        self.calls += 1
-        self.evaluated += len(encodings)
-        self.seconds += time.perf_counter() - began
-        return [
-            (row[: len(x["act_type"])].copy(), float(row[-1]))
-            for row, x in zip(out, encodings)
+    def start_many(self, encodings) -> Callable[[], list]:
+        """Begin :meth:`evaluate_many`. The function returned waits for its result."""
+        passes = []
+        for start in range(0, len(encodings), self.max_batch):
+            chosen = encodings[start : start + self.max_batch]
+            some = [enc.as_position(x) for x in chosen]
+            rows = [self.table.rows_of(x) for x in some]
+            passes.append(
+                (some, self.start(packed_shape(some), partial(_put, some, rows)))
+            )
+        return lambda: [
+            answer for some, end in passes for answer in answers_of(end(), some)
         ]
 
-    def _on_gpu(self, encodings, cards) -> np.ndarray:
-        b, e, a = batch_shape(encodings)
+    def start(self, shape: tuple[int, int, int], fill) -> Callable[[], np.ndarray]:
+        """Begin a pass for the positions that ``fill`` puts in a :class:`PackedBatch`.
+        The function returned waits for ``[logits..., P(win)]`` of each."""
+        began = time.perf_counter()
+        count, e, a = shape
+        cards = self._card_tensor()
+        with torch.inference_mode():
+            if self.overlaps:
+                recorded = self._recorded_pass(shape, cards)
+                place = recorded.start(count, fill)
+            else:
+                batch = PackedBatch(shape)
+                fill(batch)
+                out = _forward_packed(
+                    self.model, to_tensors(batch.arrays), cards
+                ).numpy()
+        self.calls += 1
+        self.evaluated += count
+        self.seconds += time.perf_counter() - began
+        if not self.overlaps:
+            return lambda: out
+
+        def finish() -> np.ndarray:
+            began = time.perf_counter()
+            found = recorded.finish(place, count)
+            self.seconds += time.perf_counter() - began
+            return found
+
+        return finish
+
+    def _recorded_pass(self, shape: tuple[int, int, int], cards) -> _RecordedPass:
         # Few different shapes, because recording one takes as long as dozens
         # of passes; the GPU hardly notices the padding.
+        b, e, a = shape
         shape = (_room_for(b, 8), _room_for(e, 32), _room_for(a, 16))
         recorded = self._recorded.get(shape)
         if recorded is None:
@@ -554,11 +575,11 @@ class BatchedEvaluator:
                 self._pool = torch.cuda.graph_pool_handle()
             recorded = _RecordedPass(shape, self.model, cards, self._pool)
             self._recorded[shape] = recorded
-        collate(encodings, self.table, into=recorded.arrays)
-        return recorded.run()
+        return recorded
 
-    def evaluate(self, encoding: dict) -> tuple[np.ndarray, float]:
-        return self.evaluate_many([encoding])[0]
+
+def _put(positions, rows, batch: PackedBatch) -> None:
+    batch.put(positions, rows)
 
 
 def _room_for(count: int, room: int) -> int:

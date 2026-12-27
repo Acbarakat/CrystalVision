@@ -18,10 +18,12 @@ worthless.
 # ruff: noqa: F405
 from __future__ import annotations
 
+import random
 from array import array
 from typing import Any
 
 from ..cards import Card
+from ..clone import clone, fill_shell
 from ..rules import Game
 from ..state import PERMANENT, GameState, Permanent, PlayerState
 from .arrays import (
@@ -121,6 +123,8 @@ class Bridge:
         "printed",
         "shared",
         "asleep",
+        "original",
+        "seed",
     )
 
     def __init__(self, like: Bridge | None = None, blocks: Any = None) -> None:
@@ -160,6 +164,11 @@ class Bridge:
         self.shared = False
         #: What the game was before :meth:`open` made its cards and its state anew
         self.asleep: Resting | None = None
+        #: Of a copy that has no objects yet: the game that it is a copy of, its bridge
+        #: and the memo of ``clone.py``
+        self.original: tuple | None = None
+        #: The seed of its random numbers, until somebody draws one
+        self.seed: int | None = None
 
     def code(self, card: Card) -> int:
         """The number of ``card``, a new one if it was not seen before."""
@@ -260,7 +269,24 @@ class Bridge:
                 self.uids[identity(permanent)] = uid
 
     def open(self, game: Game) -> None:
-        """The cards of a game that has rested, and a state in which nothing is yet."""
+        """The cards of a game that has rested, and a state in which nothing is yet. Or
+        the objects of a copy (:meth:`copy_from`), as ``synced`` says they are."""
+        if self.original is not None:
+            self.numbers(game)
+            (game_, bridge, memo), self.original = self.original, None
+            S, B = pointer(bridge.block), pointer(self.synced)
+            if not (
+                equal(S, B, 0, S_OVERFLOW)
+                and same_player(S, B, S_PLAYERS)
+                and same_player(S, B, S_PLAYERS + P_SIZE)
+            ):
+                raise RuntimeError("A game went on before its copy had its objects")
+            fill_shell(game_, game, memo)
+            for uid, permanent in bridge.permanents.items():
+                self.remember(uid, clone(permanent, memo))
+            self.waiting.copy_from(bridge.waiting, memo)
+            self.floats = dict(bridge.floats)
+            return
         resting, self.asleep = self.asleep, None
         self.printed, self.shared = resting.printed, resting.cards is None
         if self.shared:
@@ -268,6 +294,24 @@ class Bridge:
         else:
             self.cards, self.codes = resting.cards
         game.state = empty_state(game.names)
+
+    def copy_from(self, like: Bridge, game: Game, memo: dict) -> None:
+        """Be the bridge of a copy of ``game``, whose block and objects are up to date.
+        Until :meth:`read` needs the objects of the copy, and makes them with ``memo``,
+        nobody may play on with ``game``."""
+        S = pointer(self.block)
+        copy_block(S, pointer(like.block))
+        S[S_NNOTES] = S[S_NGONE] = S[S_TAKEN] = S[S_NLOG] = 0
+        S[S_QUIET] = self.quiet
+        copy_block(pointer(self.synced), S)
+        self.next_uid, self.since = like.next_uid, S[S_TURN]
+        self.original = game, like, memo
+
+    def numbers(self, game: Game) -> random.Random:
+        """The random numbers of ``game``."""
+        if self.seed is not None:
+            game.rng, self.seed = random.Random(self.seed), None
+        return game.rng
 
     # ------------------------------------------------------------------
     # From the objects to the block
@@ -539,7 +583,7 @@ class Bridge:
 
         ``core.py`` leaves a move to the engine when something would change that
         has no place in the block, so all else stays as it is."""
-        if self.asleep is not None:
+        if self.asleep is not None or self.original is not None:
             self.open(game)
         state: GameState = game.state
         S, B = pointer(self.block), pointer(self.synced)
@@ -606,7 +650,7 @@ class Bridge:
 
     def empty_log(self, game: Game) -> None:
         """Make room for more to say. All else in ``game`` stays behind."""
-        if self.asleep is not None:
+        if self.asleep is not None or self.original is not None:
             self.open(game)
         state: GameState = game.state
         S, B = pointer(self.block), pointer(self.synced)

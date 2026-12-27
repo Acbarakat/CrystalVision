@@ -1,12 +1,13 @@
 """Batched network inference for many games at once. Opt-in (issue #128).
 
-A network player spends most of a decision inside the network, and a GPU
-evaluates a hundred positions in about the time of one. So many games run side
-by side, each stops where it needs the network, and one pass answers them all:
+A GPU evaluates a hundred positions in about the time of one. So many games run
+side by side, each stops where it needs the network, and one pass answers them all:
 
 * :class:`LockStep`: games of one process take turns. A pass runs when every
   live game waits for one, so the batches, and with them the results, are the
-  same in every run with the same tasks, number of games and device;
+  same in every run with the same tasks, number of games and device. If a pass
+  runs elsewhere (on a GPU, or in another process), the games form two halves:
+  while one half waits for its pass, the other one plays;
 * :class:`InferenceServer`: one process that owns the model, for games in
   several processes. Those send positions instead of loading torch, which is
   nearly all the memory of a network player. Which positions share a pass then
@@ -17,6 +18,10 @@ by side, each stops where it needs the network, and one pass answers them all:
 matrix kernels change the last bits of the logits and so, rarely, a move.
 Nothing uses this module unless it is asked to, and registered experiments and
 ladder ratings must not.
+
+Games that take turns are greenlets if that package is installed, and threads
+otherwise. The games are the same. But a thread that waits takes 50 to 100
+microseconds to wake up, which is about as much as a position costs besides.
 """
 
 from __future__ import annotations
@@ -25,14 +30,24 @@ import multiprocessing
 import os
 import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from functools import partial
 from multiprocessing.connection import Client, Connection, Listener, wait
 from queue import Empty, SimpleQueue
 
+import numpy as np
+
 from . import encoder as enc
-from .evaluation import provide
+from .evaluation import PackedBatch, answers_of, packed_shape, provide
+
+try:
+    import greenlet
+except ImportError:
+    greenlet = None
 
 GAMES = 32
 """Games side by side in one process."""
+AHEAD = 2
+"""Passes that the server may have begun but not answered."""
 
 _NO_TASK = object()
 
@@ -53,51 +68,48 @@ class _Ended:
         self.error = error
 
 
-class _GameThread(threading.Thread):
-    """Plays tasks, but only while :meth:`resume` waits for it.
+class _Game:
+    """Plays tasks one after the other, but only while :meth:`resume` waits for it.
 
     In effect a coroutine whose body is ordinary code: the engine has state
     for the whole process (the Lua runtime for one), so two games must never
     run at the same time, only take turns.
     """
 
-    def __init__(self, play: Callable, players: dict) -> None:
-        super().__init__(daemon=True)
+    def __init__(self, play: Callable, evaluators: dict) -> None:
         self._play = play
         self._players = {
             checkpoint: _TurnEvaluator(self, checkpoint, evaluator)
-            for checkpoint, evaluator in players.items()
+            for checkpoint, evaluator in evaluators.items()
         }
-        self._given: SimpleQueue = SimpleQueue()
-        self._asked: SimpleQueue = SimpleQueue()
         self._stopped = False
 
     def resume(self, given):
         """Hand over ``given`` and run until the next request, returned."""
-        if self.ident is None:
-            self.start()
-        self._given.put(given)
-        return self._asked.get()
+        raise NotImplementedError
 
     def stop(self) -> None:
-        if self.ident is not None:
-            self._stopped = True
-            self._given.put(None)
-            self.join()
+        """End the game where it is."""
+        raise NotImplementedError
+
+    def runs(self) -> bool:
+        """Whether whoever asks is part of this game."""
+        raise NotImplementedError
+
+    def _hand_over(self, request):
+        raise NotImplementedError
 
     def ask(self, request):
-        """In this thread: hand over ``request`` and wait for the answer."""
+        """In this game: hand over ``request`` and wait for the answer."""
         if not self._stopped:
-            self._asked.put(request)
-            answer = self._given.get()
+            answer = self._hand_over(request)
         if self._stopped:
             raise BatchingStopped
         return answer
 
-    def run(self) -> None:
+    def _run(self, task) -> None:
         try:
             with provide(self._players):
-                task = self._given.get()
                 while not self._stopped:
                     try:
                         ended = _Ended(self._play(task))
@@ -110,18 +122,75 @@ class _GameThread(threading.Thread):
             pass
 
 
-class _TurnEvaluator:
-    """The evaluator a network policy gets in a :class:`_GameThread`."""
+class _GameThread(_Game):
+    """A game in a thread of its own"""
 
-    def __init__(self, thread: _GameThread, checkpoint, evaluator) -> None:
-        self.thread = thread
+    def __init__(self, play: Callable, evaluators: dict) -> None:
+        super().__init__(play, evaluators)
+        self._given: SimpleQueue = SimpleQueue()
+        self._asked: SimpleQueue = SimpleQueue()
+        self._thread = threading.Thread(
+            target=lambda: self._run(self._given.get()), daemon=True
+        )
+
+    def resume(self, given):
+        if self._thread.ident is None:
+            self._thread.start()
+        self._given.put(given)
+        return self._asked.get()
+
+    def stop(self) -> None:
+        if self._thread.ident is not None:
+            self._stopped = True
+            self._given.put(None)
+            self._thread.join()
+
+    def runs(self) -> bool:
+        return threading.current_thread() is self._thread
+
+    def _hand_over(self, request):
+        self._asked.put(request)
+        return self._given.get()
+
+
+class _GameGreenlet(_Game):
+    """A game with a stack of its own: to change to it is little more than a call."""
+
+    def __init__(self, play: Callable, evaluators: dict) -> None:
+        super().__init__(play, evaluators)
+        self._greenlet = greenlet.greenlet(self._run)
+
+    def resume(self, given):
+        self._greenlet.parent = greenlet.getcurrent()  # who goes on after that
+        return self._greenlet.switch(given)
+
+    def stop(self) -> None:
+        if self._greenlet:  # began, and is not over
+            self._stopped = True
+            self.resume(None)
+
+    def runs(self) -> bool:
+        return greenlet.getcurrent() is self._greenlet
+
+    def _hand_over(self, request):
+        return self._greenlet.parent.switch(request)
+
+
+class _TurnEvaluator:
+    """The evaluator a network policy gets in a :class:`_Game`."""
+
+    def __init__(self, game: _Game, checkpoint, evaluator) -> None:
+        self.game = game
         self.checkpoint = checkpoint
         self.evaluator = evaluator
 
     def evaluate(self, encoding: dict):
-        if threading.current_thread() is not self.thread:  # used after its game
-            return self.evaluator.evaluate(encoding)
-        return self.thread.ask((self.checkpoint, encoding))
+        return self.evaluate_many([encoding])[0]
+
+    def evaluate_many(self, encodings: list) -> list:
+        if not self.game.runs():  # used after its game
+            return self.evaluator.evaluate_many(encodings)
+        return self.game.ask((self.checkpoint, encodings))
 
 
 class LockStep:
@@ -129,7 +198,8 @@ class LockStep:
 
     ``evaluators`` maps a checkpoint to an evaluator with ``evaluate_many``.
     One game runs at a time, in a fixed order, so the batches do not depend
-    on timing.
+    on timing. If all evaluators have ``overlaps``, and so ``start_many``, one
+    half of the games plays while the network has the positions of the other.
     """
 
     def __init__(self, evaluators: dict, games: int = GAMES) -> None:
@@ -144,94 +214,131 @@ class LockStep:
         The first failure stops the other games and is raised here.
         """
         tasks = iter(tasks)
-        threads = [_GameThread(play, self.evaluators) for _ in range(self.games)]
-        current: dict[_GameThread, object] = {}
-        answers: dict[_GameThread, object] = dict.fromkeys(threads)
+        kind = _GameThread if greenlet is None else _GameGreenlet
+        games = [kind(play, self.evaluators) for _ in range(self.games)]
+        apart = all(getattr(e, "overlaps", False) for e in self.evaluators.values())
+        parts = 2 if apart and len(games) > 1 else 1
+        current: dict[_Game, object] = {}
+        # What waits for the answers to each half, first for none
+        under_way = [
+            partial(dict.fromkeys, games[part::parts]) for part in range(parts)
+        ]
         try:
-            while answers:
-                requests: dict[_GameThread, tuple] = {}
-                for thread, answer in answers.items():
-                    # A thread whose game ends starts the next one at once, so
+            while under_way:
+                answers = under_way.pop(0)()
+                requests: dict[_Game, tuple] = {}
+                for game, answer in answers.items():
+                    # Where a game ends, the next one starts at once, so
                     # that its first request is part of this pass.
-                    while thread not in requests:
-                        if thread not in current:
+                    while game not in requests:
+                        if game not in current:
                             answer = next(tasks, _NO_TASK)
                             if answer is _NO_TASK:
                                 break
-                            current[thread] = answer
-                        asked = thread.resume(answer)
+                            current[game] = answer
+                        asked = game.resume(answer)
                         if isinstance(asked, _Ended):
                             if asked.error is not None:
                                 raise asked.error
-                            yield current.pop(thread), asked.result
+                            yield current.pop(game), asked.result
                         else:
-                            requests[thread] = asked
-                answers = self._answer(requests)
+                            requests[game] = asked
+                if requests:
+                    under_way.append(self._start(requests))
         finally:
-            for thread in threads:
-                thread.stop()
+            for game in games:
+                game.stop()
 
-    def _answer(self, requests: dict) -> dict:
-        """One pass per checkpoint; thread -> its result, in thread order."""
+    def _start(self, requests: dict) -> Callable[[], dict]:
+        """Begin one pass per checkpoint. The function returned waits for them:
+        game -> its answers, in the order of the games."""
         batches: dict = {}
-        for checkpoint, encoding in requests.values():
-            batches.setdefault(checkpoint, []).append(encoding)
-        results = {
-            checkpoint: iter(self.evaluators[checkpoint].evaluate_many(encodings))
-            for checkpoint, encodings in batches.items()
-        }
-        return {
-            thread: next(results[checkpoint])
-            for thread, (checkpoint, _encoding) in requests.items()
-        }
+        for checkpoint, encodings in requests.values():
+            batches.setdefault(checkpoint, []).extend(encodings)
+        passes = {}
+        for checkpoint, encodings in batches.items():
+            evaluator = self.evaluators[checkpoint]
+            if getattr(evaluator, "overlaps", False):
+                passes[checkpoint] = evaluator.start_many(encodings)
+            else:
+                passes[checkpoint] = partial(list, evaluator.evaluate_many(encodings))
+
+        def finish() -> dict:
+            results = {checkpoint: iter(end()) for checkpoint, end in passes.items()}
+            return {
+                game: [next(results[checkpoint]) for _ in encodings]
+                for game, (checkpoint, encodings) in requests.items()
+            }
+
+        return finish
 
 
 # ----------------------------------------------------------------------
 # One process that owns the models
 # ----------------------------------------------------------------------
-_CARD_FIELDS = ("codes", *enc.ARRAY_KEYS)
-
-
 class RemoteEvaluator:
     """Asks an :class:`InferenceServer`. Needs neither torch nor the model."""
+
+    overlaps = True
 
     def __init__(self, address, checkpoint: str) -> None:
         self.address = address
         self.checkpoint = str(checkpoint)
+        self.table = enc.CardTable()
         self._connection: Connection | None = None
-        self._sent: set[str] = set()
         self._lock = threading.Lock()
+        self._forget()
+
+    def _forget(self) -> None:
+        self._sent = 0  # rows of the table that the server has
+        self._asked = self._answered = 0  # messages
+        self._answers: dict[int, object] = {}  # which nobody has waited for yet
+
+    def evaluate(self, encoding: dict):
+        return self.evaluate_many([encoding])[0]
 
     def evaluate_many(self, encodings) -> list:
-        cards = {}
-        for x in encodings:
-            for code, card in x["cards"].items():
-                if code not in self._sent:
-                    cards[code] = enc.card_features(card)
-        message = (
-            self.checkpoint,
-            cards,
-            [{key: x[key] for key in _CARD_FIELDS} for x in encodings],
-        )
+        return self.start_many(encodings)()
+
+    def start_many(self, encodings) -> Callable[[], list]:
+        """Send them. The function returned waits for the result."""
         with self._lock:
+            table = self.table
+            positions = [enc.as_position(x) for x in encodings]
+            batch = PackedBatch(packed_shape(positions))
+            batch.put(positions, [table.rows_of(x) for x in positions])
             if self._connection is None:
                 self._connection = Client(
                     self.address, authkey=multiprocessing.current_process().authkey
                 )
-            self._connection.send(message)
-            answer = self._connection.recv()
-        if isinstance(answer, Exception):
-            raise answer
-        self._sent.update(cards)
-        return answer
+            new = table.codes[self._sent :], table.rows[self._sent :]
+            self._connection.send((self.checkpoint, new, batch.shape))
+            self._connection.send_bytes(batch.memory)
+            self._sent = len(table.codes)
+            number = self._asked
+            self._asked += 1
 
-    def evaluate(self, encoding: dict):
-        return self.evaluate_many([encoding])[0]
+        def finish() -> list:
+            answer = self._answer(number)
+            if isinstance(answer, Exception):
+                raise answer
+            return answers_of(answer, positions)
+
+        return finish
+
+    def _answer(self, number: int):
+        """The answer to a message. They come in the order of the messages."""
+        with self._lock:
+            while number not in self._answers:
+                self._answers[self._answered] = self._connection.recv()
+                self._answered += 1
+            return self._answers.pop(number)
 
     def close(self) -> None:
         if self._connection is not None:
             self._connection.close()
             self._connection = None
+            self._forget()
 
 
 def _load(checkpoints, device: str | None, max_batch: int) -> dict:
@@ -259,6 +366,26 @@ def _counters(evaluators: dict) -> dict:
     }
 
 
+class _Client:
+    """A :class:`RemoteEvaluator`, as the server sees it"""
+
+    def __init__(self, connection: Connection) -> None:
+        self.connection = connection
+        #: For each of its rows of the card table, the row here; and one more
+        self.rows = np.zeros(1, dtype=np.int32)
+
+    def fileno(self) -> int:
+        return self.connection.fileno()
+
+    def read(self, evaluators: dict) -> tuple[str, PackedBatch]:
+        checkpoint, (codes, features), shape = self.connection.recv()
+        batch = PackedBatch(shape, self.connection.recv_bytes())
+        table = evaluators[checkpoint].table
+        new = [table.add_features(code, f) for code, f in zip(codes, features)]
+        self.rows = np.concatenate([self.rows[:-1], new, [0]]).astype(np.int32)
+        return checkpoint, batch
+
+
 def _serve(control: Connection, checkpoints: list[str], options: dict) -> None:
     """The server process: answer whatever is waiting, all in one pass."""
     try:
@@ -268,13 +395,13 @@ def _serve(control: Connection, checkpoints: list[str], options: dict) -> None:
         control.send(error)
         return
     control.send(listener.address)
-    clients: list[Connection] = []
+    clients: list[_Client] = []
     arrived, notice = multiprocessing.Pipe(duplex=False)
 
     def accept() -> None:
         while True:
             try:
-                clients.append(listener.accept())
+                clients.append(_Client(listener.accept()))
                 notice.send(None)
             except multiprocessing.AuthenticationError:
                 continue
@@ -282,8 +409,10 @@ def _serve(control: Connection, checkpoints: list[str], options: dict) -> None:
                 return
 
     threading.Thread(target=accept, daemon=True).start()
+    under_way: list[Callable[[], None]] = []  # passes, and who gets the results
     while True:
-        ready = wait([control, arrived, *clients])
+        # While a pass runs, the positions for the next one are made ready.
+        ready = wait([control, arrived, *clients], 0 if under_way else None)
         if control in ready:  # the parent asks for the counters, or is gone
             try:
                 control.recv()
@@ -295,33 +424,73 @@ def _serve(control: Connection, checkpoints: list[str], options: dict) -> None:
             return
         if arrived in ready:
             arrived.recv()
-        asked = []
+        asked: dict[str, list[tuple[_Client, PackedBatch]]] = {}
         for client in ready:
             if client is arrived:
                 continue
             try:
-                asked.append((client, client.recv()))
+                checkpoint, batch = client.read(evaluators)
             except (EOFError, OSError):
                 clients.remove(client)
-        for checkpoint, evaluator in evaluators.items():
-            mine = [(c, m) for c, m in asked if m[0] == checkpoint]
-            if not mine:
                 continue
+            asked.setdefault(checkpoint, []).append((client, batch))
+        for checkpoint, batches in asked.items():
+            while batches:
+                together, batches = _shared(batches, options["max_batch"])
+                under_way.append(_start_together(evaluators[checkpoint], together))
+        if len(under_way) > (AHEAD if asked else 0):
+            under_way.pop(0)()
+
+
+def _shared(batches: list, most: int) -> tuple[list, list]:
+    """Those that share a pass with the first one, and the others"""
+    count = positions = 0
+    for _client, batch in batches:
+        positions += batch.shape[0]
+        if count and positions > most:
+            break
+        count += 1
+    return batches[:count], batches[count:]
+
+
+def _start_together(evaluator, asked: list) -> Callable[[], None]:
+    """Begin a pass for what several clients ask. The function returned waits for it and
+    sends the answers."""
+    b, e, a = zip(*[batch.shape for _client, batch in asked])
+
+    def fill(whole: PackedBatch) -> None:
+        first = 0
+        for client, batch in asked:
+            whole.join(first, batch, client.rows)
+            first += len(batch.arrays["rows"])
+
+    try:
+        end = evaluator.start((sum(b), max(e), max(a)), fill)
+    except Exception as error:  # noqa: BLE001 - raised by the clients
+        end = partial(_fail, error)
+
+    def finish() -> None:
+        try:
+            block, first = end(), 0
+        except Exception as error:  # noqa: BLE001 - raised by the clients
+            block = RuntimeError(f"inference failed: {error!r}")
+        for client, batch in asked:
+            answer = block
+            if not isinstance(block, Exception):
+                count, _entities, actions = batch.shape
+                rows = block[first : first + count]
+                answer = np.concatenate([rows[:, :actions], rows[:, -1:]], axis=1)
+                first += count
             try:
-                positions = []
-                for _client, (_name, cards, encodings) in mine:
-                    for code, features in cards.items():
-                        evaluator.table.add_features(code, features)
-                    positions += encodings
-                results = iter(evaluator.evaluate_many(positions))
-                answers = [[next(results) for _ in m[2]] for _c, m in mine]
-            except Exception as error:  # noqa: BLE001 - raised by the clients
-                answers = [RuntimeError(f"inference failed: {error!r}")] * len(mine)
-            for (client, _message), answer in zip(mine, answers):
-                try:
-                    client.send(answer)
-                except OSError:
-                    clients.remove(client)
+                client.connection.send(answer)
+            except OSError:  # it is gone; the next look at it says so too
+                pass
+
+    return finish
+
+
+def _fail(error: Exception):
+    raise error
 
 
 class InferenceServer:

@@ -49,12 +49,18 @@ cdef class Bridge:
     cdef public object printed
     cdef public bint shared
     cdef public Resting asleep
+    cdef public tuple original
+    cdef public object seed
 
     @cython.locals(game=Game)
     cpdef object rest(self, Resting resting)
     @cython.locals(permanent=Permanent)
     cpdef object wake(self, Resting resting)
+    @cython.locals(resting=Resting, game_=Game, bridge=Bridge, memo=dict, S=cython.p_int, B=cython.p_int)
     cpdef object open(self, Game game)
+    @cython.locals(S=cython.p_int)
+    cpdef object copy_from(self, Bridge like, Game game, dict memo)
+    cpdef object numbers(self, Game game)
     cpdef int code(self, Card card) except -1
     cpdef int uid(self, Permanent permanent) except? -1
     cdef int remember(self, int uid, Permanent permanent) except -1

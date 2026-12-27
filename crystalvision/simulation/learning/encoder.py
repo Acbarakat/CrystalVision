@@ -40,7 +40,14 @@ Layout of one encoded decision (all ``float32`` unless stated):
     targets (``act_tgt``), ``-1`` when none, plus a few action scalars.
 
 Everything here is numpy only; torch is not needed to encode.
+
+If a game is played on its block, and nobody has asked for the list of legal actions,
+the same arrays are made of ``env.position(seat)`` (``engine/flat/facts.py``), without
+looking at the objects of the game. They then come packed, in a :class:`Position`, which
+can be read like the dict.
 """
+
+# ruff: noqa: F405
 
 from __future__ import annotations
 
@@ -48,6 +55,7 @@ import hashlib
 import json
 import re
 import zlib
+from array import array
 from functools import lru_cache
 from operator import attrgetter
 from typing import TYPE_CHECKING
@@ -56,6 +64,8 @@ import numpy as np
 
 from ..engine.abilities import ActivateAbility, has_keyword
 from ..engine.actions import Attack, Block, EndTurn, Pass, PlayCard
+from ..engine.flat.arrays import floats, pointer, shorts, signs
+from ..engine.flat.layout import *  # noqa: F403
 from ..engine.state import Phase, Step
 from ..envs.pettingzoo import (
     DiscardOne,
@@ -230,6 +240,8 @@ SCALAR_NAMES = (
     "bias",
 )
 SCALAR_SIZE = len(SCALAR_NAMES)
+if (SCALAR_SIZE, DYN_SIZE) != (Y_NENTITIES, Z_SIZE - Z_DULL):
+    raise ImportError("engine/flat/schema.py describes other positions")
 
 ACTION_TYPES = (
     "PlayCard",
@@ -395,7 +407,9 @@ class CardTable:
         self.codes: list[str] = []
         self.index: dict[str, int] = {}
         self.rows: list[np.ndarray] = []
-        self._cards: dict[str, object] = {}
+        #: The printings that were asked for last, and number of a printing -> its row + 1
+        self._printings = None
+        self._row_of = array("i")
         for code in codes:
             self.add_code(code)
 
@@ -421,6 +435,26 @@ class CardTable:
         return np.asarray(
             [self.add_code(code, cards.get(code)) for code in codes], dtype=np.int32
         )
+
+    def rows_of(self, position: Position) -> array:
+        """The rows of the entities of a position."""
+        printings = position.printings
+        if printings is None:
+            return array("i", self.rows_for(position.codes, position.cards).tobytes())
+        if self._printings is not printings:
+            self._printings, self._row_of = printings, array("i")
+        row_of = self._row_of
+        missing = len(printings.cards) - len(row_of)
+        if missing:
+            row_of.extend([0] * missing)
+        rows = position.numbers[:]
+        for i, number in enumerate(rows):
+            row = row_of[number]
+            if not row:
+                card = printings.cards[number]
+                row = row_of[number] = 1 + self.add_code(card.code, card)
+            rows[i] = row - 1
+        return rows
 
     def matrix(self) -> np.ndarray:
         if not self.rows:
@@ -470,6 +504,7 @@ def _max_active_power(game: Game, player: PlayerState) -> int:
     )
 
 
+@lru_cache(maxsize=None)
 def _ability_bucket(ability_id: str) -> int:
     suffix = ability_id.split(":", 1)[1] if ":" in ability_id else ability_id
     return _bucket(suffix, ABILITY_BUCKETS)
@@ -483,6 +518,10 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
     """
     if reveal_mode != "forget":
         raise ValueError("the distillation encoder supports reveal=forget only")
+    if actions is None:
+        position = env.position(seat)
+        if position is not None:
+            return encode_position(*position, env.printings)
     game: Game = env.game
     state = game.state
     turn = state.turn
@@ -677,6 +716,286 @@ def encode_decision(env, seat: int, actions=None, reveal_mode: str = "forget") -
     }
 
 
+# ----------------------------------------------------------------------
+# The same from the numbers of ``env.position``
+# ----------------------------------------------------------------------
+#: What the numbers for the scalars and for an entity are divided by
+_SCALAR_UNITS = array(
+    "i",
+    [
+        *(10, 10, 50, 50, 7, 7, 50, 50, 30, 1, 1),
+        *[1] * (len(_PHASES) + len(_STEPS) + 1),
+        *(5, 1, 1, 5, 5, *[5] * 6, 5, 1, 1),
+    ],
+)
+_DYN_UNITS = array("i", [1] * DYN_SIZE)
+for _name in ("damage", "power_now", "power_delta"):
+    _DYN_UNITS[_DYN[_name]] = 10000
+_DYN_UNITS[_DYN["stack_depth"]] = 5
+#: ``DO_... >> 24`` -> its place in :data:`ACTION_TYPES`
+_TYPE_OF = array("i", [0] * (1 + (DO_DISCARD >> 24)))
+for _kind, _name in (
+    (DO_PLAY, "PlayCard"),
+    (DO_ATTACK, "Attack"),
+    (DO_PARTY, "PartyStart"),
+    (DO_ABILITY, "ActivateAbility"),
+    (DO_PASS, "Pass"),
+    (DO_END_TURN, "EndTurn"),
+    (DO_BLOCK, "Block"),
+    (DO_DISCARD, "DiscardOne"),
+):
+    _TYPE_OF[_kind >> 24] = _ACTION_TYPE_INDEX[_name]
+
+
+#: The printing table that was asked last, and the features of all its cards
+_looks: tuple[object, array] = (None, array("f"))
+
+
+def _looks_of(printings) -> array:
+    global _looks
+    if _looks[0] is not printings:
+        _looks = printings, array("f")
+    features = _looks[1]
+    known = len(features) // CARD_SIZE
+    if known != len(printings.cards):
+        nothing = np.zeros(CARD_SIZE, dtype=np.float32)
+        for card in printings.cards[known:]:
+            row = nothing if card is None else card_features(card)
+            features.frombytes(row.tobytes())
+    return features
+
+
+def encode_position(known, seen, printings) -> Position:
+    """:func:`encode_decision` of what ``env.position`` says."""
+    X, Y = pointer(known), pointer(seen)
+    entities, n = Y[Y_NENTITIES], X[X_NCHOICES]
+    numbers = array("i", bytes(4 * entities))
+    if entities:  # an empty array has no memory
+        N = pointer(numbers)
+        for i in range(entities):
+            N[i] = Y[Y_SIZE + i * Z_SIZE + Z_CARD]
+
+    dyn = POOL_COUNT * POOL_SIZE
+    scalars = dyn + entities * DYN_SIZE
+    feats = scalars + SCALAR_SIZE
+    end = feats + n * ACTION_SIZE
+    values = array("f", bytes(4 * end))
+    small = array("b", bytes(entities + n))
+    about = array("h", b"\xff" * (4 * n))  # -1
+    looks, order = _looks_of(printings), printings.ranks()  # which stay until the end
+    features, ranks = floats(looks), pointer(order)
+    F = floats(values)
+    first = Y_SIZE + entities * Z_SIZE
+    for i in range(POOL_COUNT):
+        _put_pool(Y, first, Y[Y_POOLS + i], ranks, features, F, i * POOL_SIZE)
+        first += Y[Y_POOLS + i]
+    for i in range(n):
+        w = X_SIZE + i * W_SIZE
+        if X[w + W_KIND] == DO_ABILITY:
+            chosen = X[w + W_INDEX]
+            printing = Y[Y_SIZE + _entity_of(Y, chosen) * Z_SIZE + Z_CARD]
+            bucket = _ability_bucket(printings.abilities[printing][chosen & 255])
+            F[feats + i * ACTION_SIZE + 5 + bucket] = 1.0
+    _put_choices(X, Y, pointer(_TYPE_OF), signs(small), shorts(about), F, feats)
+    scalar_units, dyn_units = pointer(_SCALAR_UNITS), pointer(_DYN_UNITS)
+    _put_state(Y, scalar_units, dyn_units, signs(small), n, F, scalars, dyn)
+    return Position(entities, n, values, small, about, numbers, printings)
+
+
+def _entity_of(Y, chosen) -> int:
+    """The row of an own permanent: ``chosen`` is its zone and place there, as in
+    ``DO_ABILITY``."""
+    row, zone = Y[Y_HANDS] + (chosen >> 8 & 255), chosen >> 16
+    if zone > FORWARD:
+        row += Y[Y_FORWARDS]
+    if zone > BACKUP:
+        row += Y[Y_BACKUPS]
+    return row
+
+
+def _put_pool(Y, first, count, ranks, features, F, to) -> None:
+    """:func:`_pool` of the ``count`` cards from ``first`` on: in the order of their
+    codes, and with the additions of ``np.mean``."""
+    for i in range(first, first + count):
+        printing, at = Y[i], i
+        while at > first and ranks[Y[at - 1]] > ranks[printing]:
+            Y[at] = Y[at - 1]
+            at -= 1
+        Y[at] = printing
+    size = CARD_SIZE
+    for i in range(first, first + count):
+        row = Y[i] * size
+        for k in range(size):
+            F[to + k] += features[row + k]
+    for k in range(size if count else 0):
+        F[to + k] = F[to + k] / count
+    F[to + size] = count / 50.0
+
+
+def _put_state(Y, scalar_units, dyn_units, zones, first, F, scalars, dyn) -> None:
+    for i in range(SCALAR_SIZE):
+        F[scalars + i] = Y[i] / float(scalar_units[i])
+    w, size = Y_SIZE, DYN_SIZE
+    for i in range(Y[Y_NENTITIES]):
+        zones[first + i] = Y[w + Z_PLACE]
+        for k in range(size):
+            F[dyn + k] = Y[w + Z_DULL + k] / float(dyn_units[k])
+        w += Z_SIZE
+        dyn += size
+
+
+def _put_choices(X, Y, types, act_type, act_src, F, f) -> None:
+    """The arrays of the choices, and in ``Y`` which entities they are about. The
+    features go to ``f`` in ``F``, which has the buckets of abilities already."""
+    w, size = X_SIZE, ACTION_SIZE
+    for i in range(X[X_NCHOICES]):
+        kind, source = X[w + W_KIND], -1
+        act_type[i] = types[kind >> 24]
+        F[f] = X[w + W_COST] / 10.0
+        F[f + 1] = X[w + W_MARGIN] / 10000.0
+        if kind == DO_PLAY or kind == DO_DISCARD:
+            source = X[w + W_INDEX]
+        elif kind == DO_ATTACK or kind == DO_BLOCK:
+            source = Y[Y_HANDS] + X[w + W_INDEX]
+        elif kind == DO_ABILITY:
+            source = _entity_of(Y, X[w + W_INDEX])
+            F[f] = Y[Y_SIZE + source * Z_SIZE + Z_PRICE] / 10.0
+        elif kind == DO_END_TURN:
+            F[f + 4] = X[w + W_TYPE]
+        if kind == DO_ATTACK or kind == DO_PARTY:
+            F[f + 2] = Y[Y_DAMAGES + 1] / 7.0
+        if kind == DO_PARTY:
+            F[f + 3] = X[w + W_TYPE] / 5.0
+        if source >= 0:
+            act_src[i] = source
+            Y[Y_SIZE + source * Z_SIZE + Z_CHOICE] = 1
+        w += W_SIZE
+        f += size
+
+
+class Position:
+    """An encoding, as :func:`encode_decision` gives it: it can be read like that dict.
+    What is in the arrays lies in three pieces, and that is how evaluators read it:
+
+    * ``values``: ``pools``, ``dyn``, ``scalars`` and ``act_feats``;
+    * ``small``: ``act_type`` and ``zones``;
+    * ``about``: ``act_src`` and ``act_tgt``.
+
+    ``numbers`` are the cards of the entities in ``printings``. Without those, ``codes``
+    and ``cards`` say which they are."""
+
+    __slots__ = (
+        "entities",
+        "actions",
+        "values",
+        "small",
+        "about",
+        "numbers",
+        "printings",
+        "_codes",
+        "_cards",
+    )
+
+    def __init__(
+        self,
+        entities,
+        actions,
+        values,
+        small,
+        about,
+        numbers,
+        printings,
+        codes=None,
+        cards=None,
+    ) -> None:
+        self.entities = entities
+        self.actions = actions
+        self.values = values
+        self.small = small
+        self.about = about
+        self.numbers = numbers
+        self.printings = printings
+        self._codes = codes
+        self._cards = cards
+
+    @property
+    def codes(self) -> list[str]:
+        if self._codes is None:
+            names = self.printings.cards
+            self._codes = [names[number].code for number in self.numbers]
+        return self._codes
+
+    @property
+    def cards(self) -> dict[str, object] | None:
+        """code -> card. None: whoever asks has to know them."""
+        if self._cards is None and self.printings is not None:
+            found: dict[str, object] = {}
+            for number in self.numbers:
+                card = self.printings.cards[number]
+                found.setdefault(card.code, card)
+            self._cards = found
+        return self._cards
+
+    def __getitem__(self, key: str):
+        entities, actions = self.entities, self.actions
+        if key == "codes":
+            return self.codes
+        if key == "cards":
+            return self.cards
+        if key == "act_type" or key == "zones":
+            small = np.frombuffer(self.small, dtype=np.int8)
+            return small[:actions] if key == "act_type" else small[actions:]
+        if key == "act_src" or key == "act_tgt":
+            about = np.frombuffer(self.about, dtype=np.int16)
+            return about[:actions] if key == "act_src" else about[actions:]
+        values = np.frombuffer(self.values, dtype=np.float32)
+        dyn = POOL_COUNT * POOL_SIZE
+        scalars = dyn + entities * DYN_SIZE
+        feats = scalars + SCALAR_SIZE
+        if key == "pools":
+            return values[:dyn].reshape(POOL_COUNT, POOL_SIZE)
+        if key == "dyn":
+            return values[dyn:scalars].reshape(entities, DYN_SIZE)
+        if key == "scalars":
+            return values[scalars:feats]
+        if key == "act_feats":
+            return values[feats:].reshape(actions, ACTION_SIZE)
+        raise KeyError(key)
+
+    def get(self, key: str, default=None):
+        return self[key] if key in KEYS else default
+
+    @staticmethod
+    def keys() -> tuple[str, ...]:
+        return KEYS
+
+
+def as_position(x) -> Position:
+    """An encoding in the form of a dict, as a :class:`Position`"""
+    if type(x) is Position:
+        return x
+    entities, actions = len(x["codes"]), len(x["act_type"])
+    shapes = {
+        "pools": (np.float32, (POOL_COUNT, POOL_SIZE)),
+        "dyn": (np.float32, (entities, DYN_SIZE)),
+        "scalars": (np.float32, (SCALAR_SIZE,)),
+        "act_feats": (np.float32, (actions, ACTION_SIZE)),
+        "act_type": (np.int8, (actions,)),
+        "zones": (np.int8, (entities,)),
+        "act_src": (np.int16, (actions,)),
+        "act_tgt": (np.int16, (actions,)),
+    }
+    pieces = {np.float32: array("f"), np.int8: array("b"), np.int16: array("h")}
+    for key, (dtype, shape) in shapes.items():
+        if x[key].shape != shape:
+            raise ValueError(f"{key} does not have the shape of one position")
+        pieces[dtype].frombytes(x[key].astype(dtype).tobytes())
+    return Position(
+        *(entities, actions, *pieces.values(), None, None),
+        *(list(x["codes"]), x.get("cards")),
+    )
+
+
 ARRAY_KEYS = (
     "zones",
     "dyn",
@@ -689,7 +1008,10 @@ ARRAY_KEYS = (
 )
 
 
-def comparable(encoding: dict) -> tuple:
+KEYS = ("codes", "cards", *ARRAY_KEYS)
+
+
+def comparable(encoding) -> tuple:
     """A hashable, exact view of an encoding (for equality tests)."""
     return (
         tuple(encoding["codes"]),

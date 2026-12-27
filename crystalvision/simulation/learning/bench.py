@@ -767,9 +767,11 @@ def exercise(first: int = 1000) -> None:
     ``engine.build --tune`` plays them to see what the engine spends its time
     on.
     """
+    from crystalvision.simulation.learning import inference
+
     loops_workload(4, 0)
     games = {"random": 4, "random_heur": 4, "snapshot": 4, "snapshot_heur": 2}
-    if importlib.util.find_spec("torch") is not None:
+    if inference.available() or importlib.util.find_spec("torch") is not None:
         games["network"] = 1
     for name, count in games.items():
         for task in tasks_for(name, count, first):

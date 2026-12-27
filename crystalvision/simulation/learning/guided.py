@@ -24,7 +24,8 @@ the distillation network in two places:
   most-visited key.
 
 Every iteration is one network evaluation (plus the occasional extra prior
-evaluation), so the budget counts network calls, not rollouts. The search
+evaluation), so the budget counts network calls, not rollouts. The candidates of
+a halving phase share nothing, so the network gets their positions together. The search
 never reads hidden cards: the network only sees the deciding seat's view of
 the determinized copy, and the copy's hidden cards come from the multiset
 (``ismcts.determinize``). Everything is seeded, so a search is a pure
@@ -40,8 +41,8 @@ import time
 import numpy as np
 
 from . import encoder as enc
-from ..engine.clone import fingerprint
-from .ismcts import ISMCTSPolicy, _get_registry, _unique_keys, action_key
+from ..engine.clone import summary
+from .ismcts import KEYS, ISMCTSPolicy, _first_indices, _get_registry, key_numbers
 
 ROOT_MODES = ("gumbel", "puct")
 C_PUCT = 1.25
@@ -73,10 +74,28 @@ class GNode:
         self.value_seat: int | None = None
 
 
-def _softmax(logits: np.ndarray) -> np.ndarray:
-    z = logits - logits.max()
-    e = np.exp(z)
-    return e / e.sum()
+def _softmax(logits: np.ndarray) -> list[float]:
+    z = logits.astype(np.float64)
+    e = np.exp(z - np.maximum.reduce(z))
+    return (e / np.add.reduce(e)).tolist()
+
+
+def _fastest_softmax():
+    """The one of ``_forward.pyx`` if it gives the same bits here. NumPy has a method of
+    its own for some CPUs."""
+    try:
+        from ._forward import softmax
+    except ImportError:  # the Python engine, or a CPU that it is not made for
+        return _softmax
+    rng = np.random.default_rng(128)
+    for n in range(1, 129):
+        logits = (0.1 * n * rng.standard_normal(n)).astype(np.float32)
+        if softmax(logits) != _softmax(logits):
+            return _softmax
+    return softmax
+
+
+_probabilities = _fastest_softmax()
 
 
 class GuidedISMCTSPolicy(ISMCTSPolicy):
@@ -112,19 +131,26 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         self.stats["network_calls"] = 0
 
     # ------------------------------------------------------------------
-    def _evaluate(self, sim, seat: int, keys: dict) -> tuple[dict, float, np.ndarray]:
-        """``(prior per key, P(win) for seat, logits)`` of the state in ``sim``."""
-        actions = sim.legal_actions
-        encoding = enc.encode_decision(sim, seat, actions)
-        logits, value = self.evaluator.evaluate(encoding)
-        self.stats["network_calls"] += 1
-        probs = _softmax(logits.astype(np.float64))
+    def _ask(self, encodings: list) -> list:
+        """What the network says about each position: the same as one at a time."""
+        self.stats["network_calls"] += len(encodings)
+        many = getattr(self.evaluator, "evaluate_many", None)
+        if many is None or len(encodings) == 1:
+            return [self.evaluator.evaluate(encoding) for encoding in encodings]
+        return many(encodings)
+
+    @staticmethod
+    def _priors(answer: tuple, numbers: list) -> tuple[dict, float]:
+        """``(prior per key, P(win) for the seat that decides)`` of what the network said.
+        ``numbers``: the key of each action."""
+        logits, value = answer
+        few = len(logits) <= 128
+        probs = _probabilities(logits) if few else _softmax(logits)
         prior: dict = {}
-        for index, action in enumerate(actions):
+        for key, probability in zip(numbers, probs):
             # Copies of one card share a key; their probabilities add up.
-            key = action_key(sim, action)
-            prior[key] = prior.get(key, 0.0) + float(probs[index])
-        return prior, float(value), logits
+            prior[key] = prior.get(key, 0.0) + probability
+        return prior, float(value)
 
     def _node_value_for(self, node: GNode, seat: int) -> float:
         if node.value is None:
@@ -153,9 +179,43 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
                 best_key, best_score = key, score
         return best_key
 
-    def _iterate_guided(self, env, observer: int, root: GNode, forced=None) -> None:
-        """One iteration; ``forced`` fixes the root key (Gumbel halving)."""
-        rng = random.Random(self.rng.getrandbits(64))
+    def _visit(self, env, seat: int, root: GNode, order: list) -> None:
+        """An iteration for each root key in ``order``.
+
+        Below two root keys are two trees, and every iteration has its own seed. So the
+        keys can take turns wherever the network is asked, and it gets a position of each
+        at once: that is faster, and the result is that of one iteration after the other.
+        """
+        seeds: dict = {}
+        for key in order:
+            seeds.setdefault(key, []).append(self.rng.getrandbits(64))
+        self._take_turns(
+            [self._iterations(env, seat, root, own, key) for key, own in seeds.items()]
+        )
+
+    def _take_turns(self, lanes: list) -> None:
+        """Run generators of positions, each of which gets the answers to its own."""
+        answers: list = [None] * len(lanes)
+        while lanes:
+            asked, going = [], []
+            for lane, answer in zip(lanes, answers):
+                try:
+                    asked.append(lane.send(answer))
+                except StopIteration:
+                    continue
+                going.append(lane)
+            lanes = going
+            if asked:
+                answers = self._ask(asked)
+
+    def _iterations(self, env, observer: int, root: GNode, seeds: list, forced=None):
+        """One iteration for each seed; ``forced`` fixes the root key (Gumbel halving).
+        Yields positions for the network and gets what it says."""
+        for seed in seeds:
+            yield from self._iterate_guided(env, observer, root, seed, forced)
+
+    def _iterate_guided(self, env, observer: int, root: GNode, seed: int, forced):
+        rng = random.Random(seed)
         sim = self._simulation_env(env, observer, rng)
         node: GNode = root
         child: GNode | None
@@ -164,11 +224,13 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         leaf = None  # (value, seat)
         while not sim.over:
             seat = sim.decision_player
-            keys = _unique_keys(sim, sim.legal_actions)
+            numbers = key_numbers(sim)
+            keys = _first_indices(numbers)
             if not keys:
                 raise RuntimeError("no legal action in a live simulated game")
             if node.prior is None or any(key not in node.prior for key in keys):
-                prior, value, _logits = self._evaluate(sim, seat, keys)
+                answer = yield enc.encode_decision(sim, seat)
+                prior, value = self._priors(answer, numbers)
                 fresh = node.prior is None
                 if fresh:
                     node.prior, node.value, node.value_seat = prior, value, seat
@@ -204,7 +266,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
                     child.visits += 1
                     child.reward += 0.5 if winner is None else float(winner == seat)
                 self.stats["sim_steps"] += steps
-                sim.discard()
+                self._end_simulation(sim)
                 return
             self.stats["rollout_truncations"] += 1
             leaf = (0.5, 0)
@@ -213,23 +275,24 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
             child.visits += 1
             child.reward += value if seat == leaf_seat else 1.0 - value
         self.stats["sim_steps"] += steps
-        sim.discard()
+        self._end_simulation(sim)
 
     # ------------------------------------------------------------------
     def _search(self, env, seat: int) -> int:
         if env.render_mode is not None:
             raise ValueError("guided ISMCTS searches a headless env (render_mode=None)")
-        actions = env.legal_actions
         self.stats["decisions"] += 1
-        if len(actions) == 1:
+        if env.count_actions() == 1:
             self.stats["single_action"] += 1
             self.last_root = None
             return 0
         start = time.perf_counter()
-        before = fingerprint(env.game) if self.verify else None
-        keys = _unique_keys(env, actions)
+        before = summary(env.game) if self.verify else None
+        numbers = key_numbers(env)
+        keys = _first_indices(numbers)
         root = GNode()
-        prior, value, logits = self._evaluate(env, seat, keys)
+        answer = self._ask([enc.encode_decision(env, seat)])[0]
+        prior, value = self._priors(answer, numbers)
         root.prior, root.value, root.value_seat = prior, value, seat
         key_logit = {}
         for key in keys:
@@ -237,8 +300,8 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         if self.root_mode == "gumbel" and len(keys) > 1:
             best_key = self._gumbel_root(env, seat, root, keys, key_logit)
         else:
-            for _ in range(self.iterations):
-                self._iterate_guided(env, seat, root)
+            seeds = [self.rng.getrandbits(64) for _ in range(self.iterations)]
+            self._take_turns([self._iterations(env, seat, root, seeds)])
             best_key = max(
                 keys,
                 key=lambda key: (
@@ -252,12 +315,12 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
                 ),
             )
         self.last_root = {
-            repr(key): (child.visits, child.reward)
+            repr(KEYS[key]): (child.visits, child.reward)
             for key, child in root.children.items()
         }
         if self.verify:
             self.stats["verified_searches"] += 1
-            if fingerprint(env.game) != before:
+            if summary(env.game) != before:
                 self.stats["contamination"] += 1
                 raise RuntimeError("guided search changed the live game")
         if _get_registry is not None:
@@ -293,12 +356,9 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
                 break
             left_phases = phases - phase
             per = max(1, (budget - used) // (left_phases * len(remaining)))
-            for key in remaining:
-                for _ in range(per):
-                    if used >= budget:
-                        break
-                    self._iterate_guided(env, seat, root, forced=key)
-                    used += 1
+            turn = [key for key in remaining for _ in range(per)][: budget - used]
+            self._visit(env, seat, root, turn)
+            used += len(turn)
             remaining = sorted(
                 remaining,
                 key=lambda k: (
@@ -307,11 +367,8 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
                 ),
             )[: max(1, math.ceil(len(remaining) / 2))]
         # Spend what is left of the budget on the survivor(s), in turn.
-        k = 0
-        while used < budget:
-            self._iterate_guided(env, seat, root, forced=remaining[k % len(remaining)])
-            used += 1
-            k += 1
+        rest = [remaining[k % len(remaining)] for k in range(budget - used)]
+        self._visit(env, seat, root, rest)
         return max(
             remaining,
             key=lambda k: (gumbel[k] + key_logit[k] + self._sigma(root, k), -keys[k]),

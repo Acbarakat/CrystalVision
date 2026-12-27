@@ -66,8 +66,12 @@ from ..engine import heuristics
 from ..engine.agents import RandomAgent
 from ..engine.heuristics import HeuristicPaymentAgent
 from ..engine.cards import Card
-from ..engine.clone import copy_attributes, discard
-from ..engine.abilities import ActivateAbility, sequential_target_selection
+from ..engine.clone import clone, copy_attributes, copy_shell, discard
+from ..engine.abilities import (
+    ACTIVATED_ABILITIES,
+    ActivateAbility,
+    sequential_target_selection,
+)
 from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
 from ..engine.flat.play import BlockPlay, plays_on_block
 from ..engine.flat.printings import Printings
@@ -805,6 +809,18 @@ class FFTCGAECEnv(AECEnv):
         count = 0 if player is None else player.choices(self._picked_discards)
         return count or len(self._actions)
 
+    def choice_codes(self) -> list[int] | None:
+        """For each of the legal actions a number that says which it is
+        (``BlockPlay.choice_codes``), or None if only the actions themselves do."""
+        player = self._numbered()
+        return None if player is None else player.choice_codes(self._picked_discards)
+
+    def look_at_actions(self) -> list:
+        """``legal_actions``, for somebody who goes on with their numbers after that."""
+        listed = self._choices
+        actions, self._choices = self._actions, listed
+        return actions
+
     def facts(self, seat: int) -> array | None:
         """What ``seat`` may know about the state and the current choices
         (``flat/facts.py``), or None if the objects have to say it."""
@@ -814,9 +830,17 @@ class FFTCGAECEnv(AECEnv):
         sees = REVEAL_MODES.index(self.reveal_modes[seat])
         return player.facts(self._game, self._picked_discards, seat, sees)
 
+    def position(self, seat: int) -> tuple[array, array] | None:
+        """What a network that plays ``seat`` sees of the current choices and of the
+        state, or None if the objects have to say it, or it is not its turn."""
+        player = self._numbered()
+        if player is None:
+            return None
+        return player.position(self._game, self._picked_discards, seat)
+
     @property
     def printings(self) -> Printings | None:
-        """What the numbers for cards in :meth:`facts` mean."""
+        """What the numbers for cards in :meth:`facts` and :meth:`position` mean."""
         return self._block_play.bridge.printings
 
     # ------------------------------------------------------------------
@@ -967,6 +991,9 @@ class FFTCGAECEnv(AECEnv):
         game = self.game
         replaced = {id(game.state.log): [], id(game.rng): UNUSED_RNG}
         replaced[id(self.payment_agent)] = None
+        numbers = getattr(self.selectors, "_rng", None)
+        if numbers is not None:
+            replaced[id(numbers)] = numbers
         replaced[id(self._cumulative_rewards)] = {}  # the one that is changed
         for shared in (
             self.decks,
@@ -981,6 +1008,67 @@ class FFTCGAECEnv(AECEnv):
         ):
             replaced[id(shared)] = shared
         return replaced
+
+    def copy_to_simulate(self) -> FFTCGAECEnv:
+        """A copy after :meth:`simulate`, for a search. It has to come to its end before
+        anybody plays on here. If this game is played on its block, that is all that is
+        copied: the copy gets objects when it needs them."""
+        replaced = self.replaced_in_simulations()
+        player, game = self._block_play, self._game
+        if (
+            player is None
+            or not (self.trusted and player.lazy and player.current)
+            or player.over(game)
+            or game.recorder is not None
+            or ACTIVATED_ABILITIES
+        ):
+            copy = clone(self, replaced)
+        else:
+            replaced[id(player)] = player.copied(game, replaced)
+            copy_shell(game, replaced)
+            if self._choices is not None:
+                replaced[id(self._choices)] = None  # listed when somebody asks
+            copy = copy_attributes(self, replaced)
+        # Every simulated action comes from the copy's own legal actions.
+        copy.simulate()
+        return copy
+
+    def has_no_objects(self) -> bool:
+        """Whether this copy (:meth:`copy_to_simulate`) can :meth:`start_again`."""
+        return self._block_play is not None and self._block_play.has_no_objects()
+
+    def start_again(self, env: FFTCGAECEnv) -> bool:
+        """Be a new copy of ``env``, as ``env.copy_to_simulate()`` made this one, for a
+        tenth of the time. False if that cannot be."""
+        player, like = self._block_play, env._block_play
+        if player is None or like is None or not player.start_again(like):
+            return False
+        self._picked_discards = env._picked_discards[:]
+        self._party_options = env._party_options
+        picked = env._party_pick
+        self._party_pick = None if picked is None else picked[:]
+        self._choices = self._settled = None
+        return True
+
+    def redeal(self, observer: int, rng: random.Random, reveal_mode: str) -> int | None:
+        """``ismcts.determinize`` of the game, or None if somebody has to do that with
+        its objects."""
+        player = self._block_play
+        if player is None or not (player.current and player.behind):
+            return None
+        return player.redeal(observer, rng, reveal_mode == "persist")
+
+    def choose_with(self, seed: int, selectors, payment_agent) -> None:
+        """What the rest of the game gets its random numbers and choices from.
+        ``selectors``: None for those that it has."""
+        if self.has_no_objects():
+            self._block_play.bridge.seed = seed  # most simulations draw none
+        else:
+            self._game.rng = random.Random(seed)
+        if selectors is not None:
+            selectors.install(self._game)
+            self.selectors = selectors
+        self.payment_agent = payment_agent
 
     def play_trusted(self) -> None:
         """Skip what only matters when actions come from elsewhere, or when
@@ -1008,11 +1096,13 @@ class FFTCGAECEnv(AECEnv):
             if player is None
             else player.discarding(game)
         ):
-            state = self.game.state
-            hand = state.players[state.turn_player].hand
+            if player is None:
+                count = len(game.state.players[game.state.turn_player].hand)
+            else:
+                count = player.hand_size(game, player.decision_player(game))
             return [
                 DiscardOne(index)
-                for index in range(len(hand))
+                for index in range(count)
                 if index not in self._picked_discards
             ]
         if self._party_pick is not None:
@@ -1186,6 +1276,8 @@ class FFTCGAECEnv(AECEnv):
     def discard(self) -> None:
         """Take apart the game of a copy that nobody will look at again."""
         discard(self._game)
+        if self._block_play is not None:
+            self._block_play.release()
 
     def _list_actions(self) -> None:
         """Have the actions listed after a move, unless the game is over."""

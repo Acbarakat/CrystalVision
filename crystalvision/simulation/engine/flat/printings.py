@@ -223,10 +223,13 @@ class Printings:
         self._free = self._end = 0  # the room for programs that was not used yet
         #: what ``play.py`` made of the numbers of an ability
         self.actions: dict[int, ActivateAbility] = {}
+        #: and ``ismcts.py``: ``BlockPlay.choice_codes`` -> the number of a key
+        self.keys: dict[int, int] = {}
         #: and ``waiting.py``: what it is called on the stack
         self.labels: dict[tuple[int, int], tuple[str, bool]] = {}
         #: and ``rest.py``: copies of the cards, for all games that rested once
         self.copies: dict[int, Card] = {}
+        self._ranks = array("i")
         self._numbers: dict[Card, int] = {}
         self._names: dict[str, int] = {}
         self.names: list[str] = []
@@ -294,6 +297,14 @@ class Printings:
         self.cards.append(None)
         self.abilities.append(())
         return number
+
+    def ranks(self) -> array:
+        """For each printing, how many codes here come before its own."""
+        if len(self._ranks) != len(self.cards):
+            codes = ["" if card is None else card.code for card in self.cards]
+            order = {code: i for i, code in enumerate(sorted(set(codes)))}
+            self._ranks = array("i", [order[code] for code in codes])
+        return self._ranks
 
     def room(self, count: int) -> int:
         """Where ``count`` numbers can be written; less than a row."""

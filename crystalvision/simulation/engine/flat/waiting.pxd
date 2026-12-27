@@ -16,6 +16,8 @@ cdef class Waiting:
     cdef readonly dict serials
 
     cpdef object forget(self, int known)
+    @cython.locals(serial=object)
+    cpdef object copy_from(self, Waiting like, dict memo)
     cpdef object clear(self)
     @cython.locals(e=int, stack=list)
     cdef object write(self, int* S, GameState state, list pending)

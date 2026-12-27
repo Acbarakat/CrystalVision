@@ -8,9 +8,11 @@ the model, so it needs no training and no hand-made features.
 
 One iteration:
 
-1. **Clone** the live env with :func:`engine.clone.clone`, which never
-   touches the original game (closure- and Lua-aware deep copy). The copy
-   starts with an empty log; the search never reads the log.
+1. **Copy** the live env with ``env.copy_to_simulate()``, which never touches
+   the original game. If the game is played on its block, that is all that is
+   copied, and the copy of an earlier iteration is used again where possible
+   (``env.start_again``). The copy starts with an empty log; the search never
+   reads the log.
 2. **Determinize** for the deciding seat (the observer) with
    :func:`determinize`. Under ``reveal=forget`` the observer knows its own
    Hand and the public zones only, so the copy redistributes, uniformly at
@@ -55,11 +57,12 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 import time
 
 from ..engine.actions import PlayCard
 from ..engine.agents import RandomAgent
-from ..engine.clone import clone, fingerprint
+from ..engine.clone import summary
 from ..engine.draws import pick, shuffle
 from ..engine.memory import fewer_gc_passes
 from ..envs.pettingzoo import DiscardOne, SeededSelectors
@@ -115,8 +118,7 @@ def action_key(env, action) -> tuple:
     if isinstance(action, PlayCard):
         return (seat, "PlayCard", env.hand_card(seat, action.hand_index).code)
     if isinstance(action, DiscardOne):
-        hand = env.game.state.players[env.game.state.turn_player].hand
-        return (seat, "DiscardOne", hand[action.hand_index].code)
+        return (seat, "DiscardOne", env.hand_card(seat, action.hand_index).code)
     return (seat, action)
 
 
@@ -128,11 +130,45 @@ def card_choice(env, action) -> tuple[str, str] | None:
     return kind, code
 
 
-def _unique_keys(env, actions) -> dict:
+#: Each key that was ever used, and its number. A search uses the numbers.
+KEYS: list[tuple] = []
+_NUMBERS: dict[tuple, int] = {}
+_NEW_KEY = threading.Lock()
+
+
+def _number(key: tuple) -> int:
+    found = _NUMBERS.get(key)
+    if found is None:
+        with _NEW_KEY:
+            found = _NUMBERS.get(key)
+            if found is None:
+                KEYS.append(key)
+                found = _NUMBERS[key] = len(KEYS) - 1
+    return found
+
+
+def key_numbers(env) -> list[int]:
+    """The number of the ``action_key`` of every legal action."""
+    codes = env.choice_codes()
+    if codes is None:
+        return [_number(action_key(env, action)) for action in env.legal_actions]
+    known: dict = env.printings.keys
+    numbers = [known.get(code) for code in codes]
+    if None in numbers:
+        actions = env.look_at_actions()
+        for index, code in enumerate(codes):
+            if numbers[index] is None:
+                key = action_key(env, actions[index])
+                numbers[index] = known[code] = _number(key)
+    return numbers
+
+
+def _first_indices(numbers: list[int]) -> dict[int, int]:
     """``{key: first index}`` in action order (duplicate cards share a key)."""
     keys: dict = {}
-    for index, action in enumerate(actions):
-        keys.setdefault(action_key(env, action), index)
+    for index, number in enumerate(numbers):
+        if number not in keys:
+            keys[number] = index
     return keys
 
 
@@ -209,6 +245,8 @@ class ISMCTSPolicy:
             SeededSelectors.from_spec(None, sim_sub_decisions)  # validates
         self.sim_sub_decisions = sim_sub_decisions
         self.last_root: dict | None = None
+        # Copies whose simulation is over and that can be the next one.
+        self._copies: list = []
         self.stats = {
             "decisions": 0,
             "searches": 0,
@@ -239,8 +277,11 @@ class ISMCTSPolicy:
 
     def choose_index(self, env, seat: int) -> int:
         with fewer_gc_passes():
-            index = self._search(env, seat)
-        choice = card_choice(env, env.legal_actions[index])
+            try:
+                index = self._search(env, seat)
+            finally:
+                self._end_search()
+        choice = card_choice(env, env.look_at_actions()[index])
         if choice is not None:
             counts = self.card_log[choice[0]]
             counts[choice[1]] = counts.get(choice[1], 0) + 1
@@ -249,16 +290,15 @@ class ISMCTSPolicy:
     def _search(self, env, seat: int) -> int:
         if env.render_mode is not None:
             raise ValueError("ISMCTS searches a headless env (render_mode=None)")
-        actions = env.legal_actions
         self.stats["decisions"] += 1
-        if len(actions) == 1:
+        if env.count_actions() == 1:
             self.stats["single_action"] += 1
             self.last_root = None
             return 0
         start = time.perf_counter()
-        before = fingerprint(env.game) if self.verify else None
+        before = summary(env.game) if self.verify else None
         root = Node()
-        keys = _unique_keys(env, actions)
+        keys = _first_indices(key_numbers(env))
         ran = 0
         while ran < self.iterations:
             self._iterate(env, seat, root)
@@ -283,12 +323,12 @@ class ISMCTSPolicy:
             ),
         )
         self.last_root = {
-            repr(key): (child.visits, child.reward)
+            repr(KEYS[key]): (child.visits, child.reward)
             for key, child in root.children.items()
         }
         if self.verify:
             self.stats["verified_searches"] += 1
-            if fingerprint(env.game) != before:
+            if summary(env.game) != before:
                 self.stats["contamination"] += 1
                 raise RuntimeError("ISMCTS search changed the live game")
         if _get_registry is not None:
@@ -304,37 +344,43 @@ class ISMCTSPolicy:
 
     # ------------------------------------------------------------------
     def _simulation_env(self, env, observer: int, rng: random.Random):
-        replaced = env.replaced_in_simulations()
-        selectors = env.selectors
-        if selectors is not None and self.sim_sub_decisions is None:
-            # Drawn from only if ``needs_reseed``, and then it is another one. If nobody
-            # has drawn from it yet, it is not made for this either.
-            made = getattr(selectors, "_rng", None)
-            if made is not None:
-                replaced[id(made)] = made
-        sim = clone(env, replaced)
-        # Every simulated action comes from the copy's own legal actions.
-        sim.simulate()
-        kept = determinize(sim.game, observer, rng, self.reveal_mode)
+        sim = self._copies.pop() if self._copies else None
+        again = sim is not None and sim.start_again(env)
+        if not again:
+            sim = env.copy_to_simulate()
+        kept = sim.redeal(observer, rng, self.reveal_mode)
+        if kept is None:
+            kept = determinize(sim.game, observer, rng, self.reveal_mode)
         self.stats["known_opponent_cards_kept"] += kept
-        sim.game.rng = random.Random(rng.getrandbits(64))
+        game_seed = rng.getrandbits(64)
         payment_seed = rng.getrandbits(64)
-        if self.sim_sub_decisions is not None:
-            selectors = SeededSelectors.from_spec(
+        selectors, others = sim.selectors, None
+        if self.sim_sub_decisions is not None and not again:
+            selectors = others = SeededSelectors.from_spec(
                 rng.getrandbits(64), self.sim_sub_decisions
             )
-            selectors.install(sim.game)
-            sim.selectors = selectors
-            sim.payment_agent = selectors.make_payment_agent(payment_seed)
-            return sim
-        sim.payment_agent = (
+        elif self.sim_sub_decisions is not None or (
+            selectors is not None and selectors.needs_reseed
+        ):
+            selectors.reseed(rng.getrandbits(64))
+        agent = (
             RandomAgent(payment_seed)
-            if sim.selectors is None
-            else sim.selectors.make_payment_agent(payment_seed)
+            if selectors is None
+            else selectors.make_payment_agent(payment_seed)
         )
-        if sim.selectors is not None and sim.selectors.needs_reseed:
-            sim.selectors.reseed(rng.getrandbits(64))
+        sim.choose_with(game_seed, others, agent)
         return sim
+
+    def _end_simulation(self, sim) -> None:
+        if sim.has_no_objects():
+            self._copies.append(sim)
+        else:
+            sim.discard()
+
+    def _end_search(self) -> None:
+        """Copies are only good for one position."""
+        while self._copies:
+            self._copies.pop().discard()
 
     def _iterate(self, env, observer: int, root: Node) -> None:
         rng = random.Random(self.rng.getrandbits(64))
@@ -345,7 +391,7 @@ class ISMCTSPolicy:
         steps = 0
         while not sim.over:
             seat = sim.decision_player
-            keys = _unique_keys(sim, sim.legal_actions)
+            keys = _first_indices(key_numbers(sim))
             if not keys:
                 raise RuntimeError("no legal action in a live simulated game")
             untried = [key for key in keys if key not in node.children]
@@ -383,7 +429,7 @@ class ISMCTSPolicy:
         for visited, seat in path:
             visited.visits += 1
             visited.reward += outcome if seat == 0 else 1.0 - outcome
-        sim.discard()
+        self._end_simulation(sim)
 
     def _rollout(self, sim, rng: random.Random, steps: int) -> tuple[int, float]:
         """Play the simulation out; ``(steps, reward of seat 0)``.

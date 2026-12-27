@@ -29,6 +29,7 @@ from .compiled import (
     EXTENSIONS,
     HELPERS,
     MODULES,
+    MODULE_FLAGS,
     NUMERIC,
     PACKAGE,
     ROOT,
@@ -158,7 +159,11 @@ def build(jobs: int | None = None, tune: bool = False) -> Path:
             target = work / folder / directory.name
             target.mkdir(parents=True)
             for_all(
-                lambda name: compile_c(sources[name], _extension(target, name), flags)
+                lambda name: compile_c(
+                    sources[name],
+                    _extension(target, name),
+                    MODULE_FLAGS.get(name, flags),
+                )
             )
             return target
 
@@ -220,6 +225,8 @@ def main(argv: list[str] | None = None) -> int:
     start = time.perf_counter()
     directory = build(options.jobs, options.tune)
     print(f"{directory} ({time.perf_counter() - start:.0f} s)")
+    # Otherwise the first game with a network player does that.
+    subprocess.run([sys.executable, "-m", f"{PACKAGE}.learning.inference"], check=False)
     return 0
 
 

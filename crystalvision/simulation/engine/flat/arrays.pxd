@@ -14,6 +14,18 @@ cdef inline int* pointer(object block) except NULL:
     return (<array?> block).data.as_ints
 
 
+cdef inline float* floats(object block) except NULL:
+    return (<array?> block).data.as_floats
+
+
+cdef inline short* shorts(object block) except NULL:
+    return (<array?> block).data.as_shorts
+
+
+cdef inline signed char* signs(object block) except NULL:
+    return (<array?> block).data.as_schars
+
+
 cdef inline int clear(object block) except -1:
     memset((<array?> block).data.as_voidptr, 0, len(block) * sizeof(int))
 
@@ -34,6 +46,7 @@ cdef inline void copy_rest(int* to, int* block) noexcept:
     copy_part(to, block, S_PENDING, block[S_NPENDING] * E_SIZE)
     copy_part(to, block, S_CASTS, 2 * block[S_NCASTS])
     copy_part(to, block, S_DEALT, 2 * block[S_NDEALT])
+    copy_part(to, block, S_WATCHES, block[S_NWATCHES] * WATCH_SIZE)
     copy_part(to, block, S_NOTES, block[S_NNOTES] * NOTE_SIZE)
     copy_part(to, block, S_GONE, min(block[S_NGONE], GONE_MAX) * F_SIZE)
 

@@ -1,4 +1,5 @@
 import multiprocessing
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,16 @@ def no_langfuse_credentials(monkeypatch):
     # a real .env (python-dotenv, see crystalvision/simulation/llm/env.py) must
     # not put keys back
     monkeypatch.setenv("CRYSTALVISION_LOAD_DOTENV", "0")
+
+
+@pytest.fixture(autouse=True)
+def torch_may_use_every_algorithm():
+    """Network players allow torch only deterministic algorithms, for the whole
+    process. Other tests need some that are not."""
+    yield
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.are_deterministic_algorithms_enabled():
+        torch.use_deterministic_algorithms(False)
 
 
 @pytest.fixture(scope="session")
