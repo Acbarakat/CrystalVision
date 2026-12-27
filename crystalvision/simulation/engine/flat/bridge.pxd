@@ -77,7 +77,7 @@ cdef class Bridge:
     cdef int write_numbers(self, int* S, GameState state, Game game) except -1
     @cython.locals(state=GameState, player=PlayerState, S=cython.p_int, B=cython.p_int, seat=int, p=int, w=int, z=int, f=int, n=int, i=int, watches=list)
     cpdef object read(self, Game game)
-    @cython.locals(permanent=Permanent, n=int, _=int, rows=list)
+    @cython.locals(permanent=Permanent, n=int, i=int, known=int, rows=list)
     cdef bint read_field(self, int* S, int* B, object zone, int count, int f) except -1
     @cython.locals(cards=list, reverse=bint, n=int, i=int, step=int, first=int, seen=int, viewer=int, _=int, known=dict)
     cdef object read_cards(self, int* S, int* B, object zone, int which, int count, int start)

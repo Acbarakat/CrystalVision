@@ -620,10 +620,12 @@ class Bridge:
         n = S[count]
         if n == B[count] and equal(S, B, f, n * F_SIZE):
             return False
-        rows = []
-        for _ in range(n):
+        rows, known = [], B[count]
+        for i in range(n):
             permanent: Permanent = self.permanents[S[f + F_UID]]
-            if not equal(S, B, f, F_SIZE):
+            # Beyond the end ``B`` may still have the row of one that had left, as it was
+            # before. It is back when a step was taken back.
+            if i >= known or not equal(S, B, f, F_SIZE):
                 self.read_permanent(S, permanent, f)
             rows.append(permanent)
             f += F_SIZE
