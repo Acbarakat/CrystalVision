@@ -10,6 +10,8 @@ one of the ``thinkers``, so the others answer at once whatever these do.
 
 ``server.submit(game_id, "act", 0, index, revision)`` returns a future instead of waiting
 (``asyncio.wrap_future`` makes it awaitable), so one thread can serve many players.
+``server.submit_all`` takes many requests at once, which costs much less than one after
+the other: most of the time of a request is spent on the way.
 
 The shards are forked after the cards and scripts were loaded, and share them: a shard
 takes about 15 MB of its own, and a few KB for each game.
@@ -18,10 +20,10 @@ takes about 15 MB of its own, and a few KB for each game.
 from __future__ import annotations
 
 import gc
-import itertools
 import multiprocessing
+import pickle
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from typing import Any
 
@@ -48,29 +50,42 @@ def _look(registry: GameRegistry, game_id: str, view: Callable, *args) -> Any:
         return view(game, *args)
 
 
+def _answer(registry: GameRegistry, method: str, args: tuple, kwargs: dict) -> tuple:
+    """Whether a request has failed, and the answer or the error."""
+    try:
+        if method == "look":
+            # An error on the way back would be one of all requests
+            answer = pickle.loads(pickle.dumps(_look(registry, *args)))
+        else:
+            answer = getattr(registry, method)(*args, **kwargs)
+        return False, answer
+    except Exception as error:  # noqa: BLE001 - raised where it was asked for
+        try:
+            pickle.loads(pickle.dumps(error))
+        except Exception:  # noqa: BLE001 - some errors cannot travel
+            error = GameServerError(f"{type(error).__name__}: {error}")
+        return True, error
+
+
 def _serve(connection, options: dict) -> None:
-    """What a shard does: answer one request after the other."""
+    """What a shard does: answer requests, a list of them at a time."""
     registry = GameRegistry(**options)
     while True:
         try:
-            request = connection.recv()
+            requests = connection.recv()
         except EOFError:
             return
-        if request is None:
+        if requests is None:
             return
-        number, method, args, kwargs = request
+        first, count, packed = requests
         try:
-            if method == "look":
-                answer = _look(registry, *args)
-            else:
-                answer = getattr(registry, method)(*args, **kwargs)
-            failed = False
-        except Exception as error:  # noqa: BLE001 - raised where it was asked for
-            answer, failed = error, True
-        try:
-            connection.send((number, failed, answer))
-        except (TypeError, AttributeError, ValueError) as error:  # cannot be pickled
-            connection.send((number, True, TypeError(f"{method}: {error}")))
+            requests = pickle.loads(packed)
+        except Exception as error:  # noqa: BLE001 - a view nobody knows here
+            error = GameServerError(f"{type(error).__name__}: {error}")
+            answers = [(True, error)] * count
+        else:
+            answers = [_answer(registry, *request) for request in requests]
+        connection.send((first, answers))
 
 
 class _Shard:
@@ -85,8 +100,8 @@ class _Shard:
         theirs.close()
         self.games = 0
         self.lock = threading.Lock()
-        self.numbers = itertools.count()
-        self.waiting: dict[int, Future] = {}
+        self.count = 0  # of requests so far
+        self.waiting: dict[int, list[Future]] = {}  # by the number of the first one
         self.dead = False
         self.reader = threading.Thread(target=self._read, name=name, daemon=True)
 
@@ -94,36 +109,40 @@ class _Shard:
         """Hand the answers out."""
         while True:
             try:
-                number, failed, answer = self.connection.recv()
+                first, answers = self.connection.recv()
             except (EOFError, OSError):
                 break
-            future = self.waiting.pop(number)
-            if failed:
-                future.set_exception(answer)
-            else:
-                future.set_result(answer)
+            for future, (failed, answer) in zip(self.waiting.pop(first), answers):
+                if failed:
+                    future.set_exception(answer)
+                else:
+                    future.set_result(answer)
         with self.lock:
             self.dead = True
             waiting, self.waiting = self.waiting, {}
-        for future in waiting.values():
-            future.set_exception(ShardDied("The process of the game has ended"))
+        for futures in waiting.values():
+            for future in futures:
+                future.set_exception(ShardDied("The process of the game has ended"))
 
     def ask(self, method: str, *args, **kwargs) -> Future:
-        future: Future = Future()
+        return self.ask_all([(method, args, kwargs)])[0]
+
+    def ask_all(self, requests: list[tuple]) -> list[Future]:
+        """Send requests, each a method, its arguments and those with a name."""
+        futures: list[Future] = [Future() for _ in requests]
+        packed = pickle.dumps(requests)
         with self.lock:
             if self.dead:
                 raise ShardDied("The process of the game has ended")
-            number = next(self.numbers)
-            self.waiting[number] = future
+            first = self.count
+            self.count += len(requests)
+            self.waiting[first] = futures
             try:
-                self.connection.send((number, method, args, kwargs))
-            except (BrokenPipeError, OSError):
-                self.waiting.pop(number, None)
+                self.connection.send((first, len(requests), packed))
+            except OSError:
+                self.waiting.pop(first, None)
                 raise ShardDied("The process of the game has ended") from None
-            except BaseException:  # the request cannot be pickled
-                self.waiting.pop(number, None)
-                raise
-        return future
+        return futures
 
     def end(self) -> None:
         with self.lock:
@@ -187,7 +206,10 @@ class GameServer:
         with self._lock:
             number = min(
                 self._quick if quick else self._slow,
-                key=lambda number: (self._shards[number].dead, self._shards[number].games),
+                key=lambda number: (
+                    self._shards[number].dead,
+                    self._shards[number].games,
+                ),
             )
             shard = self._shards[number]
             shard.games += 1
@@ -222,11 +244,34 @@ class GameServer:
 
     def submit(self, game_id: str, method: str, *args) -> Future:
         """Ask for ``GameRegistry.method(game_id, *args)``."""
-        if method not in ABOUT_GAMES and method != "look":
-            raise ValueError(f"{method!r} is not one of {sorted(ABOUT_GAMES)}")
-        number, name = self._shard(game_id)
+        return self.submit_all([(game_id, method, *args)])[0]
+
+    def submit_all(self, requests: Sequence[tuple]) -> list[Future]:
+        """The same for many: each is what :meth:`submit` takes. Those about one shard
+        travel together, and are answered in this order."""
+        shares: dict[int, list[int]] = {}  # shard -> the places of its requests
+        sent: list[tuple] = []
+        for place, (game_id, method, *args) in enumerate(requests):
+            if method not in ABOUT_GAMES and method != "look":
+                raise ValueError(f"{method!r} is not one of {sorted(ABOUT_GAMES)}")
+            number, name = self._shard(game_id)
+            shares.setdefault(number, []).append(place)
+            sent.append((method, (name, *args), {}))
+        futures: list[Any] = [None] * len(sent)
+        for number, places in shares.items():
+            try:
+                asked = self._shards[number].ask_all([sent[place] for place in places])
+            except Exception as error:  # noqa: BLE001 - for those who asked
+                asked = [Future() for _ in places]
+                for future in asked:
+                    future.set_exception(error)
+            for place, future in zip(places, asked):
+                futures[place] = self._answered(number, sent[place][0], future)
+        return futures
+
+    def _answered(self, number: int, method: str, answer: Future) -> Future:
+        """The future for the caller, who knows a game by a longer name."""
         shard = self._shards[number]
-        answer = shard.ask(method, name, *args)
         if method == "close":
             answer.add_done_callback(
                 lambda done: done.exception() or self._ended(shard)

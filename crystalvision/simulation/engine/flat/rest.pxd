@@ -2,7 +2,6 @@
 
 cimport cython
 
-from ..cards cimport Card
 from ..rules cimport Game
 from ..state cimport GameState, PlayerState
 from .arrays cimport identity, number_size, octets, pointer, read_number, write_number
@@ -37,6 +36,18 @@ cdef class Resting:
     cdef public int draws
     cdef public tuple choosers
 
+
+@cython.final
+cdef class Drawn:
+    cdef readonly object seed
+    cdef readonly object words
+
+    cpdef object again(self)
+
+
+@cython.locals(state=tuple, rounds=int, found=Drawn)
+cpdef object drawn(object rng, object seed)
+cpdef object again(object rng)
 
 @cython.locals(room=bytearray, size=int)
 cpdef bytes pack(object block)

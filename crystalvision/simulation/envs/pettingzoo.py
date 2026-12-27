@@ -71,6 +71,7 @@ from ..engine.abilities import ActivateAbility, sequential_target_selection
 from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
 from ..engine.flat.play import BlockPlay, plays_on_block
 from ..engine.flat.printings import Printings
+from ..engine.flat.rest import Drawn, again, drawn
 from ..engine.rules import Game, GameRules
 from ..engine.state import Phase
 
@@ -239,6 +240,8 @@ class SeededSelectors:
         per game, and most games have no use for them."""
         if self._rng is None:
             self._rng = random.Random(self.seed)
+        elif type(self._rng) is Drawn:  # by a game that rests
+            self._rng = again(self._rng)
         return self._rng
 
     @rng.setter
@@ -668,12 +671,18 @@ class FFTCGAECEnv(AECEnv):
     # ------------------------------------------------------------------
     # Between two moves
     # ------------------------------------------------------------------
-    def rest(self) -> bool:
-        """Take as little memory as possible until somebody asks for the game or plays
-        on, which then works as before. The objects of the game are other ones then.
+    def rest(self, deep: bool = False) -> bool:
+        """Take little memory until somebody asks for the game or plays on, which then
+        works as before. The objects of the game are other ones then.
+
+        ``deep``: even less, for a game that may wait for long. That takes about 0.1 ms
+        more, because it finds out how often the random numbers were drawn.
 
         Returns False if that is not possible now: nothing has changed in that case."""
         if self.rests:
+            if deep:
+                resting, _plays, names, values = self._resting
+                self._put_random_numbers(drawn, resting.game, dict(zip(names, values)))
             return True
         game, player = self._game, self._block_play
         if game is None:
@@ -687,6 +696,8 @@ class FFTCGAECEnv(AECEnv):
         if not over:  # else nobody lists them again
             self._choices = self._settled = None
         attributes = self.__dict__
+        if deep:
+            self._put_random_numbers(drawn, game, attributes)
         for name, value in _new_books().items():
             if attributes[name] == value:
                 del attributes[name]
@@ -710,6 +721,19 @@ class FFTCGAECEnv(AECEnv):
                 return self.__dict__[name]
         raise AttributeError(f"{type(self).__name__!r} has no attribute {name!r}")
 
+    @staticmethod
+    def _put_random_numbers(how, game: Game, attributes: dict) -> None:
+        """Replace the generators of the game by ``how(generator, seed)``: ``drawn``."""
+        seed, selectors = attributes["seed"], attributes["selectors"]
+        game.rng = how(game.rng, seed)
+        if type(selectors) is SeededSelectors:
+            selectors._rng = how(selectors._rng, selectors.seed)
+        if attributes["_own_payment_agent"]:
+            agent = attributes["payment_agent"]
+            for one in getattr(agent, "agents", (agent,)):
+                if hasattr(one, "rng"):
+                    one.rng = how(one.rng, seed)
+
     def _wake(self) -> None:
         """Be again as before :meth:`rest`."""
         changed = self.__dict__
@@ -718,6 +742,10 @@ class FFTCGAECEnv(AECEnv):
         attributes.update(zip(names, values))
         attributes.update(changed)
         self.__dict__ = attributes
+        if type(resting.game.rng) is Drawn:
+            self._put_random_numbers(
+                lambda rng, _seed: again(rng), resting.game, attributes
+            )
         player = BlockPlay()
         player.wake(resting)
         self._game = resting.game

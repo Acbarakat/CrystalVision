@@ -326,7 +326,7 @@ class BlockPlay(Asked):
 
     def wake(self, resting: Resting) -> None:
         """Go on with ``resting.game``. This player must be a new one."""
-        game, bridge = resting.game, self.bridge
+        bridge = self.bridge
         if resting.bridge is not None:  # its objects are up to date
             bridge = resting.bridge
             bridge.block, bridge.synced = self.bridge.block, self.bridge.synced

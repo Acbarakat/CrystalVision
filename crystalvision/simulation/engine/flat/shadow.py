@@ -128,7 +128,7 @@ class Shadow:
 
     def rest(self, twin) -> None:
         """Let the twin rest, and wake it."""
-        rested = twin.rest()
+        rested = twin.rest(deep=self.rng.random() < 0.5)
         self.rests += rested
         self.restless += not rested
         twin._block_play.counts = self.steps

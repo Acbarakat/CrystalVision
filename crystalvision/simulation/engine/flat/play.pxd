@@ -73,7 +73,7 @@ cdef class BlockPlay(Asked):
     cpdef object rest(self, Game game)
     @cython.locals(state=GameState, first=int, found=list)
     cdef list lines(self, Game game)
-    @cython.locals(S=cython.p_int, bridge=Bridge, game=Game)
+    @cython.locals(S=cython.p_int, bridge=Bridge)
     cpdef object wake(self, Resting resting)
     cpdef object forget(self)
     @cython.locals(S=cython.p_int, code=int)

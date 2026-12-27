@@ -14,12 +14,12 @@ other ones than before: whoever looks at such a game must take it anew after eac
 from __future__ import annotations
 
 import copy
+import random
 import zlib
 from array import array
 from functools import lru_cache
 from typing import Any
 
-from ..cards import Card
 from ..rules import Game
 from ..state import GameState, PlayerState
 from .arrays import identity, number_size, octets, pointer, read_number, write_number
@@ -31,6 +31,8 @@ BYTES: list[bytearray] = []
 #: What does not fit into a block, or only a mark for it: such objects stay
 UNSAID = RARE | MINOR | GRANTED | ABILITIES
 LINES = 2048  # characters of a log that are compressed together
+WORDS = 624  # that ``random.Random`` makes at a time
+ROUNDS = 8  # so often, for a generator to be counted out
 
 
 class Log:
@@ -96,6 +98,46 @@ class Resting:
         self.lazy = self.alone = self.quiet = False
         self.draws = 0
         self.choosers: tuple = ()  # what ``BlockPlay.find_selectors`` has found
+
+
+# ----------------------------------------------------------------------
+# Random numbers
+# ----------------------------------------------------------------------
+class Drawn:
+    """A ``random.Random`` of a certain seed after so many words were drawn from it. The
+    generator itself takes 2.9 KB."""
+
+    __slots__ = ("seed", "words")
+
+    def __init__(self, seed: Any, words: int) -> None:
+        self.seed = seed
+        self.words = words
+
+    def again(self) -> random.Random:
+        made = random.Random(self.seed)
+        if self.words:
+            made.getrandbits(32 * self.words)
+        return made
+
+
+def drawn(rng: Any, seed: Any) -> Any:
+    """What there is to remember of ``rng``, which began with ``seed``: itself, if it
+    turns out to be another one."""
+    if type(rng) is not random.Random or seed is None:
+        return rng
+    state = rng.getstate()
+    for rounds in range(ROUNDS):
+        words = (rounds - 1) * WORDS + state[1][WORDS]
+        if words >= 0:
+            found = Drawn(seed, words)
+            if found.again().getstate() == state:
+                return found
+    return rng
+
+
+def again(rng: Any) -> Any:
+    """The generator that :func:`drawn` was given."""
+    return rng.again() if type(rng) is Drawn else rng
 
 
 # ----------------------------------------------------------------------

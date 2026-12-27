@@ -43,7 +43,9 @@ import hashlib
 import importlib.util
 import json
 import os
+import random
 import resource
+import statistics
 import sys
 import threading
 import time
@@ -394,33 +396,52 @@ def _uss_mb() -> float:
 
 
 def many_workload(
-    count: int, steps_per_game: int = 60, first: int = 0, traced: bool = False
+    count: int,
+    steps_per_game: int = 60,
+    first: int = 0,
+    traced: bool = False,
+    hosted: bool = False,
 ) -> dict:
     """``count`` live games in this process, stepped in turn (random moves).
 
-    ``traced`` measures the Python memory of the live games with tracemalloc
-    instead of the speed, which tracing would distort.
+    ``hosted``: a ``GameRegistry`` keeps them, else a list of environments does; the
+    games are the same. ``traced`` measures the Python memory of the live games with
+    tracemalloc instead of the speed, which tracing would distort.
     """
     warm_up()
     base = ladder.LADDER_SPACE + BENCH_BLOCK * 1_000_000 + 950_000 + first
     envs, policies = [], []
+    if hosted:
+        from crystalvision.simulation.server import GameRegistry
+
+        registry, hosts = GameRegistry(), []
 
     def create() -> None:
         for i in range(count):
             decks, pair, _label = ext.game_decks("starter_mix", base + i, i)
+            decks = [decks[pair[0]], decks[pair[1]]]
+            players = [RandomPolicy(2 * i), RandomPolicy(2 * i + 1)]
+            if hosted:
+                hosts.append(registry.create(decks, base + i, players).id)
+                continue
             env = FFTCGAECEnv(
-                [decks[pair[0]], decks[pair[1]]],
+                decks,
                 seed=base + i,
                 action_mode="base",
                 selectors=SeededSelectors(base + i),
             )
             env.reset(seed=base + i)
             envs.append(env)
-            policies.append([RandomPolicy(2 * i), RandomPolicy(2 * i + 1)])
+            policies.append(players)
 
     def play() -> int:
         steps = 0
         for _ in range(steps_per_game):
+            if hosted:
+                for game_id in hosts:
+                    before = registry.status(game_id).revision
+                    steps += registry.play(game_id, 1).revision - before
+                continue
             for env, pair_ in zip(envs, policies):
                 if env.game.over:
                     continue
@@ -429,11 +450,23 @@ def many_workload(
                 steps += 1
         return steps
 
+    def clear() -> None:
+        if hosted:
+            registry.expire(0)
+            hosts.clear()
+        envs.clear()
+        policies.clear()
+
+    def logs() -> list[str]:
+        if hosted:
+            return [_sha(registry.log(game_id)) for game_id in hosts]
+        return [_sha(env.game.state.log) for env in envs]
+
     if traced:
         # A few games first, so caches shared by all games are not counted.
         create()
         play()
-        del envs[:], policies[:]
+        clear()
         gc.collect()
         tracemalloc.start()
         before = tracemalloc.get_traced_memory()[0]
@@ -465,7 +498,7 @@ def many_workload(
         "steps_per_second": steps / seconds,
         "process_uss_mb": after,
         "mb_per_game": (after - before) / count,
-        "logs": _sha([_sha(env.game.state.log) for env in envs]),
+        "logs": _sha(logs()),
     }
 
 
@@ -478,7 +511,9 @@ def _server_pool(workers: int):
     return game_pool(workers)
 
 
-def many_processes(count: int, processes: int, steps_per_game: int = 60) -> dict:
+def many_processes(
+    count: int, processes: int, steps_per_game: int = 60, hosted: bool = False
+) -> dict:
     """``count`` live games spread over ``processes`` server processes."""
     share = count // processes
     if share < 1:
@@ -487,7 +522,7 @@ def many_processes(count: int, processes: int, steps_per_game: int = 60) -> dict
     with _server_pool(processes) as pool:
         sampler.start()
         jobs = [
-            pool.submit(many_workload, share, steps_per_game, share * i)
+            pool.submit(many_workload, share, steps_per_game, share * i, False, hosted)
             for i in range(processes)
         ]
         rows = [job.result() for job in jobs]
@@ -498,6 +533,61 @@ def many_processes(count: int, processes: int, steps_per_game: int = 60) -> dict
         "steps": sum(row["steps"] for row in rows),
         "steps_per_second": sum(row["steps_per_second"] for row in rows),
         "logs": _sha([row["logs"] for row in rows]),
+        **memory,
+    }
+
+
+def served_workload(count: int, processes: int, rounds: int = 60) -> dict:
+    """``count`` games of a ``GameServer``, each against a random policy, whose other
+    players are here: one thread that asks for the actions of a game and then chooses
+    one, for all games at once."""
+    from crystalvision.simulation.server import GameServer
+
+    warm_up()
+    base = ladder.LADDER_SPACE + BENCH_BLOCK * 1_000_000 + 950_000
+    rng, asked = random.Random(0), 0
+    sampler = MemorySampler(interval=0.1)
+
+    def ask(requests: list[tuple]) -> list:
+        """The answers to all of them."""
+        nonlocal asked
+        asked += len(requests)
+        return [future.result() for future in server.submit_all(requests)]
+
+    with GameServer(processes) as server:
+        games = []
+        for i in range(count):
+            decks, pair, _label = ext.game_decks("starter_mix", base + i, i)
+            both = [decks[pair[0]], decks[pair[1]]]
+            games.append(server.create(both, base + i, (None, "random")))
+        sampler.start()
+        start = time.perf_counter()
+        for _ in range(rounds):
+            mine = [game for game in games if game.seat == 0]
+            offers = ask([(game.id, "actions", 0) for game in mine])
+            ask(
+                [
+                    (game.id, "act", 0, rng.randrange(len(offer)), game.revision)
+                    for game, offer in zip(mine, offers)
+                ]
+            )
+            games = ask([(game.id, "play") for game in games])
+        seconds = time.perf_counter() - start
+        memory = sampler.stop()
+        logs = [server.log(game.id) for game in games]
+        waits = []  # of a player who is alone: one request at a time
+        for game in games[:200]:
+            begun = time.perf_counter()
+            server.status(game.id)
+            waits.append(time.perf_counter() - begun)
+    return {
+        "live_games": count,
+        "processes": processes,
+        "requests": asked,
+        "requests_per_second": asked / seconds,
+        "steps_per_second": sum(game.revision for game in games) / seconds,
+        "one_request_ms": 1000 * statistics.median(waits),
+        "logs": _sha(logs),
         **memory,
     }
 
@@ -715,6 +805,12 @@ def build_parser() -> ArgumentParser:
     p.add_argument("--counts", type=int, nargs="+", default=[1, 10, 100])
     p.add_argument("--steps", type=int, default=60, help="steps per game")
     p.add_argument("--processes", type=int, default=1, help="server processes")
+    p.add_argument("--hosted", action="store_true", help="kept by a GameRegistry")
+    p.add_argument("--out", type=Path, default=None)
+    p = sub.add_parser("served")
+    p.add_argument("--counts", type=int, nargs="+", default=[1, 10, 100, 1000])
+    p.add_argument("--steps", type=int, default=30, help="rounds of requests")
+    p.add_argument("--processes", type=int, default=1, help="server processes")
     p.add_argument("--out", type=Path, default=None)
     p = sub.add_parser("pool")
     p.add_argument("--players", nargs="+", default=["random", "snapshot_det"])
@@ -756,9 +852,14 @@ def main(argv=None) -> int:
         if args.out:
             args.out.write_text(body + "\n")
         return 0
-    if args.command in ("loops", "many", "batched"):
+    if args.command in ("loops", "many", "served", "batched"):
         if args.command == "loops":
             result = loops_workload(args.games)
+        elif args.command == "served":
+            result = [
+                served_workload(count, args.processes, args.steps)
+                for count in args.counts
+            ]
         elif args.command == "batched":
             result = [
                 batched_workload(
@@ -775,14 +876,18 @@ def main(argv=None) -> int:
             result = []
             for count in args.counts:
                 if args.processes > 1:
-                    result.append(many_processes(count, args.processes, args.steps))
+                    result.append(
+                        many_processes(count, args.processes, args.steps, args.hosted)
+                    )
                     continue
                 # A fresh process per count, so the memory of one does not
                 # count for the next.
                 row = {}
                 for traced in (False, True):
                     with ProcessPoolExecutor(1) as pool:
-                        job = pool.submit(many_workload, count, args.steps, 0, traced)
+                        job = pool.submit(
+                            many_workload, count, args.steps, 0, traced, args.hosted
+                        )
                         row.update(job.result())
                 result.append(row)
         body = json.dumps({args.command: result, "provenance": _provenance()}, indent=1)

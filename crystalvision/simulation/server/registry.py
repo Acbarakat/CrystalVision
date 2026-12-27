@@ -16,7 +16,8 @@ the other games do meanwhile.
 
 Between two moves a game takes a few KB (``FFTCGAECEnv.rest``). Only the ``awake`` games
 that were used last keep their objects, so that a game that is played quickly does not
-have to make them again and again.
+have to make them again and again. One that waits for ``sleep`` seconds takes even less,
+and 0.1 ms more to go on.
 
 Calls may come from several threads, but only one runs at a time: all games share the
 runtime of the card scripts, which is not thread-safe. A move takes a fraction of a
@@ -41,11 +42,13 @@ from typing import Any
 from ..engine.abilities import ActivateAbility
 from ..engine.actions import Payment, PlayCard
 from ..engine.cards import Card, deck_cards
+from ..engine.flat.rest import again, drawn
 from ..engine.rules import Game, GameRules
 from ..envs.pettingzoo import FFTCGAECEnv, SeededSelectors
 from ..learning.policies import RandomPolicy, play_out
 
 FOREVER = 1 << 30
+SLEEPERS = 4  # games at most that are put to sleep at a time
 
 
 class GameServerError(Exception):
@@ -111,6 +114,22 @@ class _Session:
         self.choices: list[tuple[int, int, Payment | None]] = []
         self.used = 0.0
 
+    def sleep(self) -> None:
+        """Take as little memory as possible."""
+        self.env.rest(deep=True)
+        for seat, policy in enumerate(self.policies):
+            if type(policy) is RandomPolicy and self.spec.seats[seat]:
+                policy.rng = drawn(policy.rng, _policy_seed(self.spec.seed, seat))
+
+    def wake(self) -> None:
+        for policy in self.policies:
+            if type(policy) is RandomPolicy:
+                policy.rng = again(policy.rng)
+
+
+def _policy_seed(seed: int, seat: int) -> int:
+    return 2 * seed + seat
+
 
 class _Paid:
     """Pays as somebody outside has said."""
@@ -152,6 +171,7 @@ class GameRegistry:
     """Games that are played at the same time in this process.
 
     ``limit``: how many there may be. ``awake``: how many of them keep their objects.
+    ``sleep``: seconds until one of the others takes as little memory as possible.
     ``idle``: seconds after which a game that nobody uses may be dropped, and only then,
     to make room for a new one. ``make``: makes the policy for a name and a seed.
     """
@@ -160,12 +180,14 @@ class GameRegistry:
         self,
         limit: int = 10_000,
         awake: int = 16,
+        sleep: float = 2.0,
         idle: float = 3600.0,
         make: Callable[[str, int], Any] = make_policy,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.limit = limit
         self.awake = awake
+        self.sleep = sleep
         self.idle = idle
         self._make = make
         self._clock = clock
@@ -173,6 +195,8 @@ class GameRegistry:
         self._sessions: dict[str, _Session] = {}
         #: Those with objects, the one that was used last at the end
         self._awake: OrderedDict[str, _Session] = OrderedDict()
+        #: Those at rest that do not sleep yet, in the same order
+        self._resting: OrderedDict[str, _Session] = OrderedDict()
         self._decks: dict[tuple[str, ...], list[Card]] = {}  # for all games with it
         self._created = 0
 
@@ -200,7 +224,9 @@ class GameRegistry:
         if len(decks) != 2 or len(seats) != 2:
             raise ValueError("A game has two decks and two seats")
         seed = secrets.randbits(48) if seed is None else seed
-        names = [seat if seat is None or isinstance(seat, str) else "" for seat in seats]
+        names = [
+            seat if seat is None or isinstance(seat, str) else "" for seat in seats
+        ]
         given = (None, None) if sub_decisions is None else sub_decisions
         if isinstance(given, Mapping):
             given = given.get(0), given.get(1)
@@ -227,7 +253,11 @@ class GameRegistry:
             env.play_trusted()  # nobody else changes it, and we check every choice
             env.logged = False
             policies = [
-                self._make(seat, 2 * seed + number) if isinstance(seat, str) else seat
+                (
+                    self._make(seat, _policy_seed(seed, number))
+                    if isinstance(seat, str)
+                    else seat
+                )
                 for number, seat in enumerate(seats)
             ]
             codes = tuple([tuple([card.code for card in deck]) for deck in played])
@@ -257,6 +287,7 @@ class GameRegistry:
             self._session(game_id)
             del self._sessions[game_id]
             self._awake.pop(game_id, None)
+            self._resting.pop(game_id, None)
 
     def expire(self, idle: float | None = None) -> list[str]:
         """Forget the games that nobody has used for ``idle`` seconds."""
@@ -395,6 +426,7 @@ class GameRegistry:
             if seat is None or session.policies[seat] is None or limit == 0:
                 return session.status
             most = FOREVER if limit is None else session.revision + limit
+            session.wake()
             session.revision = play_out(
                 session.env, session.policies, session.revision, most
             )
@@ -418,11 +450,19 @@ class GameRegistry:
 
     def _use(self, game_id: str, session: _Session) -> None:
         """``session`` was used just now. Others may have to rest."""
-        session.used = self._clock()
+        now = session.used = self._clock()
         self._awake[game_id] = session
         self._awake.move_to_end(game_id)
+        self._resting.pop(game_id, None)
         while len(self._awake) > self.awake:
-            self._awake.popitem(last=False)[1].env.rest()
+            other_id, other = self._awake.popitem(last=False)
+            other.env.rest()
+            self._resting[other_id] = other
+        for _ in range(SLEEPERS):
+            other_id = next(iter(self._resting), None)
+            if other_id is None or self._resting[other_id].used > now - self.sleep:
+                break
+            self._resting.pop(other_id).sleep()
 
     # ------------------------------------------------------------------
     # Games as data
@@ -455,9 +495,7 @@ class GameRegistry:
             try:
                 for revision, index, payment in exported["choices"]:
                     status = self.play(status.id, revision - status.revision)
-                    status = self.act(
-                        status.id, status.seat, index, revision, payment
-                    )
+                    status = self.act(status.id, status.seat, index, revision, payment)
                 return self.play(status.id, exported["revision"] - status.revision)
             except GameServerError:
                 self.close(status.id)

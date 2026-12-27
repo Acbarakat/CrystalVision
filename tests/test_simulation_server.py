@@ -2,6 +2,7 @@
 
 import copy
 import pickle
+import random
 import threading
 
 import pytest
@@ -57,7 +58,7 @@ def _play(env, moves, rests, seed=1):
         if env.over:
             break
         if rests:
-            rested += env.rest()
+            rested += env.rest(deep=rests == "deep")
         seat = env.decision_player
         env.advance(policies[seat].choose_index(env, seat))
         states.append(state_digest(env.game) + "".join(env.game.state.log[-3:]))
@@ -67,15 +68,18 @@ def _play(env, moves, rests, seed=1):
 # ----------------------------------------------------------------------
 # Games at rest
 # ----------------------------------------------------------------------
+@pytest.mark.parametrize("rests", ["little", "deep"])
 @pytest.mark.parametrize("trusted", [True, False])
 @pytest.mark.parametrize("make", [_env, shadow.any_env])
-def test_a_game_that_rests_after_every_move_goes_on_the_same(played, make, trusted):
+def test_a_game_that_rests_after_every_move_goes_on_the_same(
+    played, make, trusted, rests
+):
     envs = [make(), make()] if make is _env else [make(5), make(5)]
     if trusted:
         for env in envs:
             env.play_trusted()
     states, _ = _play(envs[0], 60, False)
-    same, rested = _play(envs[1], 60, True)
+    same, rested = _play(envs[1], 60, rests)
     assert same == states
     assert rested == len(states) > 30
     assert envs[0].game.state.log == envs[1].game.state.log
@@ -96,6 +100,50 @@ def test_a_game_at_rest_is_small(monkeypatch):
     assert set(env.__dict__) == {"_resting"}
     assert not env.over  # which wakes it
     assert not env.rests
+
+
+@pytest.mark.parametrize("words", [0, 1, 623, 624, 625, 3000])
+def test_random_numbers_are_counted(words):
+    rng = random.Random(SEED)
+    for _ in range(words):
+        rng.getrandbits(32)
+    found = rest.drawn(rng, SEED)
+    assert type(found) is rest.Drawn and found.words == words
+    assert rest.drawn(found, SEED) is found
+    assert rest.again(found).getstate() == rng.getstate()
+    assert rest.again(rng) is rng
+
+
+def test_random_numbers_of_another_kind_stay():
+    rng = random.Random(SEED)
+    assert rest.drawn(rng, SEED + 1) is rng
+    assert rest.drawn(rng, None) is rng
+    assert rest.drawn(None, SEED) is None
+    for _ in range(rest.ROUNDS * rest.WORDS + 1):  # more than are looked for
+        rng.getrandbits(32)
+    assert rest.drawn(rng, SEED) is rng
+    rng = random.Random(SEED)
+    rng.gauss(0, 1)  # which keeps a second number for later
+    assert rest.drawn(rng, SEED) is rng
+
+
+def test_selectors_of_a_game_in_a_deep_rest():
+    """Somebody outside may know them."""
+    decks, pair, _label = ladder.ext.game_decks("starter_mix", SEED, SEED)
+    selectors = SeededSelectors(SEED, mode="random")
+    env = FFTCGAECEnv(
+        [decks[pair[0]], decks[pair[1]]],
+        seed=SEED,
+        action_mode="base",
+        selectors=selectors,
+    )
+    env.reset(seed=SEED)
+    selectors.rng.random()
+    expected = selectors.rng.getstate()
+    env.rest(deep=True)
+    assert type(selectors._rng) is rest.Drawn
+    assert selectors.rng.getstate() == expected
+    assert env.rests
 
 
 def test_resting_leaves_no_trace_in_what_is_set_meanwhile():
@@ -338,6 +386,35 @@ def test_games_make_room():
     assert registry.games() == [third]
 
 
+def test_games_that_wait_fall_asleep(monkeypatch):
+    monkeypatch.setenv(play.SWITCH, "on")
+    now = [0.0]
+    registry = servers.GameRegistry(awake=1, sleep=5, clock=lambda: now[0])
+    alone = servers.GameRegistry(sleep=1e9)
+    seats = (None, "random")
+    games = [registry.create(DECKS, seed, seats) for seed in range(8)]
+    same = [alone.create(DECKS, seed, seats) for seed in range(8)]
+    for _round in range(6):
+        for place, game in enumerate(games):
+            now[0] += 1
+            games[place] = _finish(registry, game, 3)
+            same[place] = _finish(alone, same[place], 3)
+            asleep = [
+                session
+                for session in registry._sessions.values()
+                if session.env.rests
+                and type(session.env.__dict__["_resting"][0].game.rng) is rest.Drawn
+            ]
+            assert len(registry._awake) == 1
+            assert len(registry._resting) + len(asleep) == 7
+            if _round:
+                assert len(asleep) == 3
+                assert all(now[0] - session.used >= 5 for session in asleep)
+    for game, other in zip(games, same):
+        assert (game.revision, game.winner) == (other.revision, other.winner)
+        assert registry.log(game.id) == alone.log(other.id)
+
+
 def test_threads_may_share_a_registry():
     registry = servers.GameRegistry(awake=1)
     games = [registry.create(DECKS, seed, ("random",) * 2) for seed in range(4)]
@@ -391,6 +468,54 @@ def test_a_server_of_several_processes():
         server.close(slow.id)
         assert len(server.games()) == 4
         assert len(server.expire(0)) == 4 and not server.games()
+
+
+def test_many_requests_at_once():
+    with servers.GameServer(processes=2) as server:
+        games = [server.create(DECKS, seed) for seed in range(6)]
+        found = server.submit_all(
+            [(game.id, "actions", game.seat) for game in games]
+            + [(games[0].id, "act", 0, 0, 7), ("0:nothing", "status")]
+        )
+        actions = [future.result() for future in found[:6]]
+        assert actions == [server.actions(game.id, game.seat) for game in games]
+        with pytest.raises(servers.StaleRevision):
+            found[6].result()
+        with pytest.raises(servers.UnknownGame):
+            found[7].result()
+        with pytest.raises(ValueError):
+            server.submit(games[0].id, "create")
+        # Each at its place in the row, though one before it is refused
+        game = games[1]
+        first, refused, second = server.submit_all(
+            [
+                (game.id, "act", game.seat, 0, 0),
+                (game.id, "look", _itself),
+                (game.id, "status"),
+            ]
+        )
+        assert first.result() == second.result() != game
+        with pytest.raises(TypeError):
+            refused.result()
+        # What the other process cannot read does no harm to it
+        for view in (_Unknown(), threading.Lock()):
+            with pytest.raises((servers.GameServerError, TypeError)):
+                server.look(game.id, view)
+        assert server.status(game.id) == second.result()
+        # Those of a process that has ended fail, the others do not
+        server._shards[0].process.kill()
+        server._shards[0].process.join()
+        found = server.submit_all([(game.id, "status") for game in games])
+        dead = [future.exception() for future in found]
+        assert [type(error) for error in dead].count(servers.ShardDied) == 3
+        assert dead.count(None) == 3
+
+
+class _Unknown:
+    """Can be sent, but not be received."""
+
+    def __reduce__(self):
+        return int, ("nothing",)
 
 
 def _itself(_game):
