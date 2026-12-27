@@ -98,9 +98,9 @@ def play_game(
     env.play_trusted()
     env.logged = logger is not None
     steps = 0
-    if logger is None and all(type(policy) is RandomPolicy for policy in policies):
+    if logger is None:
         steps = play_out(env, policies, steps, MAX_STEPS)
-    while not env.over and steps < MAX_STEPS:
+    while logger is not None and not env.over and steps < MAX_STEPS:
         actions = env.legal_actions
         if not actions:
             break
@@ -108,20 +108,19 @@ def play_game(
         env.agent_selection = env.possible_agents[seat]
         policy = policies[seat]
         index = policy.choose_index(env, seat)
-        if logger is not None:
-            logger.decision(
-                game_id=game_id,
-                step=steps,
-                seat=seat,
-                agent=policy.name,
-                state=[round(float(v), 4) for v in state_features(env.game, seat)],
-                action=repr(actions[index]),
-                action_index=index,
-                legal_actions=[repr(a) for a in actions],
-                q=getattr(policy, "last_q", None) if policy.name != "random" else None,
-                reveal_mode=reveal_mode,
-                went_first=first_player == seat,
-            )
+        logger.decision(
+            game_id=game_id,
+            step=steps,
+            seat=seat,
+            agent=policy.name,
+            state=[round(float(v), 4) for v in state_features(env.game, seat)],
+            action=repr(actions[index]),
+            action_index=index,
+            legal_actions=[repr(a) for a in actions],
+            q=getattr(policy, "last_q", None) if policy.name != "random" else None,
+            reveal_mode=reveal_mode,
+            went_first=first_player == seat,
+        )
         # Without PettingZoo's rewards and terminations: the winner is read below.
         env.advance(index)
         steps += 1

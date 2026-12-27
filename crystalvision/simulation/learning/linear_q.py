@@ -33,14 +33,17 @@ from pathlib import Path
 
 import numpy as np
 
-from .features import FEATURE_NAMES, FEATURE_SIZE, action_features, action_rows
+from .features import FEATURE_NAMES, FEATURE_SIZE, decision_features
 
 
 def best_indices(values: list[float]) -> list[int]:
     """The positions of the highest values, equal ones up to rounding: for a few
     numbers faster than ``np.flatnonzero(values >= values.max() - 1e-12)``."""
-    least = max(values) - 1e-12
-    return [index for index, value in enumerate(values) if value >= least]
+    least, found = max(values) - 1e-12, []
+    for index, value in enumerate(values):
+        if value >= least:
+            found.append(index)
+    return found
 
 
 class LinearQAgent:
@@ -99,13 +102,15 @@ class LinearQAgent:
         self.last_q: float | None = None
 
     # ------------------------------------------------------------------
+    def decision_features(self, env, seat: int) -> np.ndarray:
+        """phi(s, a) of every current action, one per row."""
+        return decision_features(env, seat)
+
     def q_values(
         self, env, seat: int, avg_weights: np.ndarray | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         """Compute Q-values using either actual or averaged weights."""
-        phis = np.array(
-            action_rows(env.game, seat, env.legal_actions), dtype=np.float64
-        )
+        phis = self.decision_features(env, seat)
         weights = avg_weights if avg_weights is not None else self.w
         return phis, phis @ weights
 
@@ -128,9 +133,9 @@ class LinearQAgent:
 
     # ------------------------------------------------------------------
     def choose_index(self, env, seat: int) -> int:
-        actions = env.legal_actions
-        if len(actions) == 1:
-            self.last_features = action_features(env.game, seat, actions[0])
+        count = env.count_actions()
+        if count == 1:
+            self.last_features = self.decision_features(env, seat)[0]
             self.last_q = float(self.last_features @ self.w)
             return 0
         phis, q = self.q_values(env, seat)
@@ -138,7 +143,7 @@ class LinearQAgent:
         if not all(map(math.isfinite, values)):
             raise FloatingPointError(f"Non-finite Q-values: {q}")
         if self.training and self.rng.random() < self.current_epsilon():
-            index = self.rng.randrange(len(actions))
+            index = self.rng.randrange(count)
         else:
             # Use averaged weights for evaluation if enabled
             if self.weight_average and self.w_avg is not None:

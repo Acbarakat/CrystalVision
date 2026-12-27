@@ -10,6 +10,7 @@ from crystalvision.simulation.decks import load_deck_codes
 from crystalvision.simulation.engine.agents import HumanAgent, RandomAgent
 from crystalvision.simulation.engine.heuristics import HeuristicPaymentAgent
 from crystalvision.simulation.engine.cards import deck_cards, load_card_database
+from crystalvision.simulation.engine.loop import play
 from crystalvision.simulation.engine.replay import (
     GameRecord,
     GameRecorder,
@@ -539,24 +540,22 @@ def main(argv: list[str] | None = None) -> int:
                 reveal_mode=args.reveal,
                 viewer=0 if viewer is None else viewer,
             )
-        steps = 0
-        while not game.over and steps < args.max_steps:
-            actions = game.legal_actions()
-            if not actions:
-                break
-            decision_player = game.decision_player
-            action = agents[decision_player].choose(game, actions)
-            game.apply(action, player_index=decision_player)
-            steps += 1
+
+        def show(action) -> bool:
+            """Whether to stop, after ``action`` was played and shown."""
             if args.verbose:
                 print(game.render())
                 print(action)
                 print()
             if renderer is not None:
                 if not renderer.handle_events():
-                    break
+                    return True
                 renderer.render()
                 renderer.tick()
+            return False
+
+        shown = args.verbose or renderer is not None
+        play(game, agents, args.max_steps, after=show if shown else None)
 
         if renderer is not None:
             renderer.render()

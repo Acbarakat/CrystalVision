@@ -1,5 +1,6 @@
 """The C side of the rules on a block (``compiled.NUMERIC``: ``board.py``,
-``core.py``, ``damage.py``, ``effects.py`` and ``turns.py``) and of the names in ``schema.py`` (build time only).
+``core.py``, ``damage.py``, ``effects.py``, ``turns.py`` and ``facts.py``) and of the
+names in ``schema.py`` (build time only).
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ import ast
 from .schema import layout
 
 #: Parameters that are C pointers
-ARRAYS = {"S", "G", "D", "T", "R", "out", "cp", "who"}
+ARRAYS = {"S", "G", "D", "T", "R", "X", "out", "cp", "who"}
 DIRECTIVES = "# cython: wraparound=False, cdivision=True\n"
 
 

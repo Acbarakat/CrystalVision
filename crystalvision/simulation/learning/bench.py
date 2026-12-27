@@ -323,14 +323,24 @@ def _cli_game(seed: int, record: bool = False, frame=None):
     agents = [RandomAgent(seed), RandomAgent(seed + 1)]
     game = Game([decks[pair[0]], decks[pair[1]]], names=pair, seed=seed)
     recorder = GameRecorder.attach(game) if record else None
+    try:
+        from crystalvision.simulation.engine.loop import play as play_loop
+    except ImportError:  # an older checkout
+        play_loop = _play_loop
+    after = None if frame is None else (lambda _action: frame(game))
+    return game, play_loop(game, agents, 5000, after), recorder
+
+
+def _play_loop(game, agents, limit: int, after) -> int:
+    """``engine/loop.py`` before there was such a file."""
     steps = 0
-    while not game.over and steps < 5000:
+    while not game.over and steps < limit:
         seat = game.decision_player
         game.apply(agents[seat].choose(game, game.legal_actions()), player_index=seat)
         steps += 1
-        if frame is not None:
-            frame(game)
-    return game, steps, recorder
+        if after is not None:
+            after(None)
+    return steps
 
 
 def loops_workload(games: int = 40, frames_games: int = 1) -> dict:

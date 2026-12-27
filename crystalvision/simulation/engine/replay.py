@@ -40,6 +40,7 @@ import json
 import os
 import tempfile
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -57,6 +58,8 @@ from .actions import (
 )
 from .cards import Card, deck_cards, load_card_database
 from .digest import game_text, stable
+from .flat.play import BlockPlay
+from .loop import Loop
 from .rules import Game, GameRules, IllegalAction
 from .state import Permanent
 
@@ -286,8 +289,11 @@ class StateHasher:
         self._rng_text = ""
         self._rules: GameRules | None = None
         self._rules_text = ""
+        self._drawn: tuple = ()
 
-    def digest(self, game: Game) -> str:
+    def digest(self, game: Game, player: BlockPlay | None = None) -> str:
+        """``player`` plays the game, if it is played on a block, and knows most of
+        what has not changed since the last digest."""
         log = game.state.log
         if len(log) < self._seen:
             raise RecordError("The game log shrank; it can only grow")
@@ -295,14 +301,18 @@ class StateHasher:
             self._log.update(line.encode("utf-8"))
             self._log.update(b"\n")
         self._seen = len(log)
-        rng_state = game.rng.getstate()
-        if rng_state != self._rng_state:
-            self._rng_state = rng_state
-            self._rng_text = repr(rng_state)
+        drawn = () if player is None or not player.alone else (player, player.draws)
+        if not drawn or drawn != self._drawn:
+            rng_state = game.rng.getstate()
+            if rng_state != self._rng_state:
+                self._rng_state = rng_state
+                self._rng_text = repr(rng_state)
+            self._drawn = drawn
         if game.rules is not self._rules:
             self._rules = game.rules
             self._rules_text = repr(stable(game.rules))
-        text = game_text(game, self._rng_text, self._rules_text)
+        players = None if player is None else player.players_text(game)
+        text = game_text(game, self._rng_text, self._rules_text, players)
         whole = hashlib.sha256(text.encode("utf-8"))
         whole.update(self._log.digest())
         return whole.hexdigest()
@@ -592,6 +602,7 @@ class GameRecorder:
         self.meta: dict = {}
         self.initial_digest = ""
         self.hasher = StateHasher()
+        self.player: BlockPlay | None = None  # who plays the game, on a block
         self.failed: BaseException | None = None
         self._open: dict | None = None
         self._asking = False
@@ -718,6 +729,16 @@ class GameRecorder:
     def step(self, kind: str, **data: Any):
         return _Step(self, kind, data)
 
+    @contextmanager
+    def playing(self, player: BlockPlay, action: Any, seat: int):
+        """:meth:`step` of an action that ``player`` plays for the engine."""
+        self.player = player
+        try:
+            with self.step("action", action=action, player=seat):
+                yield
+        finally:
+            self.player = None
+
     def _begin(self, kind: str, data: dict) -> bool:
         if self._open is not None or self.failed is not None:
             return False  # nested (part of the open step) or recording stopped
@@ -734,7 +755,7 @@ class GameRecorder:
 
     def _commit(self) -> None:
         step, self._open = self._open, None
-        step["digest"] = self.hasher.digest(self.game)
+        step["digest"] = self.hasher.digest(self.game, self.player)
         self.steps.append(step)
 
     def _abort(self, error: BaseException) -> None:
@@ -859,11 +880,13 @@ class Replay:
         self.revision = 0
         self.hasher = StateHasher()
         self._segment = None
+        self._loop: Loop | None = None  # while :meth:`goto` plays
         self._feed = _Feed(self.game)
         self._check(self.record.initial_digest, "the initial state")
 
     def _check(self, expected: str, where: str) -> None:
-        digest = self.hasher.digest(self.game)
+        player = None if self._loop is None else self._loop.player
+        digest = self.hasher.digest(self.game, player)
         if self.verify and digest != expected:
             raise ReplayError(
                 f"re-simulation diverged at {where}: the state differs from the "
@@ -965,7 +988,8 @@ class Replay:
                 case "start":
                     self.game.start()
                 case "action":
-                    self.game.apply(
+                    play = self.game if self._loop is None else self._loop
+                    play.apply(
                         decode_action(step["action"]), player_index=step["player"]
                     )
             if feed.queue:
@@ -990,8 +1014,12 @@ class Replay:
             raise RecordError(f"Revision {revision} is outside 0..{self.revisions}")
         if revision < self.revision:
             self._rebuild()
-        while self.revision < revision:
-            self.forward()
+        self._loop = Loop(self.game)
+        try:
+            while self.revision < revision:
+                self.forward()
+        finally:
+            self._loop = None
         return self.game
 
     def back(self) -> Game:

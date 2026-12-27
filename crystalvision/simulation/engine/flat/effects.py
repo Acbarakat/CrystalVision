@@ -1182,7 +1182,7 @@ def depart(S, T, R, f, zone, says, broken, cause, causer):
 def seen_leaving(S, T, R, uid):
     """What cards do that waited for this permanent to break: ``on_delayed_break``,
     at once (``Game._resolve_break_watches``)."""
-    r = 0
+    r, left = 0, DONE
     for _ in range(S[S_NWATCHES]):
         w = S_WATCHES
         for i in range(S[S_NWATCHES]):
@@ -1209,14 +1209,12 @@ def seen_leaving(S, T, R, uid):
         R[r + E_HANDLER] = T[q + Q_ON + ON_DELAYED_BREAK_HANDLER]
         if not R[r + E_HANDLER]:
             continue
-        if not T[R[r + E_HANDLER] + H_PROGRAM]:
-            return LEFT_SCRIPT
-        left = perform(S, T, R)
+        left = perform(S, T, R) if T[R[r + E_HANDLER] + H_PROGRAM] else LEFT_SCRIPT
         if left:
-            return left
+            break
     if r:
-        close_frame(R)
-    return DONE
+        close_frame(R)  # also where a script is left: the effect around it stops too
+    return left
 
 
 def watch(S, R, uid):
@@ -1755,7 +1753,9 @@ def act_on(S, G, T, R, op, a, b):
             tell(S, SAYS_ACTIVATES, R[r + E_CARD], S[f + F_CARD], 0, 0)
         return NONE
     if op == V_MAY_DISCARD or op == V_DISCARD:
-        if S[p + P_NHAND] == 0 or op == V_MAY_DISCARD and R[r + R_MODE] != LIVE:
+        if S[p + P_NHAND] == 0:
+            return 0
+        if op == V_MAY_DISCARD and (R[r + R_MODE] != LIVE or G[S_ASKS] & KEEPS_CARDS):
             return 0
         discard_one(S, G, T, R, seat, SAYS_FROM_HAND)
         return 1

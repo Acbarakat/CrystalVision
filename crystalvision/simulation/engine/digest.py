@@ -144,9 +144,10 @@ def player_text(player: PlayerState) -> str:
     )
 
 
-def game_text(game: Game, rng: str, rules: str) -> str:
+def game_text(game: Game, rng: str, rules: str, players: str | None = None) -> str:
     """Everything a digest covers but the log. ``rng`` and ``rules`` are the texts
-    of the random generator's state and of the summary of the rules."""
+    of the random generator's state and of the summary of the rules, ``players`` that
+    of the players if it is known (``flat/text.py``)."""
     state: GameState = game.state
     rest = (
         state.turn,
@@ -198,5 +199,6 @@ def game_text(game: Game, rng: str, rules: str) -> str:
             ]
         ),
     )
-    players = tuple_text([player_text(player) for player in state.players])
+    if players is None:
+        players = tuple_text([player_text(player) for player in state.players])
     return f"({players}, {repr(rest)[1:]}"
