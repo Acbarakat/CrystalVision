@@ -11,7 +11,8 @@ from ..envs.pettingzoo import PartyAdd, PartyDeclare, PartyStart
 
 def play_out(env, policies, steps: int, limit: int) -> int:
     """Let ``policies`` play until the game is over or ``limit`` steps were made,
-    ``steps`` of them before. Returns the steps so far.
+    ``steps`` of them before. Returns the steps so far. A policy of None makes no
+    moves: it ends when that seat has to decide.
 
     ``env.advance`` plays the moves, so of PettingZoo's bookkeeping a policy may only
     read ``agent_selection``, and nobody any of it afterwards."""
@@ -27,6 +28,8 @@ def play_out(env, policies, steps: int, limit: int) -> int:
         if not env.count_actions():
             break
         seat = env.decision_player
+        if policies[seat] is None:
+            break
         env.agent_selection = env.possible_agents[seat]
         env.advance(policies[seat].choose_index(env, seat))
         steps += 1

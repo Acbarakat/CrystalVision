@@ -61,6 +61,7 @@ MODULES = (
     "learning.linear_q",
     "engine.flat.messages",
     "engine.flat.waiting",
+    "engine.flat.rest",
     "engine.flat.bridge",
     "engine.flat.asking",
     "engine.flat.text",

@@ -11,13 +11,17 @@ pytest.importorskip("pettingzoo")
 pytest.importorskip("lupa")
 
 from crystalvision.simulation.engine import compiled  # noqa: E402
-from crystalvision.simulation.engine.abilities import ActivateAbility  # noqa: E402
+from crystalvision.simulation.engine.abilities import (  # noqa: E402
+    ActivateAbility,
+    PermanentRef,
+)
 from crystalvision.simulation.engine.actions import (  # noqa: E402
     Attack,
     Block,
     DiscardToHandLimit,
     PartyAttack,
     Pass,
+    Payment,
     PlayCard,
 )
 from crystalvision.simulation.engine.agents import RandomAgent  # noqa: E402
@@ -492,6 +496,27 @@ def test_the_first_attacker_limits_blocks_after_it_left_the_field():
     state.players[0].hand.append(state.players[0].forwards.pop(0).card)
     state.response_player, state.response_passed = 1, {0}
     assert _both(env, Pass()) == [Block(1), Pass()]
+
+
+@pytest.mark.parametrize("others", [(), ("1-103C",)])
+def test_a_cost_that_was_paid_too_early_is_taken_back(others):
+    """Selphie is dulled and put into the Break Zone. Then the block finds that it has to
+    leave the ability to the engine, for which she must be ready again."""
+    env = _env()
+    game = env.game
+    _field(game, 0, "forwards", "1-142R")
+    selphie = _field(game, 0, "backups", *others, "18-007C")[-1]
+    yuna = _field(game, 1, "forwards", "12-105L")[0]
+    yuna.named_element, yuna.named_element_turn = "Fire", game.state.turn
+    source = PermanentRef(0, "backups", len(others))
+    action = ActivateAbility("18-007C:lua-activated", source, None, Payment())
+    twin = clone(game)
+    twin.apply(action)
+    env._block_play.counts = {}
+    env._block_play.apply(game, action, trusted=True)
+    assert state_digest(game) == state_digest(twin)
+    assert selphie not in game.state.players[0].backups
+    assert (0, at.LEFT_PROTECTED) in env._block_play.counts
 
 
 def test_other_rules_are_played_by_the_engine():

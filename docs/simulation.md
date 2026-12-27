@@ -31,6 +31,7 @@ its own.
 | `crystalvision/simulation/engine/logview.py` | Docked, scrollable action-log panel for the pygame window (icons, thumbnails, latest-event highlight, stack recap) | Working |
 | `crystalvision/simulation/engine/render.py` | Optional pygame board renderer (`human` and `rgb_array` modes) | Working (text tiles, no card images yet) |
 | `crystalvision/simulation/envs/pettingzoo.py` | PettingZoo AEC wrapper around the engine | Working: reset/step/observe/render/close |
+| `crystalvision/simulation/server/` | Many games in one process (`GameRegistry`) or several (`GameServer`), for players outside and policies; see [speed.md](speed.md#a-server-for-many-games) | Working; no network protocol yet (#23) |
 | `crystalvision/simulation/engine/__init__.py` | Public exports | Working |
 | `crystalvision/simulate.py` | CLI for a basic 1v1 game using the new engine | Working: `python -m crystalvision.simulate 2016_FFVII 2016_FFX` (add `--human` to play or `--pygame` for the board view; `--seed N` replays a game exactly, while an omitted seed is a fresh random seed each run, printed as `Seed: N`; `--save FILE` / `--resume FILE` record and continue a game, see "Save, load and replay") |
 | `crystalvision/replay.py` | Headless replay/export CLI for saved games | Working: `python -m crystalvision.replay FILE [--to N | --step | --log [OUT]]` |

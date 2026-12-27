@@ -6,16 +6,19 @@ to the original version (f987977). The one exception is opt-in:
 
 The target was a tenth of the time and a tenth of the memory. With the
 [compiled engine](#the-compiled-engine) and [games on the block](#games-on-the-block)
-every kind of game without a network takes a tenth of the time or less. Games with a
-network player do not, and memory is far from it:
+every kind of game without a network takes a tenth of the time or less. A game that waits
+for its next move takes less than a tenth of the memory. Games with a network player and
+the memory of a whole process do not get there:
 
 - searches are **44x to 54x faster**, random games **39x to 41x**, linear-Q snapshot
   games **15x to 16x**, and rendered frames 13x;
 - command-line games are **47x** faster, recorded games **11x** and replays **10x**;
 - games with a network player are **2.4x** (raw network) and **2.3x** (guided
   search) faster one at a time, and **3.6x** and **5.0x** with batching;
-- a process without torch needs **1.9x to 2.5x less memory**, a pool of 12
-  workers **3.0x to 5.1x less**, and a game in progress **2.0x less**.
+- a game in progress takes **24x to 44x less memory** between two moves, and 2.1x less
+  while it is played. A process with 1,000 games takes 61 MB instead of 366 MB;
+- a process without torch needs **1.9x to 2.5x less memory**, and a pool of 12
+  workers **3.0x to 5.1x less**.
 
 The changes before the compiled engine (#129) made games 1.6x to 2.8x faster, the
 compiled engine and the smaller savings with it another 1.2x to 2.1x, and games on
@@ -32,8 +35,9 @@ cores in WSL, Python 3.12.3):
 - **before:** 24cd2ae, `main` just before the compiled engine;
 - **now:** the compiled engine, tuned build, before games moved to the block. What
   that adds is measured in the plan, for [phase 2](flat-state-plan.md#phase-2-result),
-  [phase 3](flat-state-plan.md#phase-3-result), [phase 4](flat-state-plan.md#phase-4-result)
-  and [phase 5](flat-state-plan.md#phase-5-result). The numbers at the top include all of
+  [phase 3](flat-state-plan.md#phase-3-result), [phase 4](flat-state-plan.md#phase-4-result),
+  [phase 5](flat-state-plan.md#phase-5-result) and
+  [phase 6](flat-state-plan.md#phase-6-result). The numbers at the top include all of
   it, except for batching and pools.
 
 Six processes ran at a time, each on a physical core of its own, with the
@@ -96,11 +100,18 @@ the process has to itself.
 | 10 | 1025 | 1946 | 4440 | **4.3x** | 49 MB | 24 MB | 23 MB |
 | 100 | 949 | 2383 | 4693 | **4.9x** | 71 MB | 35 MB | 34 MB |
 
-On the block, 100 games make 6,000 to 7,000 decisions per second. One game in progress
-takes 142 KB of Python memory instead of 285 KB (measured with 100 live games after
-60 decisions each), but a new game takes 94 KB instead of 54 KB. Without the block
-these were 103 KB and 35 KB: a game now has its objects and its block. On the Python engine the numbers are 169 KB and
-78 KB, because every copy of a card in a deck has a larger attribute dictionary there.
+On the block, and with a [server](#a-server-for-many-games) that keeps the games:
+
+| Live games in one process | Decisions per second | Than original | Memory | Original |
+| --- | --- | --- | --- | --- |
+| 1 | 7,260 | 5.8x | 35 MB | 76 MB |
+| 10 | 26,000 | 24x | 36 MB | 76 MB |
+| 100 | 6,100 | 5.9x | 41 MB | 98 MB |
+| 1,000 | 5,090 | 5.0x | 61 MB | 366 MB |
+
+A game takes 12 KB of Python memory between two moves, and 6.5 KB once it has
+waited for two seconds, instead of 285 KB. While it is played it has its objects and its
+block, which is 139 KB.
 
 ### A pool of workers
 
@@ -123,6 +134,8 @@ python -m crystalvision.simulation.learning.bench time --workloads ismcts10 --wo
 python -m crystalvision.simulation.learning.bench loops
 python -m crystalvision.simulation.learning.bench many --counts 1 10 100
 python -m crystalvision.simulation.learning.bench many --counts 100 --processes 4
+python -m crystalvision.simulation.learning.bench many --counts 1000 --hosted
+python -m crystalvision.simulation.learning.bench served --counts 1000 --processes 4
 python -m crystalvision.simulation.learning.bench pool --workers 6 --cache /tmp/empty-dir
 ```
 
@@ -365,10 +378,70 @@ Games share the card database, the Lua scripts and the per-card facts
 random generator and its field indexes, so games can be stepped in any order in
 one process and play as they would alone (a test checks this).
 
-Two limits remain for a server:
+### A server for many games
 
-- the Lua runtime is one per process and not thread-safe, so step the games of
-  one process from one thread and use processes for more cores;
+`crystalvision/simulation/server` keeps the games and plays them. A `GameRegistry` has
+the games of one process:
+
+```python
+from crystalvision.simulation.server import GameRegistry
+
+registry = GameRegistry()
+game = registry.create([deck, other_deck], seed=7, seats=(None, "random"))
+while not game.over:
+    if game.seat == 0:  # a player outside: a person, or another program
+        actions = registry.actions(game.id, 0)
+        game = registry.act(game.id, 0, choose(actions), game.revision)
+    else:  # the policies of the server, until somebody outside has to decide
+        game = registry.play(game.id)
+```
+
+A seat is `None` for a player outside, `"random"`, or the name of a player of the
+[benchmark ladder](benchmark-ladder.md). Each game is exactly the one that would be
+played alone with the same seed and choices. A request that is late, not legal or not
+from the player who has to decide is refused, and changes nothing. `payments` lists the
+ways to pay for an action, and `export` and `restore` play a game again in another
+process from its seed and choices.
+
+A `GameServer` has the same methods and spreads the games over several processes, one
+registry each. Slow players, such as searches, get processes of their own, so nobody
+else waits for them:
+
+```python
+from crystalvision.simulation.server import GameServer
+
+if __name__ == "__main__":
+    with GameServer(processes=4, thinkers=2) as server:
+        game = server.create([deck, other_deck], seats=(None, "ismcts50"))
+        answers = server.submit_all([(game.id, "status"), (game.id, "actions", 0)])
+        print([answer.result() for answer in answers])
+```
+
+`submit` and `submit_all` return futures, so one thread can serve many players
+(`asyncio.wrap_future` makes them awaitable). Send many requests together where
+possible: with 1,000 games in four processes, that was about five times as fast as a
+message for each.
+
+**Memory.** Between two moves a game takes about 12 KB, and about 6.5 KB once it
+has waited for two seconds: the numbers of its block as few bytes, its compressed log,
+and what only objects can say. Its cards and its state are made again when somebody asks
+for them. Only the 16 games that were used last stay as they are (`awake`). A program
+that keeps environments itself can do the same with `env.rest()`: the environment
+wakes up by itself when it is used. Take `env.game` anew after that, because its objects are
+other ones then.
+
+**Not there yet.** This is the part that keeps and plays games. A network protocol, a
+view of the game for each player that hides what only the other one may know, and
+storage on disk belong to #23. What a player chooses while an effect resolves (targets,
+"you may") is still decided by the sub-decision policy of the seat, for players outside
+too.
+
+### Limits
+
+Two limits remain for any server:
+
+- the Lua runtime is one per process and not thread-safe, so only one game of a process
+  can be played at a time (a registry takes care of that). Use processes for more cores;
 - automatic Lua garbage collection is off (a workaround for lupa 2.8, see
   `engine/scripting.py`). Garbage is collected when a game is created and 128 KB
   of it are there. A server that goes for hours without creating one should call
@@ -405,6 +478,7 @@ Two limits remain for a server:
 | Features come from the block, and a snapshot player picks and plays its action by number | `engine/flat/facts.py`, `learning/features.py`, `learning/phase1_features.py` |
 | Command-line games, recorded games and replays are played on the block, with the choices that a record holds | `engine/loop.py`, `engine/replay.py` |
 | A state digest rewrites only the zones, permanents and fields that changed, and the random state only after a draw | `engine/flat/text.py`, `engine/digest.py`, `engine/replay.py` |
+| Between two moves a game is a few hundred bytes of numbers and a compressed log; its objects are made again when somebody asks | `engine/flat/rest.py`, `simulation/server/` |
 | Frames are copied one colour plane at a time | `engine/render.py` |
 
 ## Tried and not kept
@@ -431,10 +505,8 @@ Every kind of game without a network is there. What remains:
   itself. It waits for a human most of the time.
 - **Memory.** Python with numpy and the card database takes about 50 MB before
   the first game, so a tenth of the original 136 MB is out of reach for one
-  process. Many games per process and forked workers share it: a live game adds
-  about 0.14 MB, a worker 15 to 23 MB. A live game has its objects and its block
-  now. It gets much smaller only when the objects go, which is phase 6 of the
-  [plan](flat-state-plan.md).
+  process. Many games per process and forked workers share it: a game that waits adds
+  6.5 to 12 KB, a worker 15 to 23 MB.
 - **torch.** One process with a network player spends nearly all its memory on
   it. Batching moves that to one process for all games.
 - **Fewer simulated decisions**, with shorter rollouts or a leaf evaluator. That

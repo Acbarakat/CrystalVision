@@ -50,6 +50,7 @@ from .layout import *  # noqa: F403
 from .messages import lines
 from .printings import NotFlat, Printings, current_printings
 from .programs import KEYWORDS, LOSABLE
+from .rest import Resting, cards_of, empty_state, printed, same_codes
 from .waiting import Waiting, apply_note
 
 
@@ -117,12 +118,18 @@ class Bridge:
         "since",
         "logged",
         "quiet",
+        "printed",
+        "shared",
+        "asleep",
     )
 
-    def __init__(self, like: Bridge | None = None) -> None:
-        self.block = array("i", bytes(4 * S_SIZE))
+    def __init__(self, like: Bridge | None = None, blocks: Any = None) -> None:
+        """``blocks``: two empty ones, else they are made."""
+        if blocks is None:
+            blocks = [array("i", bytes(4 * S_SIZE)) for _ in range(2)]
+        self.block = blocks[0]
         #: the block as the objects have it
-        self.synced = array("i", bytes(4 * S_SIZE))
+        self.synced = blocks[1]
         self.printings: Printings | None = None
         # Two copies of a card are two objects, and so two numbers: the printing
         # and ``COPY`` times the place in ``cards``. ``codes``: id(card) -> number
@@ -147,6 +154,12 @@ class Bridge:
         self.since = 0
         self.logged = 0  # log lines before those that the block has
         self.quiet = False  # leave out log lines: nobody reads them
+        #: which cards those in ``cards`` are, once the game has rested, and whether
+        #: other games have the same ones
+        self.printed: bytes | None = None
+        self.shared = False
+        #: What the game was before :meth:`open` made its cards and its state anew
+        self.asleep: Resting | None = None
 
     def code(self, card: Card) -> int:
         """The number of ``card``, a new one if it was not seen before."""
@@ -181,7 +194,7 @@ class Bridge:
         S, first = pointer(self.block), self.next_uid
         for i in range(S[S_NGONE] - S[S_TAKEN]):
             f = S_GONE + (S[S_TAKEN] + i) % GONE_MAX * F_SIZE
-            if S[f + F_UID] >= first:
+            if S[f + F_UID] >= first and S[f + F_UID] not in self.permanents:
                 card = self.cards[(S[f + F_CARD] & CARD) // COPY]
                 self.remember(S[f + F_UID], Permanent(card))
         for seat in range(2):
@@ -189,10 +202,12 @@ class Bridge:
                 p = S_PLAYERS + seat * P_SIZE
                 f = p + P_FIELD + z * ZONE
                 for _ in range(S[p + P_NFIELD + z]):
-                    if S[f + F_UID] >= first:
+                    if S[f + F_UID] >= first and S[f + F_UID] not in self.permanents:
                         card = self.cards[(S[f + F_CARD] & CARD) // COPY]
                         self.remember(S[f + F_UID], Permanent(card))
                     f += F_SIZE
+        if S[S_NEXT_UID] > self.next_uid:  # the others are gone for good
+            self.next_uid = S[S_NEXT_UID]
 
     def forget(self) -> None:
         """Drop the permanents that the block no longer knows: a step that was
@@ -200,8 +215,9 @@ class Bridge:
         known = self.block[S_NEXT_UID]
         while self.next_uid > known:
             self.next_uid -= 1
-            permanent = self.permanents.pop(self.next_uid)
-            del self.uids[identity(permanent)]
+            permanent = self.permanents.pop(self.next_uid, None)
+            if permanent is not None:
+                del self.uids[identity(permanent)]
         self.waiting.forget(self.block[S_NEXT_SERIAL])
 
     def renew_printings(self) -> None:
@@ -212,6 +228,46 @@ class Bridge:
             self.printings, self.cards, self.codes = table, [None], {}
             self.zones = [None] * 10
             self.waiting.clear()
+            self.printed = None
+
+    # ------------------------------------------------------------------
+    # A game between two moves (``rest.py``)
+    # ------------------------------------------------------------------
+    def rest(self, resting: Resting) -> None:
+        """Write down which cards the game has. ``resting.kept``: what stays."""
+        resting.printings = self.printings
+        if self.asleep is not None:
+            resting.printed = self.asleep.printed
+            if resting.kept:
+                resting.cards = self.asleep.cards
+        else:
+            if self.printed is None or len(self.printed) != 4 * len(self.codes):
+                game = resting.game
+                game.deck_codes = same_codes(game.deck_codes)
+                self.printed = printed(self.printings, self.cards)
+                self.shared = False
+            resting.printed = self.printed
+            if resting.kept and not self.shared:
+                resting.cards = self.cards, self.codes
+
+    def wake(self, resting: Resting) -> None:
+        """Go on with the game of ``resting``. There are no objects of it yet but those
+        that were kept: :meth:`read` makes the others."""
+        self.printings, self.asleep = resting.printings, resting
+        if resting.kept:
+            for uid, permanent in resting.kept.items():
+                self.permanents[uid] = permanent
+                self.uids[identity(permanent)] = uid
+
+    def open(self, game: Game) -> None:
+        """The cards of a game that has rested, and a state in which nothing is yet."""
+        resting, self.asleep = self.asleep, None
+        self.printed, self.shared = resting.printed, resting.cards is None
+        if self.shared:
+            self.cards, self.codes = cards_of(self.printings, resting.printed)
+        else:
+            self.cards, self.codes = resting.cards
+        game.state = empty_state(game.names)
 
     # ------------------------------------------------------------------
     # From the objects to the block
@@ -483,6 +539,8 @@ class Bridge:
 
         ``core.py`` leaves a move to the engine when something would change that
         has no place in the block, so all else stays as it is."""
+        if self.asleep is not None:
+            self.open(game)
         state: GameState = game.state
         S, B = pointer(self.block), pointer(self.synced)
         if S[S_NEXT_UID] > self.next_uid:
@@ -548,6 +606,8 @@ class Bridge:
 
     def empty_log(self, game: Game) -> None:
         """Make room for more to say. All else in ``game`` stays behind."""
+        if self.asleep is not None:
+            self.open(game)
         state: GameState = game.state
         S, B = pointer(self.block), pointer(self.synced)
         self.read_log(S, B, state)
@@ -560,10 +620,12 @@ class Bridge:
         n = S[count]
         if n == B[count] and equal(S, B, f, n * F_SIZE):
             return False
-        rows = []
-        for _ in range(n):
+        rows, known = [], B[count]
+        for i in range(n):
             permanent: Permanent = self.permanents[S[f + F_UID]]
-            if not equal(S, B, f, F_SIZE):
+            # Beyond the end ``B`` may still have the row of one that had left, as it was
+            # before. It is back when a step was taken back.
+            if i >= known or not equal(S, B, f, F_SIZE):
                 self.read_permanent(S, permanent, f)
             rows.append(permanent)
             f += F_SIZE

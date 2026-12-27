@@ -50,6 +50,7 @@ from __future__ import annotations
 from array import array
 from dataclasses import replace
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 from typing import Sequence
 
 import gymnasium
@@ -70,6 +71,7 @@ from ..engine.abilities import ActivateAbility, sequential_target_selection
 from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
 from ..engine.flat.play import BlockPlay, plays_on_block
 from ..engine.flat.printings import Printings
+from ..engine.flat.rest import Drawn, again, drawn
 from ..engine.rules import Game, GameRules
 from ..engine.state import Phase
 
@@ -195,8 +197,7 @@ class SeededSelectors:
         self.payment_modes = _per_seat(
             payment_modes, "random", PAYMENT_MODES, "payment_modes"
         )
-        self.seed = seed
-        self.rng = random.Random(seed)
+        self.reseed(seed)
 
     @classmethod
     def from_spec(cls, seed: int | None, spec=None) -> SeededSelectors:
@@ -231,7 +232,21 @@ class SeededSelectors:
 
     def reseed(self, seed: int | None) -> None:
         self.seed = seed
-        self.rng = random.Random(seed)
+        self._rng: random.Random | None = None if seed is not None else random.Random()
+
+    @property
+    def rng(self) -> random.Random:
+        """The random numbers. They are only made when somebody draws one: that is 2.5 KB
+        per game, and most games have no use for them."""
+        if self._rng is None:
+            self._rng = random.Random(self.seed)
+        elif type(self._rng) is Drawn:  # by a game that rests
+            self._rng = again(self._rng)
+        return self._rng
+
+    @rng.setter
+    def rng(self, value: random.Random) -> None:
+        self._rng = value
 
     def target(self, game, controller, source, targets):
         if not targets:
@@ -494,6 +509,24 @@ def reveal_seats(reveal_all) -> frozenset[int]:
     )
 
 
+def _new_books() -> dict:
+    """PettingZoo's bookkeeping of a game that has just begun."""
+    return {
+        "agents": list(PLAYERS),
+        "rewards": dict.fromkeys(PLAYERS, 0),
+        "_cumulative_rewards": dict.fromkeys(PLAYERS, 0),
+        "terminations": dict.fromkeys(PLAYERS, False),
+        "truncations": dict.fromkeys(PLAYERS, False),
+        "infos": {agent: {} for agent in PLAYERS},
+    }
+
+
+@lru_cache(maxsize=64)
+def _shared_names(names: tuple[str, ...]) -> tuple[str, ...]:
+    """The same tuple for equal ones."""
+    return names
+
+
 class FFTCGAECEnv(AECEnv):
     """Two-player FFTCG environment for PettingZoo's AEC API."""
 
@@ -635,6 +668,92 @@ class FFTCGAECEnv(AECEnv):
             return self._game.decision_player
         return player.decision_player(self._game)
 
+    # ------------------------------------------------------------------
+    # Between two moves
+    # ------------------------------------------------------------------
+    def rest(self, deep: bool = False) -> bool:
+        """Take little memory until somebody asks for the game or plays on, which then
+        works as before. The objects of the game are other ones then.
+
+        ``deep``: even less, for a game that may wait for long. That takes about 0.1 ms
+        more, because it finds out how often the random numbers were drawn.
+
+        Returns False if that is not possible now: nothing has changed in that case."""
+        if self.rests:
+            if deep:
+                resting, _plays, names, values = self._resting
+                self._put_random_numbers(drawn, resting.game, dict(zip(names, values)))
+            return True
+        game, player = self._game, self._block_play
+        if game is None:
+            return False
+        plays = player is not None
+        over = game.over if player is None else player.over(game)
+        resting = (player if plays else BlockPlay()).rest(game)
+        if resting is None:
+            return False
+        self._game = self._block_play = None
+        if not over:  # else nobody lists them again
+            self._choices = self._settled = None
+        attributes = self.__dict__
+        if deep:
+            self._put_random_numbers(drawn, game, attributes)
+        for name, value in _new_books().items():
+            if attributes[name] == value:
+                del attributes[name]
+        names = _shared_names(tuple(attributes))
+        self.__dict__ = {
+            "_resting": (resting, plays, names, tuple(attributes.values()))
+        }
+        return True
+
+    @property
+    def rests(self) -> bool:
+        """Whether that is so now."""
+        return "_resting" in self.__dict__
+
+    def __getattr__(self, name: str):
+        """Whatever :meth:`rest` has put away. This is only called for what is not
+        there."""
+        if "_resting" in self.__dict__:
+            self._wake()
+            if name in self.__dict__:
+                return self.__dict__[name]
+        raise AttributeError(f"{type(self).__name__!r} has no attribute {name!r}")
+
+    @staticmethod
+    def _put_random_numbers(how, game: Game, attributes: dict) -> None:
+        """Replace the generators of the game by ``how(generator, seed)``: ``drawn``."""
+        seed, selectors = attributes["seed"], attributes["selectors"]
+        game.rng = how(game.rng, seed)
+        if type(selectors) is SeededSelectors:
+            selectors._rng = how(selectors._rng, selectors.seed)
+        if attributes["_own_payment_agent"]:
+            agent = attributes["payment_agent"]
+            for one in getattr(agent, "agents", (agent,)):
+                if hasattr(one, "rng"):
+                    one.rng = how(one.rng, seed)
+
+    def _wake(self) -> None:
+        """Be again as before :meth:`rest`."""
+        changed = self.__dict__
+        resting, plays, names, values = changed.pop("_resting")
+        attributes = _new_books()
+        attributes.update(zip(names, values))
+        attributes.update(changed)
+        self.__dict__ = attributes
+        if type(resting.game.rng) is Drawn:
+            self._put_random_numbers(
+                lambda rng, _seed: again(rng), resting.game, attributes
+            )
+        player = BlockPlay()
+        player.wake(resting)
+        self._game = resting.game
+        if plays:
+            self._block_play = player
+        else:
+            player.refresh(self._game)
+
     @property
     def _actions(self) -> list:
         """The current actions, listed when somebody asks for them."""
@@ -648,7 +767,8 @@ class FFTCGAECEnv(AECEnv):
 
     def __getstate__(self) -> dict:
         """What ``copy`` and ``pickle`` take: the game as it is now."""
-        return {**self.__dict__, "_choices": self._actions, "_game": self.game}
+        game, actions = self.game, self._actions
+        return {**self.__dict__, "_choices": actions, "_game": game}
 
     def clone_for(self, memo: dict) -> FFTCGAECEnv:
         """The same for ``clone``."""

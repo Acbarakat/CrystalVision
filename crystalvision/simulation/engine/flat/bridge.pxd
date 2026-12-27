@@ -18,6 +18,7 @@ from .arrays cimport (
     same_player,
 )
 from .layout cimport *
+from .rest cimport Resting
 from .waiting cimport Waiting, apply_note
 
 
@@ -45,7 +46,15 @@ cdef class Bridge:
     cdef public object since
     cdef public int logged
     cdef public bint quiet
+    cdef public object printed
+    cdef public bint shared
+    cdef public Resting asleep
 
+    @cython.locals(game=Game)
+    cpdef object rest(self, Resting resting)
+    @cython.locals(permanent=Permanent)
+    cpdef object wake(self, Resting resting)
+    cpdef object open(self, Game game)
     cpdef int code(self, Card card) except -1
     cpdef int uid(self, Permanent permanent) except? -1
     cdef int remember(self, int uid, Permanent permanent) except -1
@@ -68,7 +77,7 @@ cdef class Bridge:
     cdef int write_numbers(self, int* S, GameState state, Game game) except -1
     @cython.locals(state=GameState, player=PlayerState, S=cython.p_int, B=cython.p_int, seat=int, p=int, w=int, z=int, f=int, n=int, i=int, watches=list)
     cpdef object read(self, Game game)
-    @cython.locals(permanent=Permanent, n=int, _=int, rows=list)
+    @cython.locals(permanent=Permanent, n=int, i=int, known=int, rows=list)
     cdef bint read_field(self, int* S, int* B, object zone, int count, int f) except -1
     @cython.locals(cards=list, reverse=bint, n=int, i=int, step=int, first=int, seen=int, viewer=int, _=int, known=dict)
     cdef object read_cards(self, int* S, int* B, object zone, int which, int count, int start)

@@ -307,8 +307,11 @@ class ISMCTSPolicy:
         replaced = env.replaced_in_simulations()
         selectors = env.selectors
         if selectors is not None and self.sim_sub_decisions is None:
-            # Drawn from only if ``needs_reseed``, and then it is another one.
-            replaced[id(selectors.rng)] = selectors.rng
+            # Drawn from only if ``needs_reseed``, and then it is another one. If nobody
+            # has drawn from it yet, it is not made for this either.
+            made = getattr(selectors, "_rng", None)
+            if made is not None:
+                replaced[id(made)] = made
         sim = clone(env, replaced)
         # Every simulated action comes from the copy's own legal actions.
         sim.simulate()

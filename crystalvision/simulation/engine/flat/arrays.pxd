@@ -1,15 +1,21 @@
 """C side of arrays.py (compiled engine only; see docs/speed.md)."""
 
 from cpython.array cimport array
+from cpython.bytearray cimport PyByteArray_AS_STRING, PyByteArray_Check
+from cpython.bytes cimport PyBytes_AS_STRING
 from cpython.list cimport PyList_Check, PyList_GET_ITEM, PyList_GET_SIZE, PyList_SetSlice
 from cpython.long cimport PyLong_FromVoidPtr
-from libc.string cimport memcmp, memcpy
+from libc.string cimport memcmp, memcpy, memset
 
 from .layout cimport *
 
 
 cdef inline int* pointer(object block) except NULL:
     return (<array?> block).data.as_ints
+
+
+cdef inline int clear(object block) except -1:
+    memset((<array?> block).data.as_voidptr, 0, len(block) * sizeof(int))
 
 
 cdef inline object identity(object instance):
@@ -103,3 +109,41 @@ cdef inline bint same(object ours, object theirs) except -1:
 
 cdef inline int refill(object zone, object items) except -1:
     return PyList_SetSlice(zone, 0, PyList_GET_SIZE(zone), items)
+
+
+cdef inline unsigned char* octets(object packed) except NULL:
+    if PyByteArray_Check(packed):
+        return <unsigned char*> PyByteArray_AS_STRING(packed)
+    return <unsigned char*> PyBytes_AS_STRING(<bytes?> packed)
+
+
+cdef inline int write_number(unsigned char* to, int at, int value) noexcept:
+    cdef unsigned int bits = <unsigned int> value
+    cdef int i, size
+    if 0 <= value < 252:
+        to[at] = <unsigned char> value
+        return at + 1
+    if value == NONE:
+        to[at] = 252
+        return at + 1
+    size = 2 if bits < 1 << 16 else 3 if bits < 1 << 24 else 4
+    to[at] = <unsigned char> (251 + size)
+    for i in range(size):
+        to[at + 1 + i] = <unsigned char> (bits >> (8 * i))
+    return at + 1 + size
+
+
+cdef inline int number_size(unsigned char* packed, int at) noexcept:
+    return packed[at] - 250 if packed[at] >= 253 else 1
+
+
+cdef inline int read_number(unsigned char* packed, int at) noexcept:
+    cdef unsigned int bits = 0
+    cdef int i
+    if packed[at] < 252:
+        return packed[at]
+    if packed[at] == 252:
+        return NONE
+    for i in range(packed[at] - 251):
+        bits |= <unsigned int> packed[at + 1 + i] << (8 * i)
+    return <int> bits

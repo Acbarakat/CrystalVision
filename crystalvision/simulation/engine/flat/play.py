@@ -48,7 +48,7 @@ from ..heuristics import HeuristicPaymentAgent, SeatPayments
 from ..rules import RESPONSE_WINDOWS, Game
 from ..scripting import get_registry
 from ..state import GameState, Permanent, Step
-from .arrays import copy_block, pointer
+from .arrays import clear, copy_block, pointer
 from .asking import Asked, answers
 from .blocks import ZONES, decode_attack, encode
 from .bridge import Bridge, number
@@ -70,7 +70,9 @@ from .core import (
 from .effects import condition, settle
 from .facts import describe_choices, describe_state
 from .layout import *  # noqa: F403
+from .messages import lines
 from .printings import ELEMENTS, NotFlat, elements, need
+from .rest import Log, Resting, absent, noted, pack, unpack, unsaid
 from .text import Texts
 from .turns import act, pass_priority
 
@@ -100,6 +102,10 @@ def plays_on_block() -> bool:
 #: and for what runs. Each step takes one and gives it back, so that a game that waits
 #: for its next move needs none.
 ROOM: list[tuple[array, array, array]] = []
+#: The arrays of games that rest, for the next ones that are played: two blocks, and what
+#: ``BlockPlay`` has besides
+SPARE: list[tuple] = []
+SPARE_MAX = 16
 CHOICES = {"deterministic": TAKES_FIRST, "random": DRAWS_LOTS, "heuristic": AIMS}
 #: ``..._CHOICE`` -> what the record of a game calls such a choice (``replay.KINDS``)
 CHOICES_OF = ("target", "ex_burst", "optional", "discard")
@@ -107,6 +113,14 @@ CHOICES_OF = ("target", "ex_burst", "optional", "discard")
 
 def new_room() -> tuple[array, array, array]:
     sizes = S_SIZE, S_SIZE, 1 + FRAMES_MAX * R_SIZE
+    return tuple([array("i", bytes(4 * size)) for size in sizes])
+
+
+def new_arrays() -> tuple[array, ...]:
+    sizes = (
+        *(S_SIZE, S_SIZE, OUT_MAX, PAY_SIZE),
+        *(3 + FIELD_MAX + HAND_MAX, 6 * FIELD_MAX),
+    )
     return tuple([array("i", bytes(4 * size)) for size in sizes])
 
 
@@ -143,18 +157,24 @@ class BlockPlay(Asked):
         "alone",
         "draws",
         "texts",
+        "log",
+        "untold",
     )
 
     def __init__(self, like: BlockPlay | None = None) -> None:
         self.game: Game | None = None  # while a move is played
-        self.out = array("i", bytes(4 * OUT_MAX))
+        if SPARE:
+            arrays = SPARE.pop()
+            clear(arrays[0])
+            clear(arrays[1])
+        else:
+            arrays = new_arrays()
+        block, synced, self.out, self.paid, self.cp, self.who = arrays
+        # ``paid`` is for ``core.payments``.
         #: The choices after a move: this many codes in ``out``, or a list of
         #: actions from the engine or made of the codes
         self.n = 0
         self.listed: list | None = None
-        self.paid = array("i", bytes(4 * PAY_SIZE))  # for ``core.payments``
-        self.cp = array("i", bytes(4 * (3 + FIELD_MAX + HAND_MAX)))
-        self.who = array("i", bytes(4 * 6 * FIELD_MAX))
         #: Whether the block was the state of the game after the last move
         self.current = False
         #: Whether objects are only brought up to date on demand, and whether they
@@ -165,7 +185,7 @@ class BlockPlay(Asked):
         #: the block stays as it is while questions are asked, 2 yes
         self.steady = 0
         self.quiet = False
-        self.renew(None if like is None else like.bridge)
+        self.renew(None if like is None else like.bridge, (block, synced))
         self.error: BaseException | None = None  # raised by a question
         #: ``(step, answer)`` -> how often, for who wants to know (``shadow.py``)
         self.counts: dict[tuple[int, int], int] | None = None
@@ -192,10 +212,14 @@ class BlockPlay(Asked):
         #: Is another number after a move that may have drawn from the game's random
         #: numbers
         self.draws = 0
+        #: The first lines of the log if the game has rested, and how many of them the
+        #: objects do not have
+        self.log: Log | None = None
+        self.untold = 0
 
-    def renew(self, like: Bridge | None) -> None:
+    def renew(self, like: Bridge | None, blocks: Any = None) -> None:
         """Start with an empty block."""
-        self.bridge = Bridge(like)
+        self.bridge = Bridge(like, blocks)
         self.bridge.quiet = self.quiet
         self.selector = None
         self.texts: Texts | None = None  # for ``players_text``
@@ -208,9 +232,18 @@ class BlockPlay(Asked):
     def refresh(self, game: Game) -> None:
         """Bring the objects of ``game`` up to date."""
         if self.behind:
-            self.bridge.read(game)
-            self.bridge.begin(game)
-            self.behind = False
+            self.update(game)
+        if self.untold:
+            state: GameState = game.state
+            state.log[:0] = self.log.lines()
+            self.bridge.logged += self.untold
+            self.untold = 0
+
+    def update(self, game: Game) -> None:
+        """The same, but for the lines of the log that only :attr:`log` has."""
+        self.bridge.read(game)
+        self.bridge.begin(game)
+        self.behind = False
 
     def forget(self) -> None:
         """Another game is played from now on, or this one was changed."""
@@ -224,6 +257,101 @@ class BlockPlay(Asked):
     def __reduce__(self) -> tuple:
         """``copy`` and ``pickle`` get an empty one: it knows cards by their id."""
         return BlockPlay, ()
+
+    # ------------------------------------------------------------------
+    # Between two moves (``rest.py``)
+    # ------------------------------------------------------------------
+    def rest(self, game: Game) -> Resting | None:
+        """What there is of ``game`` until :meth:`wake`, for a new player. This one, and
+        the objects of the game, are of no use any more. None, and nothing has changed,
+        if no block can say what the game is."""
+        if self.game is not None or ACTIVATED_ABILITIES:
+            return None
+        if not self.current:
+            self.refresh(game)
+            try:
+                self.write(game, True)
+            except NotFlat:
+                return None
+        S = pointer(self.bridge.block)
+        resting = Resting(game)
+        block = self.bridge.block
+        whole, stays = unsaid(block), absent(block)
+        lines_, permanents = self.lines(game), self.bridge.permanents
+        if self.behind and (whole or stays or S[S_NNOTES]):
+            self.update(game)
+        if whole:
+            game.state.log = []
+            resting.bridge = self.bridge
+        else:
+            stays += noted(block)
+            kept = {uid: permanents[uid] for uid in stays}
+            for i in range(S[S_NDEALT]):  # which the block says
+                if S[S_DEALT + 2 * i] in kept:
+                    kept[S[S_DEALT + 2 * i]].damaged_by = []
+            resting.kept = kept or None
+            game.state = None
+            game.ability_resolver.stack = []
+            game.cast_history, game.delayed_break_watches = [], []
+        self.bridge.rest(resting)
+        S[S_NNOTES] = S[S_NGONE] = S[S_TAKEN] = S[S_NLOG] = 0
+        resting.numbers = pack(block)
+        resting.choices = self.out[: self.n].tobytes() if self.n else self.listed
+        if len(SPARE) < SPARE_MAX:
+            arrays = block, self.bridge.synced, self.out, self.paid, self.cp, self.who
+            SPARE.append(arrays)
+        resting.log = Log() if self.log is None else self.log
+        resting.log.add(lines_)
+        resting.choosers = (
+            *(self.selector, self.ex_burst, self.optional, self.discard),
+            *(self.selectors, self.recorder, self.feed),
+        )
+        self.bridge.block = self.bridge.synced = self.out = None  # somebody else's
+        self.bridge = None
+        resting.lazy, resting.alone = self.lazy, self.alone
+        resting.quiet, resting.draws = self.quiet, self.draws
+        return resting
+
+    def lines(self, game: Game) -> list[str]:
+        """The lines of the log that :attr:`log` does not have."""
+        found: list[str] = []
+        if self.bridge.asleep is None:
+            state: GameState = game.state
+            first = 0 if self.log is None else self.log.count - self.untold
+            if not self.behind:
+                return state.log[first:]
+            found = state.log[first : self.bridge.logged]
+        if pointer(self.bridge.block)[S_NLOG]:
+            found += lines(self.bridge.block, self.bridge.printings, game.names)
+        return found
+
+    def wake(self, resting: Resting) -> None:
+        """Go on with ``resting.game``. This player must be a new one."""
+        bridge = self.bridge
+        if resting.bridge is not None:  # its objects are up to date
+            bridge = resting.bridge
+            bridge.block, bridge.synced = self.bridge.block, self.bridge.synced
+            self.bridge = bridge
+        else:
+            bridge.wake(resting)
+            self.behind = True
+        unpack(resting.numbers, resting.printed, bridge.block)
+        S = pointer(bridge.block)
+        if not self.behind:
+            copy_block(pointer(bridge.synced), S)
+        bridge.since, bridge.logged = S[S_TURN], 0
+        self.lazy, self.alone = resting.lazy, resting.alone
+        self.quiet = bridge.quiet = resting.quiet
+        self.draws = resting.draws
+        self.log, self.untold = resting.log, resting.log.count
+        self.selector, self.ex_burst, self.optional, self.discard = resting.choosers[:4]
+        self.selectors, self.recorder, self.feed = resting.choosers[4:]
+        if type(resting.choices) is bytes:
+            self.n = len(resting.choices) // 4
+            self.out[: self.n] = array("i", resting.choices)
+        else:
+            self.listed = resting.choices
+        self.current = True
 
     # ------------------------------------------------------------------
     # A move
@@ -634,6 +762,8 @@ class BlockPlay(Asked):
         """A card in hand, wherever the game is up to date."""
         if not self.behind:
             return game.state.players[seat].hand[index]
+        if self.bridge.asleep is not None:
+            self.bridge.open(game)
         S = pointer(self.bridge.block)
         code = S[S_PLAYERS + seat * P_SIZE + P_HAND + index]
         return self.bridge.cards[(code & CARD) // COPY]
