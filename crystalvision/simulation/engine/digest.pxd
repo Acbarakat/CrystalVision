@@ -12,7 +12,17 @@ cpdef str text_of(object value)
 cpdef str tuple_text(list parts)
 @cython.locals(texts=list, card=Card)
 cpdef str codes_text(object cards)
-@cython.locals(texts=list)
+
+
+@cython.final
+cdef class PermanentText:
+    cdef tuple values
+    cdef list texts
+
+    @cython.locals(values=tuple, seen=tuple, texts=list, plain=bint, place=int, i=int)
+    cpdef str of(self, Permanent permanent)
+
+
 cpdef str permanent_text(Permanent permanent)
 cpdef str zone_text(object zone)
 cpdef str player_text(PlayerState player)

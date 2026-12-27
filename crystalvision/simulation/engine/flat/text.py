@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from array import array
 
-from ..digest import codes_text, permanent_text, tuple_text
+from ..digest import PermanentText, codes_text, tuple_text
 from ..rules import Game
 from ..state import GameState, Permanent, PlayerState
 from .arrays import copy_player, equal, pointer, same_player
@@ -33,16 +33,17 @@ CARDS = (
 class Texts:
     """The texts of the players of one game, as they were the last time."""
 
-    __slots__ = ("printings", "seen", "zones", "rows", "players", "dealt")
+    __slots__ = ("printings", "seen", "zones", "rows", "writers", "players", "dealt")
 
     def __init__(self, printings: Printings) -> None:
         self.printings = printings  # what the numbers of cards mean
         self.seen = array("i", bytes(4 * S_SIZE))  # the block then
         #: By seat: the text of each zone; for each zone of the field, that of each row
-        #: in ``seen``, or None if it may change while the row does not; and the text of
-        #: all together, None if it may change like that
+        #: in ``seen``, or None if it may change while the row does not, and who wrote
+        #: it; and the text of all together, None if it may change like that
         self.zones: list[list] = [[None] * 8, [None] * 8]
         self.rows: list[list] = [[[], [], []], [[], [], []]]
+        self.writers: list[list] = [[[], [], []], [[], [], []]]
         self.players: list = [None, None]
         self.dealt: set = set()  # uids of those that had taken damage in the turn
 
@@ -61,16 +62,15 @@ class Texts:
             p = S_PLAYERS + seat * P_SIZE
             text = self.players[seat]
             if text is None or dealt or not same_player(S, B, p) or odd(S, p, player):
-                text = self.one(
-                    S, B, p, player, dealt, self.zones[seat], self.rows[seat]
-                )
+                text = self.one(S, B, p, player, dealt, seat)
                 copy_player(B, S, p)
                 plain = not odd(S, p, player)
                 self.players[seat] = text if plain else None
             both.append(text)
         return tuple_text(both)
 
-    def one(self, S, B, p, player: PlayerState, dealt, texts: list, rows: list) -> str:
+    def one(self, S, B, p, player: PlayerState, dealt, seat) -> str:
+        texts, rows, writers = self.zones[seat], self.rows[seat], self.writers[seat]
         zones = (
             player.deck,
             player.hand,
@@ -85,18 +85,19 @@ class Texts:
                 texts[w] = codes_text(zones[w])
         for z, zone in enumerate((player.forwards, player.backups, player.monsters)):
             texts[5 + z] = field_text(
-                S, B, p + P_FIELD + z * ZONE, zone, rows[z], dealt
+                S, B, p + P_FIELD + z * ZONE, zone, rows[z], writers[z], dealt
             )
         return tuple_text([repr(player.name), *texts])
 
 
-def field_text(S, B, f, zone, rows: list, dealt: set) -> str:
+def field_text(S, B, f, zone, rows: list, writers: list, dealt: set) -> str:
     """The text of a zone of the field, whose first row is at ``f``."""
     texts, n = [], 0
     for item in zone:
         permanent: Permanent = item
         if n == len(rows):
             rows.append(None)
+            writers.append(PermanentText())
         text = rows[n]
         if (
             text is None
@@ -104,7 +105,8 @@ def field_text(S, B, f, zone, rows: list, dealt: set) -> str:
             or not whole(permanent)
             or S[f + F_UID] in dealt
         ):
-            text = permanent_text(permanent)
+            writer: PermanentText = writers[n]
+            text = writer.of(permanent)
             plain = whole(permanent) and not S[f + F_FLAGS] & MORE
             rows[n] = text if plain else None
         texts.append(text)

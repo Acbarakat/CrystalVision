@@ -88,17 +88,35 @@ BEFORE_VALUES = tuple(
 )
 
 
+class PermanentText:
+    """The text of a permanent, ``repr`` of the code of its card and of a pair for each
+    other field. It keeps the texts of the fields: few are others the next time."""
+
+    __slots__ = ("values", "texts")
+
+    def __init__(self) -> None:
+        self.values: tuple = (None,) * len(PERMANENT_FIELDS)
+        self.texts = ["(", "", ", ("]
+        for before in BEFORE_VALUES:
+            self.texts += [before, "None"]
+        self.texts.append(")))")
+
+    def of(self, permanent: Permanent) -> str:
+        values, seen, texts = permanent_values(permanent), self.values, self.texts
+        texts[1] = repr(permanent.card.code)
+        place = 4
+        for i in range(len(values)):
+            value = values[i]
+            plain = type(value) in PLAIN
+            if not plain or value is not seen[i]:
+                texts[place] = text_of(value) if plain or value else "()"
+            place += 2
+        self.values = values
+        return "".join(texts)
+
+
 def permanent_text(permanent: Permanent) -> str:
-    """``repr`` of the code of its card and of a pair for each other field."""
-    texts = ["(", repr(permanent.card.code), ", ("]
-    for before, value in zip(BEFORE_VALUES, permanent_values(permanent)):
-        texts.append(before)
-        if value or type(value) in PLAIN:
-            texts.append(text_of(value))
-        else:
-            texts.append("()")
-    texts.append(")))")
-    return "".join(texts)
+    return PermanentText().of(permanent)
 
 
 def zone_text(zone: list) -> str:
