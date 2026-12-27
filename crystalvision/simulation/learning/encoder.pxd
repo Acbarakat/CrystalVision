@@ -13,8 +13,21 @@ from ..engine.flat.arrays cimport floats, pointer, shorts, signs
 from ..engine.flat.layout cimport *
 
 
-@cython.locals(X=cython.p_int, Y=cython.p_int, F=cython.p_float, features=cython.p_float, ranks=cython.p_int, scalar_units=cython.p_int, dyn_units=cython.p_int, card=Card, names=list, entities=int, n=int, i=int, w=int, dyn=int, scalars=int, feats=int, end=int, first=int, chosen=int, printing=int, bucket=int)
-cpdef object encode_position(object known, object seen, object printings)
+@cython.locals(X=cython.p_int, Y=cython.p_int, F=cython.p_float, features=cython.p_float, ranks=cython.p_int, scalar_units=cython.p_int, dyn_units=cython.p_int, entities=int, n=int, i=int, w=int, dyn=int, scalars=int, feats=int, end=int, first=int, N=cython.p_int, numbers=object, chosen=int, printing=int, bucket=int)
+cpdef Position encode_position(object known, object seen, object printings)
+@cython.final
+cdef class Position:
+    cdef readonly int entities
+    cdef readonly int actions
+    cdef readonly object values
+    cdef readonly object small
+    cdef readonly object about
+    cdef readonly object numbers
+    cdef readonly object printings
+    cdef list _codes
+    cdef dict _cards
+
+
 @cython.locals(row=int, zone=int)
 cdef int _entity_of(int* Y, int chosen)
 @cython.locals(i=int, k=int, at=int, printing=int, row=int, size=int)

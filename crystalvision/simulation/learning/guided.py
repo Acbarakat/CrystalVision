@@ -41,7 +41,7 @@ import time
 import numpy as np
 
 from . import encoder as enc
-from ..engine.clone import fingerprint
+from ..engine.clone import summary
 from .ismcts import KEYS, ISMCTSPolicy, _first_indices, _get_registry, key_numbers
 
 ROOT_MODES = ("gumbel", "puct")
@@ -74,10 +74,28 @@ class GNode:
         self.value_seat: int | None = None
 
 
-def _softmax(logits: np.ndarray) -> np.ndarray:
-    z = logits - np.maximum.reduce(logits)
-    e = np.exp(z)
-    return e / np.add.reduce(e)
+def _softmax(logits: np.ndarray) -> list[float]:
+    z = logits.astype(np.float64)
+    e = np.exp(z - np.maximum.reduce(z))
+    return (e / np.add.reduce(e)).tolist()
+
+
+def _fastest_softmax():
+    """The one of ``_forward.pyx`` if it gives the same bits here. NumPy has a method of
+    its own for some CPUs."""
+    try:
+        from ._forward import softmax
+    except ImportError:  # the Python engine, or a CPU that it is not made for
+        return _softmax
+    rng = np.random.default_rng(128)
+    for n in range(1, 129):
+        logits = (0.1 * n * rng.standard_normal(n)).astype(np.float32)
+        if softmax(logits) != _softmax(logits):
+            return _softmax
+    return softmax
+
+
+_probabilities = _fastest_softmax()
 
 
 class GuidedISMCTSPolicy(ISMCTSPolicy):
@@ -126,7 +144,8 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         """``(prior per key, P(win) for the seat that decides)`` of what the network said.
         ``numbers``: the key of each action."""
         logits, value = answer
-        probs = _softmax(logits.astype(np.float64)).tolist()
+        few = len(logits) <= 128
+        probs = _probabilities(logits) if few else _softmax(logits)
         prior: dict = {}
         for key, probability in zip(numbers, probs):
             # Copies of one card share a key; their probabilities add up.
@@ -268,7 +287,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
             self.last_root = None
             return 0
         start = time.perf_counter()
-        before = fingerprint(env.game) if self.verify else None
+        before = summary(env.game) if self.verify else None
         numbers = key_numbers(env)
         keys = _first_indices(numbers)
         root = GNode()
@@ -301,7 +320,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         }
         if self.verify:
             self.stats["verified_searches"] += 1
-            if fingerprint(env.game) != before:
+            if summary(env.game) != before:
                 self.stats["contamination"] += 1
                 raise RuntimeError("guided search changed the live game")
         if _get_registry is not None:

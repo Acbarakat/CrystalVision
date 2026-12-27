@@ -289,11 +289,12 @@ class CompiledEvaluator:
         """The same for each of them: exactly, but faster than one after the other."""
         start = time.perf_counter()
         table, positions = self.table, []
-        for x in encodings:
-            if not _forward.fits(len(x["codes"]), len(x["act_type"])):
+        for encoding in encodings:
+            x = enc.as_position(encoding)
+            e, a = x.entities, x.actions
+            if not _forward.fits(e, a):
                 return self._one_by_one(encodings)
-            rows = table.rows_for(x["codes"], x.get("cards"))
-            positions.append((rows, *[x[key] for key in enc.ARRAY_KEYS]))
+            positions.append((table.rows_of(x), e, a, x.values, x.small, x.about))
         if len(self._features) != len(table.rows):
             self._features = table.matrix()
         found = self.network.evaluate_many(self._features, positions)

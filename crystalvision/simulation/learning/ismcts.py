@@ -60,7 +60,7 @@ import time
 
 from ..engine.actions import PlayCard
 from ..engine.agents import RandomAgent
-from ..engine.clone import fingerprint
+from ..engine.clone import summary
 from ..engine.draws import pick, shuffle
 from ..engine.memory import fewer_gc_passes
 from ..envs.pettingzoo import DiscardOne, SeededSelectors
@@ -294,7 +294,7 @@ class ISMCTSPolicy:
             self.last_root = None
             return 0
         start = time.perf_counter()
-        before = fingerprint(env.game) if self.verify else None
+        before = summary(env.game) if self.verify else None
         root = Node()
         keys = _first_indices(key_numbers(env))
         ran = 0
@@ -326,7 +326,7 @@ class ISMCTSPolicy:
         }
         if self.verify:
             self.stats["verified_searches"] += 1
-            if fingerprint(env.game) != before:
+            if summary(env.game) != before:
                 self.stats["contamination"] += 1
                 raise RuntimeError("ISMCTS search changed the live game")
         if _get_registry is not None:

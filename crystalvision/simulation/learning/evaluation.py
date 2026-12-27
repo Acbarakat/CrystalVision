@@ -9,6 +9,8 @@ torch, which is most of a network player's memory.
 
 from __future__ import annotations
 
+import math
+from array import array
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -63,8 +65,8 @@ def collate(encodings, table: enc.CardTable, groups=None, into=None) -> dict:
         }
     else:
         specs = batch_arrays(*arrays["act_mask"].shape[:1], 1, 1)
-        for name, array in arrays.items():
-            array.fill(specs[name][2])
+        for name, target in arrays.items():
+            target.fill(specs[name][2])
     for i, x in enumerate(encodings):
         e = len(x["codes"])
         a = len(x["act_type"])
@@ -82,6 +84,116 @@ def collate(encodings, table: enc.CardTable, groups=None, into=None) -> dict:
         if groups is not None:
             arrays["group"][i, :a] = groups[i]
     return arrays
+
+
+#: name -> (type, "e" or "a" if it has a row for each entity or action, the rest of its
+#: shape). The types are those of encodings.
+_PACKED: dict[str, tuple] = {
+    "rows": (np.int32, "e", ()),
+    "zones": (np.int8, "e", ()),
+    "dyn": (np.float32, "e", (enc.DYN_SIZE,)),
+    "ent_mask": (np.bool_, "e", ()),
+    "pools": (np.float32, "", (enc.POOL_COUNT, enc.POOL_SIZE)),
+    "scalars": (np.float32, "", (enc.SCALAR_SIZE,)),
+    "act_type": (np.int8, "a", ()),
+    "act_src": (np.int16, "a", ()),
+    "act_tgt": (np.int16, "a", ()),
+    "act_feats": (np.float32, "a", (enc.ACTION_SIZE,)),
+    "act_mask": (np.bool_, "a", ()),
+}
+
+
+_ONES = memoryview(array("b", [1]) * 4096)
+
+
+def packed_parts(shape: tuple[int, int, int]) -> tuple[dict[str, tuple], int]:
+    """``name -> (type, shape, first byte, last byte + 1)`` of the arrays of a
+    :class:`PackedBatch`, and how many bytes it has."""
+    b, *sizes = shape
+    parts, size = {}, 0
+    for name, (dtype, axis, rest) in _PACKED.items():
+        dims = (b, *(sizes["ea".index(axis) : "ea".index(axis) + 1] if axis else ()))
+        length = math.prod(dims + rest) * np.dtype(dtype).itemsize
+        parts[name] = (dtype, dims + rest, size, size + length)
+        size += -(-length // 64) * 64  # a multiple of the size of any item
+    return parts, size
+
+
+class PackedBatch:
+    """A batch in one piece of memory, which goes to another process or to the GPU as it
+    is. ``shape`` is ``(b, e, a)`` as for :func:`batch_arrays`, ``memory`` has zeros or an
+    earlier batch. Whoever reads it must heed the masks."""
+
+    def __init__(self, shape: tuple[int, int, int], memory=None) -> None:
+        self.shape = shape
+        parts, size = packed_parts(shape)
+        self.memory = bytearray(size) if memory is None else memory
+        raw = np.frombuffer(self.memory, dtype=np.uint8)
+        self.arrays = {
+            name: raw[start:end].view(dtype).reshape(dims)
+            for name, (dtype, dims, start, end) in parts.items()
+        }
+
+    def clear(self) -> None:
+        self.arrays["ent_mask"].fill(False)
+        self.arrays["act_mask"].fill(False)
+
+    def put(self, positions: list[enc.Position], rows: list) -> None:
+        """Positions, and which rows of the card table their entities have."""
+        flat = {
+            name: memoryview(
+                array.reshape(-1).view(np.int8 if array.dtype == bool else array.dtype)
+            )
+            for name, array in self.arrays.items()
+        }
+        _b, most, wide = self.shape
+        pools, dyns = enc.POOL_COUNT * enc.POOL_SIZE, enc.DYN_SIZE
+        scalars, feats = enc.SCALAR_SIZE, enc.ACTION_SIZE
+        for i, (x, its_rows) in enumerate(zip(positions, rows)):
+            e, a = x.entities, x.actions
+            values, small = memoryview(x.values), memoryview(x.small)
+            about = memoryview(x.about)
+            at, to = i * most, i * wide
+            flat["rows"][at : at + e] = memoryview(its_rows)
+            flat["zones"][at : at + e] = small[a:]
+            flat["ent_mask"][at : at + e] = _ONES[:e]
+            flat["act_type"][to : to + a] = small[:a]
+            flat["act_mask"][to : to + a] = _ONES[:a]
+            flat["act_src"][to : to + a] = about[:a]
+            flat["act_tgt"][to : to + a] = about[a:]
+            flat["pools"][i * pools : (i + 1) * pools] = values[:pools]
+            first, last = pools, pools + e * dyns
+            flat["dyn"][at * dyns : (at + e) * dyns] = values[first:last]
+            first, last = last, last + scalars
+            flat["scalars"][i * scalars : (i + 1) * scalars] = values[first:last]
+            flat["act_feats"][to * feats : (to + a) * feats] = values[last:]
+
+    def join(self, first: int, other: PackedBatch, rows: np.ndarray) -> None:
+        """All positions of a batch, from place ``first`` on. ``rows``: the row of this
+        card table for each row of the other one."""
+        b, e, a = other.shape
+        for name, (_dtype, axis, _rest) in _PACKED.items():
+            theirs, ours = other.arrays[name], self.arrays[name][first : first + b]
+            if name == "rows":
+                theirs = rows[theirs]
+            if axis:
+                ours = ours[:, : e if axis == "e" else a]
+            ours[...] = theirs
+
+
+def packed_shape(positions: list[enc.Position]) -> tuple[int, int, int]:
+    """The smallest ``(b, e, a)`` that holds them."""
+    return (
+        len(positions),
+        max(1, max([x.entities for x in positions])),
+        max(1, max([x.actions for x in positions])),
+    )
+
+
+def answers_of(block: np.ndarray, positions: list) -> list[tuple[np.ndarray, float]]:
+    """``(logits, P(win))`` of each position from ``[logits..., P(win)]`` in its row."""
+    sure = block[:, -1].tolist()
+    return [(row[: x.actions], value) for row, x, value in zip(block, positions, sure)]
 
 
 def argmax_first(values) -> int:

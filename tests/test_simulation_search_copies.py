@@ -79,6 +79,55 @@ def test_positions_are_encoded_as_from_the_objects():
     assert from_block > 300
 
 
+def test_a_position_without_cards_is_encoded_as_from_the_objects():
+    """No Hand and nothing on the field: an empty array has no memory to point to."""
+    empty = 0
+    for env, seat in _moments([34], limit=20):
+        ours = enc.encode_decision(env, seat)
+        if type(ours) is enc.Position and not ours["codes"]:
+            theirs = enc.encode_decision(env, seat, env.look_at_actions())
+            assert enc.comparable(ours) == enc.comparable(theirs)
+            empty += 1
+    assert empty
+
+
+def test_a_position_can_be_read_like_a_dict():
+    table, plain, compared = enc.CardTable(), enc.CardTable(), 0
+    for env, seat in _moments(range(2), every=5):
+        x = enc.encode_decision(env, seat)
+        if type(x) is not enc.Position:
+            continue
+        copy = enc.as_position(dict(x))
+        assert enc.as_position(x) is x and copy is not x
+        for name in ("entities", "actions", "values", "small", "about"):
+            assert getattr(copy, name) == getattr(x, name)
+        assert enc.comparable(dict(x)) == enc.comparable(x) == enc.comparable(copy)
+        assert set(x["cards"]) == set(x["codes"]) and x.get("nothing", 5) == 5
+        rows = table.rows_of(x)
+        assert rows.tolist() == plain.rows_for(x["codes"], x["cards"]).tolist()
+        assert rows == table.rows_of(copy)
+        compared += 1
+    assert table.codes == plain.codes and compared > 30
+
+
+@pytest.mark.parametrize("key", enc.ARRAY_KEYS)
+def test_arrays_of_other_shapes_make_no_position(key):
+    env, seat = next(_moments([0]))
+    x = dict(enc.encode_decision(env, seat))
+    with pytest.raises(ValueError):
+        enc.as_position(x | {key: x[key][:-1]})
+
+
+def test_probabilities_are_those_of_numpy():
+    rng = np.random.default_rng(3)
+    for n in range(1, 140):
+        logits = (0.2 * n * rng.standard_normal(n)).astype(np.float32)
+        z = logits.astype(np.float64) - float(logits.max())
+        wanted = np.exp(z) / np.exp(z).sum()
+        prior, _value = guided.GuidedISMCTSPolicy._priors((logits, 0.5), list(range(n)))
+        assert list(prior.values()) == wanted.tolist()
+
+
 def test_keys_of_actions_do_not_depend_on_the_block():
     numbered = 0
     for env, _seat in _moments(range(6)):

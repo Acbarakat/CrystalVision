@@ -818,8 +818,13 @@ def _zone_summary(zone) -> tuple:
 
 
 def fingerprint(game) -> str:
-    """SHA-256 over the game's full state; equal before and after a search
-    means the search did not change the game."""
+    """SHA-256 over the game's full state (:func:`summary`)"""
+    return hashlib.sha256(repr(summary(game)).encode()).hexdigest()
+
+
+def summary(game) -> tuple:
+    """The game's full state; equal before and after a search means the search did not
+    change the game."""
     state = game.state
     players = []
     for player in state.players:
@@ -836,7 +841,7 @@ def fingerprint(game) -> str:
                 _zone_summary(player.removed_from_game),
             )
         )
-    summary = (
+    return (
         tuple(players),
         _freeze(state.turn),
         _freeze(state.turn_player),
@@ -880,4 +885,3 @@ def fingerprint(game) -> str:
             for item in game.ability_resolver.stack
         ),
     )
-    return hashlib.sha256(repr(summary).encode()).hexdigest()

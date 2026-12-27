@@ -24,7 +24,7 @@ thread on a CPU with AVX2 (MKL for products, oneDNN for GELU, SLEEF for ``exp``)
   such a position.
 """
 
-from libc.math cimport expf, sqrtf
+from libc.math cimport exp, expf, sqrtf
 from libc.stdlib cimport free
 from libc.string cimport memcpy, memset
 
@@ -807,6 +807,37 @@ cdef class Block:
             _put(&these.rows, which[r], these.tokens[i], x + r * x_step, out + r * out_step)
 
 
+def softmax(const float[::1] logits) -> list:
+    """``guided._softmax``: NumPy's additions, in NumPy's order."""
+    cdef double e[128]
+    cdef double sums[8]
+    cdef double top = logits[0], total = 0.0
+    cdef int n = logits.shape[0], i, k, whole
+    if n > 128:
+        raise ValueError(f"{n} actions do not fit")
+    for i in range(1, n):
+        if logits[i] > top:
+            top = logits[i]
+    for i in range(n):
+        e[i] = exp(<double> logits[i] - top)
+    i = 0
+    if n >= 8:
+        whole = n // 8 * 8
+        for k in range(8):
+            sums[k] = e[k]
+        for i in range(8, whole, 8):
+            for k in range(8):
+                sums[k] += e[i + k]
+        total = ((sums[0] + sums[1]) + (sums[2] + sums[3])) + (
+            (sums[4] + sums[5]) + (sums[6] + sums[7])
+        )
+        i = whole
+    while i < n:
+        total += e[i]
+        i += 1
+    return [e[i] / total for i in range(n)]
+
+
 def _linear(weights: dict, name: str) -> Linear:
     return Linear(weights[f"{name}.weight"], weights[f"{name}.bias"])
 
@@ -846,14 +877,11 @@ cdef class Network:
     def __dealloc__(self):
         free(self.room)
 
-    def evaluate(self, *position):
-        """``(logits, P(win))`` of one position (``encoder.py``) that :func:`fits`: the
-        features of cards, which of them the entities are, and ``encoder.ARRAY_KEYS``."""
-        return self.evaluate_many(position[0], [position[1:]])[0]
-
     def evaluate_many(self, const float[:, ::1] table, list positions):
-        """The same for each of ``positions``, which have all but the first. It is faster
-        than one after the other, and every bit is the same."""
+        """``(logits, P(win))`` of each position that :func:`fits`. ``table`` has the features
+        of cards. A position is: which rows of it the entities are, how many entities and
+        actions there are, and ``values``, ``small`` and ``about`` (``encoder.Position``).
+        This is faster than one after the other, and every bit is the same."""
         cdef int first
         found = []
         for first in range(0, len(positions), 8):
@@ -903,15 +931,12 @@ cdef class Network:
     ) except -1:
         """The tokens of a position, and how much room it needs from ``x`` on."""
         cdef const int[::1] rows = position[0]
-        cdef const signed char[::1] zones = position[1]
-        cdef const float[:, ::1] dyn = position[2]
-        cdef const float[:, ::1] pools = position[3]
-        cdef const float[::1] scalars = position[4]
-        cdef const signed char[::1] act_type = position[5]
-        cdef const short[::1] act_src = position[6]
-        cdef const short[::1] act_tgt = position[7]
-        cdef const float[:, ::1] act_feats = position[8]
-        cdef int entities = rows.shape[0], actions = act_type.shape[0], i, n
+        cdef int entities = position[1], actions = position[2], i, n
+        cdef const float[::1] values = position[3]
+        cdef const signed char[::1] small = position[4]
+        cdef const short[::1] about = position[5]
+        cdef int pools = (STATE - 1) * self.pool.places, dyn = entities * self.dyn.places
+        cdef int feats = pools + dyn + self.scalar.places, act_type, src, tgt, zone
         # Without entities, torch gets one that is masked.
         cdef int tokens = STATE + max(entities, 1), most = max(tokens, actions)
         cdef float* x = these.x[which]
@@ -922,47 +947,43 @@ cdef class Network:
         if not fits(entities, actions):
             raise ValueError(f"{entities} entities and {actions} actions do not fit")
         if not (
-            zones.shape[0] == dyn.shape[0] == entities
-            and act_src.shape[0] == act_tgt.shape[0] == act_feats.shape[0] == actions
+            rows.shape[0] == entities
             and table.shape[1] == self.card.places
-            and dyn.shape[1] == self.dyn.places
-            and pools.shape[0] == STATE - 1
-            and pools.shape[1] == self.pool.places
-            and scalars.shape[0] == self.scalar.places
-            and act_feats.shape[1] == self.act.places
+            and values.shape[0] == feats + actions * self.act.places
+            and small.shape[0] == actions + entities
+            and about.shape[0] == 2 * actions
         ):
             raise ValueError("the arrays do not have the shapes of one position")
         for i in range(entities):
-            if not (0 <= rows[i] < table.shape[0] and 0 <= zones[i] < self.zone.shape[0]):
+            zone = small[actions + i]
+            if not (0 <= rows[i] < table.shape[0] and 0 <= zone < self.zone.shape[0]):
                 raise IndexError("no such card or zone")
         for i in range(actions):
+            act_type, src, tgt = small[i], about[i], about[actions + i]
             if not (
-                0 <= act_type[i] < self.act_type.shape[0]
-                and act_src[i] < entities
-                and act_tgt[i] < entities
+                0 <= act_type < self.act_type.shape[0] and src < entities and tgt < entities
             ):
                 raise IndexError("no such type of action, or entity")
-            these.about[which][i] = act_src[i]
-            these.about[which][ROWS + i] = act_tgt[i]
+            these.about[which][i], these.about[which][ROWS + i] = src, tgt
         n = self.card.places
         for i in range(entities):
             memcpy(b + i * n, &table[rows[i], 0], n * sizeof(float))
-        self.scalar.go(&scalars[0], 1, x, D, &these.rows)
+        self.scalar.go(&values[pools + dyn], 1, x, D, &these.rows)
         y = x + D
-        self.pool.go(&pools[0, 0], STATE - 1, y, D, &these.rows)
+        self.pool.go(&values[0], STATE - 1, y, D, &these.rows)
         _add(y, &self.pool_token[0, 0], (STATE - 1) * D)
         y = x + STATE * D
         if entities:
             self.card.go(b, entities, y, D, &these.rows)
             for i in range(entities):
-                _add(y + i * D, &self.zone[zones[i], 0], D)
-            self.dyn.go(&dyn[0, 0], entities, a, D, &these.rows)
+                _add(y + i * D, &self.zone[small[actions + i], 0], D)
+            self.dyn.go(&values[pools], entities, a, D, &these.rows)
             _add(y, a, entities * D)
         else:
             memset(y, 0, D * sizeof(float))
-        self.act.go(&act_feats[0, 0], actions, b, D, &these.rows)
+        self.act.go(&values[feats], actions, b, D, &these.rows)
         for i in range(actions):
-            memcpy(acts + i * D, &self.act_type[act_type[i], 0], D * sizeof(float))
+            memcpy(acts + i * D, &self.act_type[small[i], 0], D * sizeof(float))
         _add(acts, b, actions * D)
         self._look(these, which, actions, tokens)
         these.tokens[which], these.actions[which] = tokens, actions

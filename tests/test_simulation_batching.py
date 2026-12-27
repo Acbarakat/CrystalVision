@@ -12,6 +12,7 @@ pytest.importorskip("pettingzoo")
 pytest.importorskip("lupa")
 
 from crystalvision.simulation.learning import batching, evaluation  # noqa: E402
+from crystalvision.simulation.learning import encoder as enc  # noqa: E402
 from crystalvision.simulation.learning import extended as ext
 from crystalvision.simulation.learning import ladder  # noqa: E402
 
@@ -34,6 +35,39 @@ class Doubler:
         return self.evaluate_many([encoding])[0]
 
 
+class Overlapping(Doubler):
+    """Its passes run elsewhere: logs when one begins and when it is waited for."""
+
+    overlaps = True
+
+    def __init__(self):
+        super().__init__()
+        self.log = []
+
+    def start_many(self, encodings):
+        number, answer = len(self.batches), self.evaluate_many(encodings)
+        self.log.append(("start", number))
+
+        def finish():
+            self.log.append(("finish", number))
+            return answer
+
+        return finish
+
+
+KINDS = ["threads", "greenlets"]
+
+
+@pytest.fixture(params=KINDS)
+def kind(request, monkeypatch):
+    """What the games of a process are"""
+    if request.param == "threads":
+        monkeypatch.setattr(batching, "greenlet", None)
+    else:
+        pytest.importorskip("greenlet")
+    return request.param
+
+
 def _asks(count):
     """A "game" that asks the network ``count`` times."""
     return [evaluation.provided("net").evaluate(count) for _ in range(count)]
@@ -42,7 +76,7 @@ def _asks(count):
 # ----------------------------------------------------------------------
 # Taking turns
 # ----------------------------------------------------------------------
-def test_games_share_passes_and_free_places_are_refilled():
+def test_games_share_passes_and_free_places_are_refilled(kind):
     network = Doubler()
     ended = list(batching.LockStep({"net": network}, 2).play(_asks, [3, 1, 0, 2]))
     assert ended == [(1, [2]), (0, []), (3, [6, 6, 6]), (2, [4, 4])]
@@ -50,7 +84,7 @@ def test_games_share_passes_and_free_places_are_refilled():
     assert evaluation.provided("net") is None
 
 
-def test_two_networks_get_a_pass_each():
+def test_two_networks_get_a_pass_each(kind):
     first, second = Doubler(), Doubler()
 
     def play(name):
@@ -62,7 +96,7 @@ def test_two_networks_get_a_pass_each():
 
 
 @pytest.mark.parametrize("where", ["game", "network"])
-def test_a_failure_stops_the_other_games(where):
+def test_a_failure_stops_the_other_games(where, kind):
     cleaned = []
 
     def play(task):
@@ -91,10 +125,31 @@ def test_a_failure_stops_the_other_games(where):
     assert sorted(cleaned) == [0, 1, 2]
 
 
-def test_closing_early_ends_the_games():
+def test_closing_early_ends_the_games(kind):
     ended = batching.LockStep({"net": Doubler()}, 2).play(_asks, [1, 5, 5])
     assert next(ended) == (1, [2])
     ended.close()  # joins the threads of the two unfinished games
+
+
+def test_one_half_plays_while_the_network_has_the_other(kind):
+    network = Overlapping()
+    ended = list(batching.LockStep({"net": network}, 4).play(_asks, [3, 1, 2, 2, 1]))
+    assert sorted(ended) == [(1, [2]), (1, [2]), (2, [4, 4]), (2, [4, 4]), (3, [6] * 3)]
+    # The first two tasks, the other two; and the fifth takes the place of the second.
+    assert network.batches == [[3, 1], [2, 2], [3, 1], [2, 2], [3]]
+    assert network.log[:4] == [("start", 0), ("start", 1), ("finish", 0), ("start", 2)]
+    assert len(network.log) == 2 * len(network.batches)
+
+
+def test_an_evaluator_can_be_used_after_its_game(kind):
+    network, kept = Doubler(), []
+
+    def play(task):
+        kept.append(evaluation.provided("net"))
+        return kept[-1].evaluate(task)
+
+    assert list(batching.LockStep({"net": network}, 1).play(play, [1])) == [(1, 2)]
+    assert kept[0].evaluate(4) == 8
 
 
 def test_provided_is_for_the_block_and_ignores_the_suffix():
@@ -117,10 +172,13 @@ def _outcome(record):
     return {k: v for k, v in record.items() if k not in ("seconds", "commit")}
 
 
-def test_batched_games_repeat_and_finish():
+def test_batched_games_repeat_and_finish(monkeypatch):
+    """Also if they are threads instead of greenlets"""
     pytest.importorskip("torch")
     runs = []
-    for _ in range(2):
+    for run in range(2):
+        if run:
+            monkeypatch.setattr(batching, "greenlet", None)
         counters = {}
         rows = dict(
             batching.play_batched(
@@ -157,26 +215,103 @@ def test_searches_of_several_games_share_passes():
     assert used["passes"] < used["positions"] == calls > 0
 
 
-def test_batched_logits_are_those_of_the_exact_evaluator_but_for_rounding():
+@pytest.fixture(scope="module")
+def seen():
+    """``(position, exact answer)`` of a game"""
     pytest.importorskip("torch")
     from crystalvision.simulation.learning import network as net
 
-    model, _sidecar = net.load_checkpoint(WEIGHTS)
-    exact, seen = net.NetworkEvaluator(model), []
+    exact, found = net.NetworkEvaluator(net.load_checkpoint(WEIGHTS)[0]), []
 
     class Recorder:
         def evaluate(self, encoding):
-            seen.append((encoding, exact.evaluate(encoding)))
-            return seen[-1][1]
+            found.append((encoding, exact.evaluate(encoding)))
+            return found[-1][1]
 
     with evaluation.provide({WEIGHTS: Recorder()}):
         _play(0)
-    batched = net.BatchedEvaluator(net.load_checkpoint(WEIGHTS)[0], "cpu", max_batch=8)
-    answers = batched.evaluate_many([encoding for encoding, _ in seen])
-    assert batched.calls == -(-len(seen) // 8) and batched.evaluated == len(seen) > 8
+    assert len(found) > 12
+    return found
+
+
+def _same_but_for_rounding(answers, seen):
+    assert len(answers) == len(seen)
     for (_, (logits, value)), (logits2, value2) in zip(seen, answers):
         assert np.allclose(logits, logits2, atol=1e-4)
         assert abs(value - value2) < 1e-5
+
+
+def _batched(device, max_batch=512):
+    from crystalvision.simulation.learning import network as net
+
+    model = net.load_checkpoint(WEIGHTS)[0]
+    return net.BatchedEvaluator(model, device, max_batch)
+
+
+def test_batched_logits_are_those_of_the_exact_evaluator_but_for_rounding(seen):
+    batched = _batched("cpu", max_batch=8)
+    answers = batched.evaluate_many([encoding for encoding, _ in seen])
+    assert batched.calls == -(-len(seen) // 8) and batched.evaluated == len(seen)
+    _same_but_for_rounding(answers, seen)
+
+
+def test_passes_on_a_gpu_overlap_and_repeat(seen):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("no GPU")
+    batched, asked = _batched("cuda"), [encoding for encoding, _ in seen]
+    ends = [batched.start_many(asked[i::3]) for i in range(3)]
+    answers = [None] * len(asked)
+    for i in (2, 0, 1):
+        answers[i::3] = ends[i]()
+    _same_but_for_rounding(answers, seen)
+    first, again = batched.evaluate_many(asked), batched.evaluate_many(asked)
+    for (logits, value), (logits2, value2) in zip(first, again):
+        assert logits.tobytes() == logits2.tobytes() and value == value2
+
+
+def test_packed_batches_have_what_collate_gives(seen):
+    asked, table = [enc.as_position(encoding) for encoding, _ in seen], enc.CardTable()
+    rows = [table.rows_of(x) for x in asked]
+    whole = evaluation.PackedBatch(evaluation.packed_shape(asked))
+    whole.put(asked, rows)
+    wanted = evaluation.collate(asked, table)
+    masks = {"e": wanted["ent_mask"], "a": wanted["act_mask"], "": slice(None)}
+    for name, (_dtype, axis, _rest) in evaluation._PACKED.items():
+        mask = slice(None) if name.endswith("mask") else masks[axis]
+        assert (whole.arrays[name][mask] == wanted[name][mask]).all(), name
+
+    # Two batches of clients who know the cards by other numbers
+    joined = evaluation.PackedBatch(whole.shape)
+    for part in (slice(0, 5), slice(5, None)):
+        theirs = enc.CardTable()
+        numbers = [theirs.rows_of(x) for x in asked[part]]
+        batch = evaluation.PackedBatch(evaluation.packed_shape(asked[part]))
+        batch.put(asked[part], numbers)
+        known = [table.index[code] for code in theirs.codes]
+        joined.join(part.start, batch, np.array([*known, 0], np.int32))
+    for name, (_dtype, axis, _rest) in evaluation._PACKED.items():
+        mask = slice(None) if name.endswith("mask") else masks[axis]
+        assert (joined.arrays[name][mask] == wanted[name][mask]).all(), name
+
+
+def test_a_server_answers_several_clients_with_several_requests_each(seen):
+    asked = [encoding for encoding, _ in seen]
+    with batching.InferenceServer([WEIGHTS], "cpu", max_batch=7) as server:
+        clients = [batching.RemoteEvaluator(server.address, WEIGHTS) for _ in range(2)]
+        # The second one meets the cards in another order.
+        orders = [range(len(asked)), range(len(asked))[::-1]]
+        ends = []
+        for start in range(0, len(asked), 5):
+            for client, order in zip(clients, orders):
+                some = order[start : start + 5]
+                ends.append((some, client.start_many([asked[i] for i in some])))
+        for some, end in reversed(ends):
+            _same_but_for_rounding(end(), [seen[i] for i in some])
+        for client in clients:
+            client.close()
+    (used,) = server.counters.values()
+    assert used["positions"] == 2 * len(asked)
 
 
 def _play_without_torch(index):
