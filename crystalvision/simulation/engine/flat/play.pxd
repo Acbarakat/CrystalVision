@@ -53,6 +53,10 @@ cdef class BlockPlay(Asked):
     cdef object selectors
     cdef list drawn
     cdef list shuffled
+    cdef object recorder
+    cdef list noted
+    cdef object feed
+    cdef int repeated
     cdef public bint alone
     cdef readonly int draws
     cdef Texts texts
@@ -132,6 +136,8 @@ cdef class BlockPlay(Asked):
     cdef int answer(self, int what, int a, int b) noexcept
     @cython.locals(S=cython.p_int, T=cython.p_int, R=cython.p_int, room=tuple, known=int)
     cdef int condition(self, int f, int j) except? -1
+    @cython.locals(seat=int, place=int, z=int)
+    cdef int recorded(self, int what, int a, int b) except? -1
     @cython.locals(chance=double, drawn=list, size=int, number_=int)
     cdef int lot(self, int what, int count) except? -1
     @cython.locals(state=GameState, S=cython.p_int, seat=int, permanent=Permanent, z=int, i=int)

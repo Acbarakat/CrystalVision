@@ -502,7 +502,9 @@ def layout() -> dict[str, int]:
         "ASK_CONDITION ASK_STATE_TRIGGER "
         "ASK_BREAK_RULE ASK_MUST_ATTACK ASK_JOB "
         # Random numbers
-        "ASK_PICK ASK_SHUFFLE ASK_COIN"
+        "ASK_PICK ASK_SHUFFLE ASK_COIN "
+        # Choices in the record of a game: what is the next, and what was chosen
+        "ASK_TOLD ASK_NOTE_TARGET ASK_NOTE_ANSWER"
     )
     return _merged(
         # "no turn", "nobody", "no such card"
@@ -609,10 +611,16 @@ def layout() -> dict[str, int]:
         _numbered("RUNS RETURNED CHOSE ACTED CANCELS"),
         # Whether a handler chooses targets (``LuaCardRegistry.target_choice``)
         _numbered("CHOOSES_NOT CHOOSES_ANY CHOOSES_ONCE CHOOSES_ELSEWHERE"),
-        # How a seat chooses. OTHERWISE: only the engine can ask it
-        _numbered("TAKES_FIRST DRAWS_LOTS AIMS OTHERWISE"),
-        # KEEPS_CARDS: nobody is asked, and then "you may discard" means no
-        _bits("ASKS_SEARCH ASKS_ORDER ASKS_SEVERAL ASKS_MODE KEEPS_CARDS"),
+        # How a seat chooses. REPEATS: as in the record of the game; OTHERWISE: only
+        # the engine can ask it
+        _numbered("TAKES_FIRST DRAWS_LOTS AIMS REPEATS OTHERWISE"),
+        # KEEPS_CARDS: nobody is asked, and then "you may discard" means no;
+        # NOTES_CHOICES: the game is recorded
+        _bits(
+            "ASKS_SEARCH ASKS_ORDER ASKS_SEVERAL ASKS_MODE KEEPS_CARDS NOTES_CHOICES"
+        ),
+        # ``play.CHOICES_OF``
+        _numbered("TARGET_CHOICE BURST_CHOICE OPTIONAL_CHOICE DISCARD_CHOICE"),
         _numbered("NEITHER HARMS HELPS"),
         _numbered(
             "NOTE_POWER NOTE_OVERRIDE NOTE_KEYWORD NOTE_SUPPRESSED NOTE_UNBREAKABLE "

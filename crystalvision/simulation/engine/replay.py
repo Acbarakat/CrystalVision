@@ -691,7 +691,21 @@ class GameRecorder:
             self._open["choices"].append(encode_choice(name, args, result))
             return result
 
+        recorded._asks = inner
         return recorded
+
+    def note(self, made: Iterable[tuple]) -> None:
+        """Choices that whoever plays the game on a block made like the selectors:
+        the kind, the answer and the target."""
+        if self._open is None:
+            return
+        for kind, answer, target in made:
+            choice = {"kind": kind}
+            if target is None:
+                choice["value"] = answer
+            else:
+                choice["pick"], choice["label"] = answer, _label(target)
+            self._open["choices"].append(choice)
 
     def _check_selectors(self) -> None:
         game = self.game
@@ -818,6 +832,20 @@ class _Feed:
         # After ``Replay.resume`` the live selectors take over: a replay
         # selector still referenced from the game state forwards to them.
         self.detached = False
+
+    def look(self, ahead: int, kind: str) -> Any:
+        """The answer in the choice after the next ``ahead``, if it is of this kind."""
+        if self.queue is None or ahead >= len(self.queue):
+            return _MISSING
+        choice = self.queue[ahead]
+        if choice["kind"] != kind:
+            return _MISSING
+        return choice.get("pick" if kind == "target" else "value", _MISSING)
+
+    def drop(self, count: int) -> None:
+        """Whoever plays the game on a block has made the next ``count`` choices."""
+        for _ in range(count):
+            self.queue.popleft()
 
     def __deepcopy__(self, memo):
         return self

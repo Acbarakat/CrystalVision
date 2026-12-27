@@ -101,6 +101,8 @@ def plays_on_block() -> bool:
 #: for its next move needs none.
 ROOM: list[tuple[array, array, array]] = []
 CHOICES = {"deterministic": TAKES_FIRST, "random": DRAWS_LOTS, "heuristic": AIMS}
+#: ``..._CHOICE`` -> what the record of a game calls such a choice (``replay.KINDS``)
+CHOICES_OF = ("target", "ex_burst", "optional", "discard")
 
 
 def new_room() -> tuple[array, array, array]:
@@ -134,6 +136,10 @@ class BlockPlay(Asked):
         "selectors",
         "drawn",
         "shuffled",
+        "recorder",
+        "noted",
+        "feed",
+        "repeated",
         "alone",
         "draws",
         "texts",
@@ -174,6 +180,12 @@ class BlockPlay(Asked):
         #: game: the engine gets the same if it has to play the step after all
         self.drawn: list = []
         self.shuffled: list = []
+        #: Of a game that is recorded: who wants to know of choices, and those of a step
+        self.recorder: Any = None
+        self.noted: list = []
+        #: Of one that is replayed: who knows them, and how many a step has repeated
+        self.feed: Any = None
+        self.repeated = 0
         #: Whether nothing else changes the game between two moves, although its actions
         #: come from elsewhere and have to be checked
         self.alone = False
@@ -338,14 +350,27 @@ class BlockPlay(Asked):
         self.ex_burst = game.ex_burst_selector
         self.optional = game.optional_selector
         self.discard = game.discard_selector
-        self.selectors = found = getattr(self.selector, "__self__", None)
-        S[S_SELECTS] = S[S_SELECTS + 1] = OTHERWISE
         several, asks = resolver.multi_target_selector, 0
-        if type(found) is SeededSelectors and (
-            self.selector == found.target
-            and game.ex_burst_selector == found.ex_burst
-            and game.optional_selector == found.optional
-            and game.discard_selector == found.discard
+        choosers = [self.selector, self.ex_burst, self.optional, self.discard]
+        self.recorder = game.recorder
+        if self.recorder is not None:  # it listens to the real ones
+            choosers = [getattr(it, "_asks", it) for it in choosers]
+            several = getattr(several, "_asks", several)
+            if self.recorder.game is game:
+                asks |= NOTES_CHOICES
+                if several is not None:  # which is one choice, not several
+                    asks |= ASKS_SEVERAL
+        self.feed = getattr(self.selector, "_replay_feed", None)
+        self.selectors = found = getattr(choosers[0], "__self__", None)
+        S[S_SELECTS] = S[S_SELECTS + 1] = OTHERWISE
+        if self.feed is not None:
+            feeds = [getattr(it, "_replay_feed", None) is self.feed for it in choosers]
+            if all(feeds) and not self.feed.detached:
+                S[S_SELECTS] = S[S_SELECTS + 1] = REPEATS
+                if several is not None:
+                    asks |= ASKS_SEVERAL
+        elif type(found) is SeededSelectors and (
+            choosers == [found.target, found.ex_burst, found.optional, found.discard]
         ):
             for seat in (0, 1):
                 S[S_SELECTS + seat] = CHOICES.get(found.seat_modes[seat], OTHERWISE)
@@ -354,8 +379,8 @@ class BlockPlay(Asked):
                     asks |= ASKS_SEVERAL
             elif several != found.multi_target:
                 asks |= ASKS_SEVERAL
-        elif self.selector == resolver._first_target and (
-            several is None and names_of_choosers(game) == default_choosers()
+        elif choosers[0] == resolver._first_target and (
+            several is None and names_of(choosers[1:]) == default_names()
         ):
             S[S_SELECTS] = S[S_SELECTS + 1] = TAKES_FIRST
             asks |= KEEPS_CARDS
@@ -533,7 +558,9 @@ class BlockPlay(Asked):
         room = ROOM.pop() if ROOM else new_room()
         kept, D, R = pointer(room[0]), pointer(room[1]), pointer(room[2])
         copy_block(kept, S)
-        R[0] = self.steady = 0
+        R[0] = self.steady = self.repeated = 0
+        if self.noted:
+            self.noted = []
         answers(self)
         if what == 0:
             answer = act(S, D, T, R, a, b, pointer(self.paid), who)
@@ -551,6 +578,10 @@ class BlockPlay(Asked):
             if self.shuffled:
                 self.shuffled = []
                 self.draws += 1
+            if self.noted:
+                self.recorder.note(self.noted)
+            if self.repeated:
+                self.feed.drop(self.repeated)
             ROOM.append(room)
             return True
         copy_block(S, kept)
@@ -991,6 +1022,8 @@ class BlockPlay(Asked):
         if self.error is not None:
             return 0
         try:
+            if what >= ASK_TOLD:
+                return self.recorded(what, a, b)
             if what >= ASK_PICK:
                 return self.lot(what, a)
             if what == ASK_CONDITION:
@@ -1014,6 +1047,33 @@ class BlockPlay(Asked):
         known = condition(S, T, R, f, j)
         ROOM.append(room)
         return known
+
+    def recorded(self, what: int, a: int, b: int) -> int:
+        """Note a choice for the record of the game: ``a`` of the targets, which is at
+        ``b`` in the block, or the answer ``b`` to a question ``a``. Or tell the next
+        choice of the record, about ``a`` and one of ``b``: -1 if it is another."""
+        if what == ASK_TOLD:
+            answer = self.feed.look(self.repeated, CHOICES_OF[a])
+            if a == TARGET_CHOICE or a == DISCARD_CHOICE:
+                if answer is None and a == DISCARD_CHOICE:
+                    answer = NONE
+                elif type(answer) is not int or not 0 <= answer < b:
+                    return -1
+            elif type(answer) is not bool:
+                return -1
+            self.repeated += 1
+            return answer
+        if what == ASK_NOTE_TARGET:
+            seat = (b - S_PLAYERS) // P_SIZE
+            place = b - S_PLAYERS - seat * P_SIZE - P_FIELD
+            z = place // ZONE
+            target = PermanentRef(seat, ZONES[z], (place - z * ZONE) // F_SIZE)
+            self.noted.append(("target", a, target))
+        elif a == DISCARD_CHOICE:
+            self.noted.append(("discard", None if b == NONE else b, None))
+        else:
+            self.noted.append((CHOICES_OF[a], b == 1, None))
+        return 0
 
     def lot(self, what: int, count: int) -> int:
         """A random number: one of ``count``, or whether a coin shows heads."""
@@ -1070,20 +1130,22 @@ class BlockPlay(Asked):
         return 1 if _ability_usable(game, seat, place, ability, scopes, None) else 0
 
 
-def names_of_choosers(game: Game) -> list:
-    """The functions that choose for the players, apart from those of effects."""
-    choosers = game.ex_burst_selector, game.optional_selector, game.discard_selector
+def names_of(functions: list) -> list:
     return [
         (getattr(it, "__module__", None), getattr(it, "__qualname__", None))
-        for it in choosers
+        for it in functions
     ]
 
 
 @cache
-def default_choosers() -> list:
-    """:func:`names_of_choosers` of a game that was given none. In compiled rules
-    they have other names than in the sources."""
-    return names_of_choosers(Game(([], [])))
+def default_names() -> list:
+    """The names of what chooses for the players of a game that was given nothing,
+    apart from the targets of effects. In compiled rules they are not those of the
+    sources."""
+    game = Game(([], []))
+    return names_of(
+        [game.ex_burst_selector, game.optional_selector, game.discard_selector]
+    )
 
 
 def bits(places: Any, ordered: bool) -> int:
