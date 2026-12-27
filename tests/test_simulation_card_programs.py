@@ -30,6 +30,7 @@ from crystalvision.simulation.engine.flat.programs import (  # noqa: E402
     NoProgram,
 )
 from crystalvision.simulation.engine.replay import state_digest  # noqa: E402
+from crystalvision.simulation.engine.rules import Game  # noqa: E402
 from crystalvision.simulation.engine.scripting import get_registry  # noqa: E402
 from crystalvision.simulation.engine.state import Permanent, Phase  # noqa: E402
 
@@ -198,6 +199,28 @@ def test_a_forward_that_breaks_later_in_the_turn(payers):
     target.dull = True
     log = _do(env, *PLAY)
     assert log[-2:] == ["1-160H breaks", "player_1 discards 1-016C Tifa"]
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_search_takes_one_of_several_copies(payers, monkeypatch, switch):
+    """#136: 3-049C Izana. No other copy may leave the deck or the hand, which holds as
+    long as every copy of a card in a game is an object of its own."""
+    monkeypatch.setenv(play.SWITCH, switch)
+    game = Game([[CARDS["1-075C"]] * 50] * 2, seed=1)
+    for player in game.state.players:
+        assert len({id(card) for card in (*player.deck, *player.hand)}) == 50
+    env = _table(payers, "Wind", hand=["3-049C", "1-075C"], deck=["1-075C"] * 3)
+    player = env.game.state.players[0]
+    if switch == "on":
+        _do(env, *PLAY)
+    else:
+        paid = RandomAgent(1).choose_payment(env.game, PlayCard(0, None))
+        env.game.apply(paid)
+        while env.game.state.stack:
+            env.game.apply(Pass())
+    copies = [sum(c.code == "1-075C" for c in z) for z in (player.hand, player.deck)]
+    assert copies == [2, 2]
+    assert not any(card.code == "1-075C" for card in player.break_zone)
 
 
 def test_an_ability_with_a_cost_puts_a_card_on_the_bottom(payers):
