@@ -9,22 +9,15 @@ every parameter and variable a C ``int`` and the arrays C pointers. So it only
 adds, compares and moves numbers, and never makes an object. C does not check
 that a position is inside an array; the same games in Python do.
 
-What only a card script or a rare rule knows is a question to the engine
-(``asking.py``). What it has to do itself is answered with a ``LEFT_...`` code; the
+``board.py`` reads the board and what field abilities make of it. What only a card
+script or a rare rule knows is a question to the engine (``asking.py``). What it has to
+do itself is answered with a ``LEFT_...`` code; the
 block is then half changed, and the caller goes back to its copy.
 """
 
 # ruff: noqa: F405
-from .asking import ask as ask_engine
+from .board import *  # noqa: F403
 from .layout import *  # noqa: F403
-
-
-def ask(S, what, a, b):
-    """A question about the board. The engine only knows the real one."""
-    if S[S_COPY]:
-        S[S_OVERFLOW] = 1
-        return 0
-    return ask_engine(what, a, b)
 
 
 # ----------------------------------------------------------------------
@@ -57,10 +50,8 @@ def read_sources(S, T, p, cp):
             made = 0
         elif T[q + Q_FLAGS] & ANY_CP:
             made = 63
-        elif S[f + F_FLAGS] & RARE or not T[q + Q_ELEMENTS]:  # 1-103C has no own
-            made = ask(S, ASK_ELEMENTS, f, 0)
         else:
-            made = T[q + Q_ELEMENTS]
+            made = elements_of(S, T, f)
         cp[3 + i] = made
         backups += made != 0
     for i in range(S[p + P_NHAND]):
@@ -100,7 +91,7 @@ def card_payments(S, T, p, index, out, who):
     out[PAY_TOTAL], out[PAY_NEED] = T[q + Q_COST], T[q + Q_NEED]
     out[PAY_OF] = T[q + Q_COUNT]
     if T[q + Q_FLAGS] & (OWN_COST | ODD_NEED) or board & (FIELD_COST | SUMMON_COST):
-        cost = ask(S, ASK_COST, p, index)
+        cost = cost_of(S, T, p, index)
         if cost & ODD_COST:
             return LEFT_COST
         out[PAY_TOTAL], out[PAY_NEED] = cost & 255, cost >> 8 & 15
@@ -327,55 +318,8 @@ def spend(out, chosen, cards):
 
 
 # ----------------------------------------------------------------------
-# Reading the board
+# Where the game is
 # ----------------------------------------------------------------------
-def share_name(T, a, b):
-    for i in range(T[a + Q_NNAMES]):
-        for j in range(T[b + Q_NNAMES]):
-            if T[a + Q_NAMES + i] == T[b + Q_NAMES + j]:
-                return True
-    return False
-
-
-def has_name(T, q, name):
-    for i in range(T[q + Q_NNAMES]):
-        if T[q + Q_NAMES + i] == name:
-            return True
-    return False
-
-
-def field_has(S, T, p, what):
-    """All flags (``Q_FLAGS``) or events (``Q_EVENTS``) of a player's field."""
-    found = 0
-    for z in range(3):
-        for i in range(S[p + P_NFIELD + z]):
-            f = p + P_FIELD + z * ZONE + i * F_SIZE
-            found |= T[(S[f + F_CARD] & PRINTING) * Q_SIZE + what]
-    return found
-
-
-def field_flags(S, p):
-    """All flags of a player's permanents themselves."""
-    found = 0
-    for z in range(3):
-        for i in range(S[p + P_NFIELD + z]):
-            found |= S[p + P_FIELD + z * ZONE + i * F_SIZE + F_FLAGS]
-    return found
-
-
-def find(S, uid):
-    """Where the permanent is, or 0 when it is not on the field."""
-    if uid == NONE:
-        return 0
-    for p in (S_PLAYERS, S_PLAYERS + P_SIZE):
-        for z in range(3):
-            for i in range(S[p + P_NFIELD + z]):
-                f = p + P_FIELD + z * ZONE + i * F_SIZE
-                if S[f + F_UID] == uid:
-                    return f
-    return 0
-
-
 def attackers(S, who):
     """The attacking Forwards still on the field, party first."""
     n = 0
@@ -387,41 +331,6 @@ def attackers(S, who):
         who[0] = S[S_ATTACKER]
         n = 1
     return n
-
-
-def is_forward(S, T, f):
-    if S[f + F_FLAGS] & TEMPORARY_FORWARD:
-        return True
-    return T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_KIND] == FORWARD
-
-
-def has_keyword(S, T, f, keyword, board):
-    """1 or 0; ``board``: the flags of all printings on the field."""
-    if S[f + F_SUPPRESSED] == S[S_TURN]:
-        return 0
-    if S[f + F_FLAGS] & RARE or board & KEYWORD_RULE:
-        return ask(S, ASK_KEYWORD, f, keyword)
-    if S[f + F_KEYWORDS] & keyword:
-        return 1
-    flags = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS]
-    if flags & OWN_KEYWORD_RULE:
-        return ask(S, ASK_KEYWORD, f, keyword)
-    return 1 if flags & keyword else 0
-
-
-def own_power(S, T, f):
-    """Power without what field abilities add."""
-    power = S[f + F_OVERRIDE]
-    if power == NONE:
-        power = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_POWER]
-    return power + S[f + F_BONUS]
-
-
-def power_of(S, T, f, board):
-    """Power now; ``board`` as above."""
-    if board & POWER_GRANTS or S[f + F_FLAGS] & RARE:
-        return ask(S, ASK_POWER, f, 0)
-    return own_power(S, T, f)
 
 
 def is_over(S):
@@ -632,11 +541,12 @@ def usable(S, T, seat, p, z, i, j, f, q, cp, board):
     return 1
 
 
-def name_free(S, T, p, i, mine):
+def name_free(S, T, p, i):
     """Whether the Character ``i`` in hand may enter next to those of its player:
     no shared name (CR 7.7.3) and no second Light or Dark one."""
     q = (S[p + P_HAND + i] & PRINTING) * Q_SIZE
-    flags, two = T[q + Q_FLAGS], 0
+    flags = T[q + Q_FLAGS]
+    two, allowed = 0, flags & LIGHT_DARK_EXEMPT
     for z in range(3):
         for k in range(S[p + P_NFIELD + z]):
             other = (
@@ -645,13 +555,10 @@ def name_free(S, T, p, i, mine):
             if not (T[other + Q_FLAGS] | flags) & GENERIC and share_name(T, q, other):
                 return 0
             if T[q + Q_LIGHT_DARK] >= 0 and T[other + Q_LIGHT_DARK] >= 0:
-                if (flags | mine) & LIGHT_DARK_RULE:
+                if T[q + Q_LIGHT_DARK] == T[other + Q_LIGHT_DARK]:
                     two = 1
-                elif T[q + Q_LIGHT_DARK] == T[other + Q_LIGHT_DARK]:
-                    return 0
-    if two:
-        return ask(S, ASK_LIGHT_DARK, p, i)
-    return 1
+                    allowed |= T[other + Q_FLAGS] & LIGHT_DARK_EXCEPTION
+    return not two or allowed != 0
 
 
 def legal(S, T, out, cp, who):
@@ -678,10 +585,10 @@ def legal(S, T, out, cp, who):
                 S[p + P_NFIELD + BACKUP] >= S[S_MAX_BACKUPS]
             ):
                 continue
-            if not name_free(S, T, p, i, mine):
+            if not name_free(S, T, p, i):
                 continue
         if flags & (OWN_COST | ODD_NEED) or mine & FIELD_COST or board & SUMMON_COST:
-            cost = ask(S, ASK_COST, p, i)
+            cost = cost_of(S, T, p, i)
             need, count = cost >> 8 & 15, cost >> 12
         else:
             cost, need, count = T[q + Q_COST], T[q + Q_NEED], T[q + Q_COUNT]
@@ -696,11 +603,11 @@ def legal(S, T, out, cp, who):
         n = attacks(S, T, p, mine, board, out, who, n)
         if n < 0:
             return n
-    locked = ask(S, ASK_LOCKED, p, 0) if theirs & LOCKS else 0
+    locked = theirs & LOCKS and has_working(S, T, o, LOCKS)
     for z in range(0 if locked else 3):
         for i in range(S[p + P_NFIELD + z]):
             f = p + P_FIELD + z * ZONE + i * F_SIZE
-            if S[f + F_FLAGS] & RARE and ask(S, ASK_GRANTED, f, 0):
+            if S[f + F_FLAGS] & ABILITIES:
                 return LEFT_RARE
             if S[f + F_SUPPRESSED] == S[S_TURN]:
                 continue
@@ -832,15 +739,6 @@ def enter(S, T, p, card, flags):
     S[f + F_KEYWORDS] = S[f + F_ONCE] = 0
     S[p + P_NFIELD + z] = n + 1
     return f
-
-
-def side_of(f):
-    """Whose permanent is at ``f``."""
-    return (f - S_PLAYERS) // P_SIZE
-
-
-def zone_of(f):
-    return ((f - S_PLAYERS) % P_SIZE - P_FIELD) // ZONE
 
 
 def last_known(S, uid):
@@ -1082,91 +980,6 @@ def depart(S, T, f, zone, says, broken, cause, causer):
     S[S_EVENT + EV_CAUSE] = cause
     S[S_EVENT + EV_CAUSER] = causer
     return collect(S, T)
-
-
-# ----------------------------------------------------------------------
-# Which permanents a description fits
-# ----------------------------------------------------------------------
-def matches(S, T, f, spec, me):
-    """``permanent_matches``: whether the permanent at ``f`` is one that ``spec``
-    describes, for an effect of the permanent ``me``."""
-    if not T[spec + SP_ZONES] >> zone_of(f) & 1:
-        return False
-    q, uid = (S[f + F_CARD] & PRINTING) * Q_SIZE, S[f + F_UID]
-    if T[spec + SP_NOT_SELF] and uid == me:
-        return False
-    if T[spec + SP_ELEMENTS] or T[spec + SP_NOT_ELEMENTS]:
-        has = T[q + Q_ELEMENTS]
-        if S[f + F_FLAGS] & RARE or not has:
-            has = ask(S, ASK_ELEMENTS, f, 0)
-        if T[spec + SP_ELEMENTS] and not has & T[spec + SP_ELEMENTS]:
-            return False
-        if has & T[spec + SP_NOT_ELEMENTS]:
-            return False
-    if not card_fits(T, q, spec):
-        return False
-    wanted = T[spec + SP_DULL]
-    if wanted != NONE and (S[f + F_FLAGS] & DULL != 0) != wanted:
-        return False
-    wanted = T[spec + SP_DAMAGED]
-    if wanted != NONE and (S[f + F_DAMAGE] > 0) != wanted:
-        return False
-    wanted = T[spec + SP_ATTACKING]
-    if wanted != NONE:
-        attacks_now = uid == S[S_ATTACKER]
-        for i in range(S[S_NPARTY]):
-            attacks_now |= S[S_PARTY + i] == uid
-        if attacks_now != wanted:
-            return False
-    wanted = T[spec + SP_BLOCKING]
-    if wanted != NONE and (uid == S[S_BLOCKER]) != wanted:
-        return False
-    if T[spec + SP_JOBS] and not has_job(S, T, f, q, T[spec + SP_JOBS]):
-        return False
-    other = T[spec + SP_ANY]
-    if other:
-        while other and not matches(S, T, f, other, me):
-            other = T[other + SP_NEXT]
-        return other != 0
-    return True
-
-
-def card_fits(T, q, spec):
-    """The part of a description that only depends on the printing at ``q``."""
-    cost = T[q + Q_PRICE]
-    if T[spec + SP_MIN] != NONE and cost < T[spec + SP_MIN]:
-        return False
-    if T[spec + SP_MAX] != NONE and cost > T[spec + SP_MAX]:
-        return False
-    if T[spec + SP_NAMES] and not has_any(T, q, T[spec + SP_NAMES]):
-        return False
-    if T[spec + SP_NOT_NAMES] and has_any(T, q, T[spec + SP_NOT_NAMES]):
-        return False
-    if T[spec + SP_CATEGORIES] or T[spec + SP_CATEGORIES_2]:
-        shared = T[q + Q_CATEGORIES] & T[spec + SP_CATEGORIES]
-        if not shared | T[q + Q_CATEGORIES + 1] & T[spec + SP_CATEGORIES_2]:
-            return False
-    return True
-
-
-def has_any(T, q, names):
-    """Whether a printing has one of these names: how many, then each."""
-    for i in range(1, T[names] + 1):
-        if has_name(T, q, T[names + i]):
-            return True
-    return False
-
-
-def has_job(S, T, f, q, jobs):
-    if S[f + F_FLAGS] & (RARE | MINOR) or T[q + Q_MORE] & JOB_RULE:
-        S[S_OVERFLOW] = 1
-        return False
-    if T[q + Q_MORE] & ALL_JOBS and S[f + F_SUPPRESSED] != S[S_TURN]:
-        return True
-    for i in range(1, T[jobs] + 1):
-        if T[q + Q_JOB] == T[jobs + i]:
-            return True
-    return False
 
 
 # ----------------------------------------------------------------------

@@ -247,7 +247,16 @@ def layout() -> dict[str, int]:
         ("PLAYERS", 2 * player["P_SIZE"]),
     )
     ability = _fields(
-        "A_", "FLAGS", "WINDOW", "NEED", "COUNT", "COST", "DAMAGE", "NAME", "HANDLER"
+        "A_",
+        "FLAGS",
+        "WINDOW",
+        "NEED",
+        "COUNT",
+        "COST",
+        "DAMAGE",
+        "NAME",
+        "HANDLER",
+        "TEST",  # its condition as a program, 0 if only Lua can run it
     )
     handler = _fields(
         "H_",
@@ -281,6 +290,45 @@ def layout() -> dict[str, int]:
         "ANY",  # the first of several others, one of which must also hold
         "NEXT",
     )
+    # What a field ability adds to power, or the keyword it gives
+    grant = _fields(
+        "G_",
+        "WHAT",  # so much power, or keywords as bits
+        "TO",  # SP_...: which cards get it, 0 for only its own
+        "FORWARDS",  # whether only Forwards do, in any zone of the field
+        "IF",  # conditions: C_..., 0 for none
+        "POWER",  # of the one that gets it, at least
+        "EACH",  # COUNTS_...: what there has to be one of for each time, 0 for once
+        "SPEC",  # SP_...: which of them count
+        "NEXT",
+    )
+    condition = _fields(
+        "C_",
+        "TURN",  # 1 the controller's, 2 the opponent's, 0 any
+        "NAMES",  # one of these is on the controller's field; 0 for no matter
+        "DAMAGE",  # points of damage, at least
+        "COUNTS",  # COUNTS_...: what is counted, 0 for nothing
+        "SPEC",
+        "MIN",
+        "MAX",
+        "NEXT",
+    )
+    # A rule about what cards cost
+    cost = _fields(
+        "K_",
+        "WHAT",  # COSTS_...
+        "AMOUNT",
+        "FLOOR",  # it does not make them cheaper than this
+        "IF",
+        "SIDE",  # whose cards: 1 the controller's, 2 the opponent's, 0 both
+        "KINDS",  # which of them, as bits
+        "NAMES",
+        "JOB",  # NONE: any
+        "ELEMENTS",
+        "CATEGORIES",
+        "CATEGORIES_2",
+        "NEXT",
+    )
     printing = _fields(
         "Q_",
         "FLAGS",
@@ -295,6 +343,7 @@ def layout() -> dict[str, int]:
         "CP",  # Elements it can be discarded for
         "ORDER",  # its Elements in printed order: index + 1, four bits each
         "CP_ORDER",
+        "PRINTED",  # the Elements that are printed on it
         "PRICE",  # its printed cost, which COST may exceed
         "MORE",  # more flags
         "TITLE",  # its name as a text
@@ -305,6 +354,11 @@ def layout() -> dict[str, int]:
         "FILTER",  # which one triggers its character_enter: SP_...
         "AIM",  # what heuristics do with its effects: HARMS, HELPS or neither
         "AIMS_AT",  # zones as bits
+        "POWERS",  # what it adds to power: the first G_...; NONE: only the engine knows
+        "KEYWORDS",  # the keywords it has itself under conditions, in the same way
+        "GRANTS",  # those it gives others
+        "OWN_COST",  # rules for its own cost: K_...
+        "COSTS",  # those for others
         "NNAMES",
         "NABILITIES",
         ("ON", len(HANDLERS)),  # handlers: records of this table, 0 for none
@@ -336,7 +390,8 @@ def layout() -> dict[str, int]:
         "V_SOURCE V_FORWARDS V_CONTROLS V_CAST V_IS_BLOCKING V_SOURCE_ATTACKS "
         "V_SOURCE_BLOCKS V_ATTACKER V_BLOCKER V_HAS_BLOCKER V_DAMAGE_TAKEN V_MY_TURN "
         "V_X V_PAID_POWER V_HAND V_LIST_FORWARDS V_HAS_TARGET V_LIST V_COUNT "
-        "V_POWER V_COST V_IS_ACTIVE V_IS_DULL V_IS_FORWARD V_ON_FIELD V_HAS_NAME "
+        "V_ATTACKS_WITH V_SUMMONS V_MEETS "
+        "V_POWER V_COST V_DAMAGED V_IS_ACTIVE V_IS_DULL V_IS_FORWARD V_ON_FIELD V_HAS_NAME "
         "V_HAS_ELEMENT V_SAME V_CHOOSE V_CHOOSE_SOME "
         # What changes the game follows
         "V_ACTS V_DRAW V_ACTIVATE_BACKUPS V_SWEEP V_MAY_DISCARD V_DISCARD "
@@ -356,9 +411,9 @@ def layout() -> dict[str, int]:
         "LEFT_CHOSEN"
     ).split()
     questions = _numbered(
-        "ASK_KEYWORD ASK_POWER ASK_ELEMENTS ASK_ATTACK ASK_COST ASK_LIGHT_DARK "
-        "ASK_ABILITY ASK_CONDITION ASK_GRANTED ASK_LOCKED ASK_STATE_TRIGGER "
-        "ASK_BREAK_RULE ASK_MUST_ATTACK "
+        "ASK_KEYWORD ASK_POWER ASK_ELEMENTS ASK_ATTACK ASK_COST ASK_ABILITY "
+        "ASK_CONDITION ASK_STATE_TRIGGER "
+        "ASK_BREAK_RULE ASK_MUST_ATTACK ASK_JOB "
         # Random numbers
         "ASK_PICK ASK_SHUFFLE ASK_COIN"
     )
@@ -387,15 +442,15 @@ def layout() -> dict[str, int]:
         # PASSING: all that RARE and MINOR stand for ends with this turn.
         _bits(
             "DULL FROZEN TEMPORARY_FORWARD FORWARD_EXPIRES SKIPS_ACTIVATION "
-            "TRIGGER_PENDING NO_AUTO GRANTED RARE MINOR PASSING NOTED"
+            "TRIGGER_PENDING NO_AUTO GRANTED RARE MINOR PASSING NOTED ABILITIES"
         ),
         # Flags of a printing
         _bits(
             "GENERIC HASTE BRAVE FIRST_STRIKE BACK_ATTACK EX_BURST OWN_COST "
-            "FIELD_COST SUMMON_COST ODD_NEED ANY_CP LIGHT_DARK_RULE LOCKS "
-            "KEYWORD_RULE OWN_KEYWORD_RULE CANNOT_PARTY PARTY_RULE LIMIT_RULE MUST_ATTACK "
-            "BLOCK_RULE DAMAGE_RULE BREAK_RULE ENTRY_RULE ACTIVATION_RULE "
-            "POWER_GRANTS STATE_TRIGGER"
+            "FIELD_COST SUMMON_COST ODD_NEED ANY_CP LIGHT_DARK_EXEMPT "
+            "LIGHT_DARK_EXCEPTION LOCKS KEYWORD_RULE KEYWORD_GRANTS OWN_KEYWORD_RULE "
+            "CANNOT_PARTY PARTY_RULE LIMIT_RULE MUST_ATTACK BLOCK_RULE DAMAGE_RULE "
+            "BREAK_RULE ENTRY_RULE ACTIVATION_RULE POWER_GRANTS STATE_TRIGGER"
         ),
         # More of them, about the effects of cards
         _bits(
@@ -426,6 +481,18 @@ def layout() -> dict[str, int]:
         _bits("BROKEN WAS_BACKUP WAS_MONSTER WAS_FORWARD AS_PARTY"),
         # What waits on the stack. OPAQUE: only the engine knows what it is
         _numbered("OPAQUE IS_SUMMON IS_ABILITY IS_TRIGGER"),
+        # What a condition counts. OTHERS: Forwards of the controller that do not fit;
+        # ELEMENTS: the different Elements of those on the field that do
+        _numbered(
+            "COUNTS_FIELD COUNTS_ELEMENTS COUNTS_OTHERS COUNTS_DAMAGE COUNTS_HAND "
+            "COUNTS_BREAK COUNTS_REMOVED",
+            1,
+        ),
+        _numbered(
+            "COSTS_SET COSTS_LESS COSTS_LESS_DAMAGE COSTS_LESS_BREAK COSTS_LESS_FIELD "
+            "COSTS_ONLY COSTS_PLAY COSTS_CHARACTER COSTS_SUMMON COSTS_SUMMON_MORE",
+            1,
+        ),
         # How the damage of an effect counts
         _numbered("BY_NOTHING BY_SUMMON BY_ABILITY BY_SPECIAL"),
         # A pick: how many targets, and flags
@@ -479,6 +546,9 @@ def layout() -> dict[str, int]:
         handler,
         node,
         spec,
+        grant,
+        condition,
+        cost,
         printing,
         {
             "STACK_MAX": STACK_MAX,

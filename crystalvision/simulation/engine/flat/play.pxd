@@ -4,7 +4,7 @@ cimport cython
 
 from ..cards cimport Card
 from ..rules cimport Game
-from ..state cimport GameState, Permanent, PlayerState
+from ..state cimport GameState, Permanent
 from .arrays cimport copy_block, pointer
 from .asking cimport Asked
 from .bridge cimport Bridge
@@ -23,7 +23,7 @@ from .core cimport (
     monster_abilities,
     payments,
 )
-from .effects cimport settle
+from .effects cimport condition, settle
 from .layout cimport *
 from .turns cimport act, pass_priority
 
@@ -100,10 +100,13 @@ cdef class BlockPlay(Asked):
     cpdef object actions(self)
     @cython.locals(S=cython.p_int, chosen=int, z=int, i=int, j=int, printing=int, key=int)
     cdef object action(self, int seat, int code)
+    @cython.locals(known=int)
     cdef int answer(self, int what, int a, int b) noexcept
+    @cython.locals(S=cython.p_int, T=cython.p_int, R=cython.p_int, room=tuple, known=int)
+    cdef int condition(self, int f, int j) except? -1
     @cython.locals(chance=double, drawn=list, size=int, number_=int)
     cdef int lot(self, int what, int count) except? -1
-    @cython.locals(state=GameState, S=cython.p_int, seat=int, player=PlayerState, permanent=Permanent, z=int, i=int)
+    @cython.locals(state=GameState, S=cython.p_int, seat=int, permanent=Permanent, z=int, i=int)
     cdef int told(self, Game game, int what, int a, int b) except? -1
 
 

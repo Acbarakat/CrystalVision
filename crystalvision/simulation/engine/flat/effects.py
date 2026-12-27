@@ -14,6 +14,7 @@ Targets are chosen before an effect resolves. For that a program runs in the mod
 # ruff: noqa: F405
 from .arrays import copy_block
 from .asking import ask as ask_engine
+from .board import *  # noqa: F403
 from .core import *  # noqa: F403
 from .layout import *  # noqa: F403
 
@@ -178,6 +179,25 @@ def perform(S, T, R):
     if status == CANCELS:
         tell(S, SAYS_CANCELLED, R[r + E_CARD], 0, 0, 0)
     return status if status < 0 else DONE
+
+
+def condition(S, T, R, f, j):
+    """Whether the condition of ability ``j`` of the permanent at ``f`` holds;
+    ``NONE``: only Lua can tell."""
+    test = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_ABILITIES + j * A_SIZE + A_TEST]
+    r = open_frame(R) if test else 0
+    if not r:
+        return NONE
+    R[r + E_KIND] = IS_ABILITY
+    R[r + E_SEAT] = side_of(f)
+    R[r + E_CARD] = S[f + F_CARD] & CARD
+    R[r + E_UID] = S[f + F_UID]
+    run(S, S, T, R, test)
+    status, result = R[r + R_STATUS], R[r + R_RESULT]
+    close_frame(R)
+    if status == RETURNED:
+        return result == 1
+    return 0 if status == RUNS else NONE
 
 
 # ----------------------------------------------------------------------
@@ -969,7 +989,23 @@ def value(S, G, T, R, node):
     if op == V_LIST:
         return candidates(S, T, R, a, False)
     if op == V_COUNT:
-        return R[r + R_LISTS + candidates(S, T, R, a, False)]
+        return counted(S, T, p, uid, a, b)
+    if op == V_MEETS:
+        return meets(S, T, p, uid, a)
+    if op == V_SUMMONS:
+        count = 0
+        for i in range(S[S_NSTACK]):
+            kind = S[S_STACK + i * E_SIZE + E_KIND]
+            if kind == OPAQUE:
+                stop(R, LEFT_STACK)
+            count += kind == IS_SUMMON
+        return count
+    if op == V_ATTACKS_WITH:
+        element, at = value(S, G, T, R, a), attacking(S, R)
+        for i in range(R[r + R_LISTS + at]):
+            if elements_of(S, T, find(S, R[r + R_LISTS + at + 1 + i])) & element:
+                return 1
+        return 0
     if op == V_HAS_TARGET:
         return R[r + R_LISTS + candidates(S, T, R, a, True)] > 0
     stop(R, LEFT_SCRIPT)
@@ -1089,7 +1125,7 @@ def ask_about(S, G, T, R, op, a, b):
         return value(S, G, T, R, b) == uid
     if not f:
         f = last_known(S, uid)
-        if not f or op == V_POWER or op == V_HAS_ELEMENT:
+        if not f or op == V_POWER or op == V_HAS_ELEMENT or op == V_DAMAGED:
             stop(R, LEFT_LIMIT)
             return NONE
     q = (S[f + F_CARD] & PRINTING) * Q_SIZE
@@ -1108,10 +1144,9 @@ def ask_about(S, G, T, R, op, a, b):
     if op == V_HAS_NAME:
         return has_name(T, q, value(S, G, T, R, b))
     if op == V_HAS_ELEMENT:
-        has = T[q + Q_ELEMENTS]
-        if S[f + F_FLAGS] & RARE or not has:
-            has = ask(S, ASK_ELEMENTS, f, 0)
-        return has & value(S, G, T, R, b) != 0
+        return elements_of(S, T, f) & value(S, G, T, R, b) != 0
+    if op == V_DAMAGED:
+        return S[f + F_DAMAGE]
     stop(R, LEFT_SCRIPT)
     return NONE
 

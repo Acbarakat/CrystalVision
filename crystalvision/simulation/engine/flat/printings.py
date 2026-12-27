@@ -24,6 +24,7 @@ from ..scripting import (
     get_registry,
 )
 from . import layout as at
+from .field_abilities import FieldAbilities
 from .programs import Compiler, NoProgram
 from .schema import HANDLERS, TEXTS
 
@@ -64,7 +65,7 @@ KEYS = {
     "cannot_block_party": at.BLOCK_RULE,
     "cannot_party": at.CANNOT_PARTY,
     "cast_cp_from": at.OWN_COST,
-    "character_cost_reduction": at.FIELD_COST,
+    "character_cost_reduction": at.FIELD_COST,  # rows (``field_abilities.py``)
     "character_enter_filter": 0,  # belongs to @character_enter
     "conditional_keywords": at.OWN_KEYWORD_RULE,
     "cost_reduction": at.OWN_COST,
@@ -86,15 +87,15 @@ KEYS = {
     "global_leave": 0,
     "jobs_of_my_forwards": 0,
     "keywords": 0,
-    "light_dark_exempt": at.LIGHT_DARK_RULE,
-    "light_dark_limit_exception": at.LIGHT_DARK_RULE,
+    "light_dark_exempt": at.LIGHT_DARK_EXEMPT,
+    "light_dark_limit_exception": at.LIGHT_DARK_EXCEPTION,
     "must_attack": at.MUST_ATTACK,
     "must_be_blocked": at.BLOCK_RULE,
     "must_block": at.BLOCK_RULE,
     "no_active_phase_activate": at.ACTIVATION_RULE,
     "no_effect_play_from_hand": 0,
     "opponent_cannot_use_abilities": at.LOCKS,
-    "opponent_elements": at.PARTY_RULE | at.FIELD_COST | at.ODD_NEED,
+    "opponent_elements": at.PARTY_RULE | at.ODD_NEED,
     "opponent_no_activate": at.ACTIVATION_RULE,
     "party_any_element": at.PARTY_RULE,
     "party_damage_zero": at.DAMAGE_RULE,
@@ -106,7 +107,7 @@ KEYS = {
     "prevent_damage_below_power": at.DAMAGE_RULE,
     "replace_break_zone_with_removal": 0,  # in the events
     "state_trigger": at.STATE_TRIGGER,
-    "static_grants": at.KEYWORD_RULE,
+    "static_grants": at.KEYWORD_GRANTS,
     "summon_cast_scope": 0,
     "summon_cost_increase": at.SUMMON_COST,
     "summon_cost_reduction": at.FIELD_COST,
@@ -228,6 +229,8 @@ class Printings:
         self.labels: dict[tuple[int, int], tuple[str, bool]] = {}
         self._numbers: dict[Card, int] = {}
         self._names: dict[str, int] = {}
+        self.names: list[str] = []
+        self.field_abilities = FieldAbilities(self)
 
     def number(self, card: Card) -> int:
         found = self._numbers.get(card)
@@ -238,7 +241,16 @@ class Printings:
     # ------------------------------------------------------------------
     def name(self, name: str) -> int:
         """The number of a card name or a Job, in lower case."""
-        return self._names.setdefault(name, len(self._names))
+        found = self._names.get(name)
+        if found is None:
+            found = self._names[name] = len(self.names)
+            self.names.append(name)
+        return found
+
+    def names_at(self, place: int) -> list[str]:
+        """The names that :meth:`numbers` wrote there."""
+        first = place + 1
+        return [self.names[i] for i in self.table[first : first + self.table[place]]]
 
     def text(self, text: str) -> int:
         """The number of a text that is compared as it is."""
@@ -435,6 +447,7 @@ class Printings:
         row[at.Q_CP] = elements(info.cp_elements)
         row[at.Q_ORDER] = _order(info.elements or ())
         row[at.Q_CP_ORDER] = _order(info.cp_elements)
+        row[at.Q_PRINTED] = elements(card.elements)
         row[at.Q_TITLE] = self.text(card.name)
         row[at.Q_TYPE] = self.text(card.card_type)
         row[at.Q_JOB] = self.name((card.job or "").strip().lower())
@@ -445,6 +458,12 @@ class Printings:
             row[at.Q_AIM] = AIMS.get(aim["polarity"], at.NEITHER)
             row[at.Q_AIMS_AT] = sum(FIELD[kind] for kind in set(aim["kinds"]))
         if script is not None:
+            always = self.field_abilities
+            row[at.Q_POWERS] = always.rows(always.powers, info)
+            row[at.Q_KEYWORDS] = always.rows(always.keywords, info)
+            row[at.Q_GRANTS] = always.rows(always.grants, info)
+            row[at.Q_OWN_COST] = always.own_cost(script)
+            row[at.Q_COSTS] = always.costs(script)
             if script.value("summon_cast_scope") == "mine":
                 more |= at.OWN_SUMMONS
             watched = script.spec("global_enter")
@@ -503,8 +522,14 @@ class Printings:
         row[at.A_DAMAGE] = ability.min_controller_damage
         name = ability.discard_cost_name
         row[at.A_NAME] = self.name(name.strip().lower()) if name else -1
-        path = ability.id.split(":lua-")[1], "on_resolve"
+        key = ability.id.split(":lua-")[1]
+        path = key, "on_resolve"
         row[at.A_HANDLER] = self.handler(script, ability.id, path, ability.handler)
+        if ability.condition is not None:
+            try:
+                row[at.A_TEST] = self.compiler(script).test(key, "condition")
+            except NoProgram as error:
+                self.no_program[script.code, f"{ability.id} condition"] = str(error)
         return row
 
 

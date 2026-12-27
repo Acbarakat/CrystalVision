@@ -25,7 +25,6 @@ from ..abilities import (
     LuaEffectContext,
     PermanentRef,
     _ability_usable,
-    abilities_locked,
     condition_met,
     has_keyword,
     resolve_activation,
@@ -66,7 +65,7 @@ from .core import (
     monster_abilities,
     payments,
 )
-from .effects import settle
+from .effects import condition, settle
 from .layout import *  # noqa: F403
 from .printings import ELEMENTS, NotFlat, elements, need
 from .turns import act, pass_priority
@@ -767,6 +766,10 @@ class BlockPlay(Asked):
         try:
             if what >= ASK_PICK:
                 return self.lot(what, a)
+            if what == ASK_CONDITION:
+                known = self.condition(a, b)
+                if known != NONE:
+                    return known
             if self.steady < 2:
                 self.bridge.read(self.game)
                 self.steady *= 2
@@ -774,6 +777,16 @@ class BlockPlay(Asked):
         except BaseException as error:
             self.error = error
             return 0
+
+    def condition(self, f: int, j: int) -> int:
+        """Whether an ability can be used, as ``effects.condition`` finds."""
+        S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
+        room = ROOM.pop() if ROOM else new_room()
+        R = pointer(room[2])
+        R[0] = 0
+        known = condition(S, T, R, f, j)
+        ROOM.append(room)
+        return known
 
     def lot(self, what: int, count: int) -> int:
         """A random number: one of ``count``, or whether a coin shows heads."""
@@ -803,13 +816,8 @@ class BlockPlay(Asked):
         state: GameState = game.state
         S = pointer(self.bridge.block)
         seat = (a - S_PLAYERS) // P_SIZE
-        player = state.players[seat]
         if what == ASK_COST:
             return cost_of(game, seat, b)
-        if what == ASK_LIGHT_DARK:
-            return 1 if game._light_dark_play_allowed(player, player.hand[b]) else 0
-        if what == ASK_LOCKED:
-            return 1 if abilities_locked(game, seat) else 0
         permanent: Permanent = self.bridge.permanents[S[a + F_UID]]
         if what == ASK_KEYWORD:
             return 1 if has_keyword(permanent, KEYWORDS[b], state.turn, game) else 0
@@ -819,8 +827,9 @@ class BlockPlay(Asked):
             return elements(game.elements_of(permanent))
         if what == ASK_ATTACK:
             return 1 if game._can_attack(permanent) else 0
-        if what == ASK_GRANTED:
-            return 1 if permanent.granted_abilities else 0
+        if what == ASK_JOB:
+            names = self.bridge.printings.names_at(b)
+            return 1 if any(game.has_job(permanent, name) for name in names) else 0
         name = self.bridge.printings.abilities[S[a + F_CARD] & PRINTING][b]
         ability = get_registry().activated_by_id(name)
         if what == ASK_CONDITION:
@@ -916,9 +925,7 @@ def engine_act(game: Game, action: Any, seat: int) -> None:
 
 
 def cost_of(game: Game, seat: int, index: int) -> int:
-    """What a card in hand costs now: the CP, 256 times the Element and 4096 times
-    how much of it. ``ODD_COST`` if it is not that simple; it says then whether the
-    player can pay it."""
+    """What ``board.cost_of`` answers, from the objects."""
     spec = game.card_payment_spec(game.state.players[seat].hand[index], index, seat)
     element, count, odd = need(spec.required_elements)
     if odd or count > spec.required_total or spec.cp_backup_element is not None:

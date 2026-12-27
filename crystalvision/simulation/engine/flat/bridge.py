@@ -335,6 +335,8 @@ class Bridge:
         # that one is in use, and the core then leaves the move to the engine.
         if permanent.granted_triggers:
             flags |= GRANTED
+        if permanent.granted_abilities:
+            flags |= ABILITIES
         if (
             permanent.next_damage_reduction
             or permanent.lost_keywords

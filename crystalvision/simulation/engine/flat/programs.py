@@ -20,9 +20,11 @@ from __future__ import annotations
 from typing import Any
 
 from . import layout as at
-from .lua import NotRead, parse
+from .lua import NotRead, literal, parse
 
 ZONES = {"forward": 1, "backup": 2, "monster": 4, "character": 7}
+#: The same for cards that are not on the field
+CARDS = {**ZONES, "summon": 8, "any": 15, "card": 15}
 SCOPES = {
     "mine": 1,
     "self": 1,
@@ -63,6 +65,8 @@ CONTEXT: dict[str, tuple] = {
     "leave_zone": (at.V_EVENT_ZONE, (), "text", False),
     "left_card_name": (at.V_EVENT_TITLE, (), "text", False),
     "is_party_attack": (at.V_PARTY, (), "truth", False),
+    "has_attacking_element": (at.V_ATTACKS_WITH, ("element",), "truth", False),
+    "summons_on_stack": (at.V_SUMMONS, (), "number", False),
     "own_forward_count": (at.V_FORWARDS, (), "number", False),
     "controls_card_name": (at.V_CONTROLS, ("name",), "truth", False),
     "cast_this_turn": (at.V_CAST, (("name", at.NONE),), "truth", False),
@@ -96,6 +100,7 @@ CONTEXT: dict[str, tuple] = {
 TARGET: dict[str, tuple] = {
     "power": (at.V_POWER, (), "number", False),
     "cost": (at.V_COST, (), "number", False),
+    "damage": (at.V_DAMAGED, (), "number", False),
     "is_active": (at.V_IS_ACTIVE, (), "truth", False),
     "is_dull": (at.V_IS_DULL, (), "truth", False),
     "is_forward": (at.V_IS_FORWARD, (), "truth", False),
@@ -123,6 +128,16 @@ EVENT_FIELDS = {
     "was_backup": (at.V_WAS_BACKUP, "truth"),
     "was_forward": (at.V_WAS_FORWARD, "truth"),
 }
+#: What a condition may count besides permanents
+PLACES = {
+    "hand": at.COUNTS_HAND,
+    "break_zone": at.COUNTS_BREAK,
+    "removed_from_game": at.COUNTS_REMOVED,
+    "damage": at.COUNTS_DAMAGE,
+}
+MINE = ("mine", "self", "you")
+MOST = -at.NONE  # more than there can be of anything
+CHARACTERS = 7
 ARITHMETIC = {"+": at.V_ADD, "-": at.V_SUBTRACT, "*": at.V_MULTIPLY}
 COMPARED = {
     "<": (at.V_LESS, False),
@@ -153,11 +168,31 @@ class Local:
         self.constant = constant
 
 
+def split(names: Any) -> list[str]:
+    """Alternatives of a Card Name: ``"Galuf|Kelger"``."""
+    return [name for name in str(names or "").split("|") if name.strip()]
+
+
+def replaced(value: Any, given: dict[str, tuple]) -> Any:
+    """An expression with other expressions for some of its names."""
+    if not isinstance(value, tuple) or not value:
+        return value
+    if value[0] == "name" and len(value) == 2:
+        return given.get(value[1], value)
+    if value[0] in ("function", "local", "in", "for"):
+        names = value[1] if value[0] != "for" else (value[1],)
+        if not given.keys().isdisjoint(names):
+            raise NoProgram("Two variables of the same name")
+    return tuple([replaced(item, given) for item in value])
+
+
 class Compiler:
     """Makes the programs of one script. ``table`` is the printing table."""
 
     def __init__(self, table, source: str) -> None:
         self.table = table
+        self.acts = False
+        self.kinds = ZONES
         self.file: dict[str, Local] = {}
         self.result: dict[str, Any] = {}
         try:
@@ -181,10 +216,23 @@ class Compiler:
         return {key[1]: item for key, item in value[1] if key and key[0] == "string"}
 
     def known(self, value: tuple) -> tuple:
-        """What a name of the file stands for."""
-        while value[0] == "name" and value[1] in self.file:
-            value = self.file[value[1]].constant
-        return value
+        """What a name of the file stands for, or a call of a function of the file
+        that only returns something."""
+        while True:
+            if value[0] == "name" and value[1] in self.file:
+                value = self.file[value[1]].constant
+                continue
+            if value[0] != "call" or value[1][0] != "name":
+                return value
+            made = self.known(value[1])
+            if made[0] != "function" or len(made[2]) != 1:
+                return value
+            returned = made[2][0]
+            if returned[0] != "return" or len(returned[1]) != 1:
+                return value
+            given = dict.fromkeys(made[1], ("nil",))
+            given.update(zip(made[1], map(self.known, value[2])))
+            value = replaced(returned[1][0], given)
 
     def handler(self, *path: str) -> tuple[int, int]:
         """The first statement of the function at ``path`` in the script's table, and
@@ -202,6 +250,15 @@ class Compiler:
         self.returns: list[str] = []
         first = self.block(value[2], scope)
         return first or self.node(at.V_DO, self.node(at.V_NOTHING)), self.choices
+
+    def test(self, *path: str) -> int:
+        """The same for a function that says whether an ability can be used. It must
+        not change or choose anything."""
+        self.acts = False
+        first, choices = self.handler(*path)
+        if self.acts or choices or set(self.returns) - {"truth", "nil"}:
+            raise NoProgram("Not a condition")
+        return first
 
     # Statements
     def node(self, op: int, a: int = 0, b: int = 0, c: int = 0, d: int = 0) -> int:
@@ -491,7 +548,8 @@ class Compiler:
         return special(arguments, scope)
 
     def operation(self, row, arguments, scope, *first) -> tuple[int, str]:
-        op, kinds, result, _acts = row
+        op, kinds, result, acts = row
+        self.acts |= acts
         if len(arguments) > len(kinds):
             raise NoProgram("Too many arguments")
         nodes = list(first)
@@ -632,18 +690,122 @@ class Compiler:
         return self.node(at.V_LIST, self.table.spec(spec)), "list"
 
     def ctx_count(self, arguments, _scope) -> tuple[int, str]:
-        value = self.known(arguments[0]) if arguments else ("nil",)
-        spec = self.spec(value)
-        return self.node(at.V_COUNT, self.table.spec(spec)), "number"
+        how, spec = self.counted(self.plain(arguments[0]) or {} if arguments else {})
+        return self.node(at.V_COUNT, how, self.table.spec(spec)), "number"
+
+    def ctx_condition(self, arguments, _scope) -> tuple[int, str]:
+        given = self.plain(arguments[0]) if arguments else None
+        return self.node(at.V_MEETS, self.conditions(self.required(given))), "truth"
+
+    def ctx_has_card(self, arguments, _scope) -> tuple[int, str]:
+        given = dict(self.plain(arguments[0]) or {}) if arguments else {}
+        place, scope = given.pop("zone", None), given.pop("scope", None) or "mine"
+        places = {"hand": at.COUNTS_HAND, None: at.COUNTS_BREAK}
+        places["break_zone"] = at.COUNTS_BREAK
+        if place not in places or scope not in HANDS:
+            raise NoProgram(f"Cards of {scope} in {place}")
+        spec = self.card_spec(literal(given))
+        spec["SP_SCOPE"] = HANDS[scope]
+        count = self.node(at.V_COUNT, places[place], self.table.spec(spec))
+        return self.node(at.V_LESS, self.constant(0), count), "truth"
+
+    # Conditions
+    def names(self, names) -> int:
+        """Where the numbers of these names are, 0 for none."""
+        numbers = [self.table.name(name.strip().lower()) for name in names]
+        return self.table.numbers(numbers) if numbers else 0
+
+    def linked(self, rows, size: int, next_field: int) -> int:
+        """Write ``rows`` (field -> number) as a list. Returns where it starts."""
+        following = 0
+        for row in reversed(list(rows)):
+            numbers = [0] * size
+            for field, number in row.items():
+                numbers[field] = number
+            numbers[next_field] = following
+            following = self.table.room(size)
+            self.table.fill(following, numbers)
+        return following
+
+    def counts(self, how: int, spec: dict[str, int], least: int, most: int = MOST):
+        """The condition that there are so many of what ``spec`` describes."""
+        return {
+            at.C_COUNTS: how,
+            at.C_SPEC: self.table.spec(spec),
+            at.C_MIN: least,
+            at.C_MAX: most,
+        }
+
+    def required(self, given: dict | None) -> list[dict[int, int]]:
+        """What ``abilities.condition_met`` checks."""
+        if given is None:
+            return []
+        rest = dict(given)
+        turn, names = rest.pop("turn", None), rest.pop("control_name", None)
+        row = {at.C_DAMAGE: int(rest.pop("min_damage", None) or 0)}
+        if turn is not None:
+            row[at.C_TURN] = 1 if turn in MINE else 2
+        if names:
+            row[at.C_NAMES] = self.names(split(names))
+        found = [row]
+        least, most = rest.pop("min", None), rest.pop("max", None)
+        if rest.pop("min_source_jobs", None) is not None:
+            raise NoProgram("How many Jobs a card has")
+        if least is not None or most is not None:
+            bounds = int(least or 0), MOST if most is None else int(most)
+            found.append(self.counts(*self.counted(rest), *bounds))
+        return found
+
+    def counted(self, given: dict) -> tuple[int, dict[str, int]]:
+        """How ``abilities.count_matching`` counts, and what."""
+        rest = dict(given)
+        zone, distinct = rest.pop("zone", "field"), rest.pop("distinct", None)
+        if zone == "field":
+            if distinct not in (None, "element"):
+                raise NoProgram(f"Every different {distinct}")
+            how = at.COUNTS_ELEMENTS if distinct else at.COUNTS_FIELD
+            return how, self.spec(literal(rest))
+        if distinct is not None or zone not in PLACES:
+            raise NoProgram(f"Every different {distinct} in {zone}")
+        return PLACES[zone], self.card_spec(literal(rest))
+
+    def conditions(self, rows) -> int:
+        return self.linked(rows, at.C_SIZE, at.C_NEXT)
+
+    def plain(self, value: tuple) -> Any:
+        """A constant of the script as Python has it."""
+        value = self.known(value)
+        if value[0] != "table":
+            return self.written(value)
+        if all(key is None for key, _ in value[1]) and value[1]:
+            return [self.plain(item) for _, item in value[1]]
+        if any(key is None or key[0] != "string" for key, _ in value[1]):
+            raise NoProgram("A list with names")
+        return {key[1]: self.plain(item) for key, item in value[1]}
+
+    def card_spec(self, value: tuple) -> dict[str, int]:
+        """What a description of cards that are not on the field asks for
+        (``card_matches``)."""
+        self.kinds = CARDS
+        try:
+            found = self.spec(value)
+        finally:
+            self.kinds = ZONES
+        wrong = found.keys() & {"SP_DULL", "SP_DAMAGED", "SP_ATTACKING", "SP_BLOCKING"}
+        if wrong or found.get("SP_NOT_SELF"):
+            raise NoProgram("A card that is not on the field cannot be that")
+        return found
 
     def spec(self, value: tuple, ignored=frozenset()) -> dict[str, int]:
         """What a table that describes targets asks for (``matching_refs``)."""
         value = self.known(value)
+        found: dict[str, int] = {"SP_ZONES": 7, "SP_COUNT": 1}
+        if self.kinds is CARDS:
+            found["SP_ZONES"] = CARDS["any"]
         if value[0] == "nil":
-            return {"SP_ZONES": 7, "SP_COUNT": 1}
+            return found
         if value[0] != "table":
             raise NoProgram("A description that is not written out")
-        found: dict[str, int] = {"SP_ZONES": 7, "SP_COUNT": 1}
         for key, item in value[1]:
             if key is None or key[0] != "string":
                 raise NoProgram("A list as a description")
@@ -689,8 +851,8 @@ class Compiler:
             "blocking": "SP_BLOCKING",
             "exclude_self": "SP_NOT_SELF",
         }
-        if key == "kind" and str(value).strip().lower() in ZONES:
-            found["SP_ZONES"] = ZONES[str(value).strip().lower()]
+        if key == "kind" and str(value).strip().lower() in self.kinds:
+            found["SP_ZONES"] = self.kinds[str(value).strip().lower()]
         elif key == "scope" and value in SCOPES:
             found["SP_SCOPE"] = SCOPES[value]
         elif key in numbers and value == int(value):

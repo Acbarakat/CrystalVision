@@ -65,7 +65,12 @@ MODULES = (
     "engine.flat.play",
 )
 #: Modules in which every variable is a C ``int`` (``flat/declare.py``)
-NUMERIC = ("engine.flat.core", "engine.flat.effects", "engine.flat.turns")
+NUMERIC = (
+    "engine.flat.board",
+    "engine.flat.core",
+    "engine.flat.effects",
+    "engine.flat.turns",
+)
 #: Modules with a ``.pyx`` of their own; ``_native`` only exists compiled
 HELPERS = ("engine._native",)
 EXTENSIONS = (*MODULES, *NUMERIC, *HELPERS)

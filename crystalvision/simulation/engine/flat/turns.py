@@ -1,6 +1,7 @@
 """Combat, turns, priority and actions on a block, as in ``core.py``."""
 
 # ruff: noqa: F405
+from .board import *  # noqa: F403
 from .core import *  # noqa: F403
 from .effects import *  # noqa: F403
 from .layout import *  # noqa: F403

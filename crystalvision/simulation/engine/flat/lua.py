@@ -25,6 +25,7 @@ Expressions::
 from __future__ import annotations
 
 import re
+from typing import Any
 
 TOKEN = re.compile(
     r"""
@@ -291,3 +292,17 @@ def parse(source: str) -> tuple:
     block = reader.block()
     reader.expect("end of file")
     return block
+
+
+def literal(value: Any) -> tuple:
+    """A Python value as :func:`parse` would have read it."""
+    if isinstance(value, dict):
+        entries = [(literal(key), literal(item)) for key, item in value.items()]
+        return "table", tuple(entries)
+    if isinstance(value, (list, tuple)):
+        return "table", tuple([(None, literal(item)) for item in value])
+    if isinstance(value, bool):
+        return ("true",) if value else ("false",)
+    if value is None:
+        return ("nil",)
+    return ("string", value) if isinstance(value, str) else ("number", value)
