@@ -196,6 +196,9 @@ that it left the live game unchanged.
 - **Search players that only need the move** can set `early_stop=True` on
   `ISMCTSPolicy`, as the ladder does. The chosen move is the same; the
   recorded visit counts are not, so it stays off by default.
+- **Play network players exactly**, in ladders and training too: one process per core, no
+  GPU. That is what every runner does. [Batching](#batched-network-players-opt-in) saves about
+  a tenth of the time at best and can change moves, so it is only for who asks for it.
 - **Build the compiled engine for network players too.** They then play without torch
   ([the compiled network](#the-compiled-network)), which took two thirds of their time and
   most of their memory. A machine that only plays does not need torch at all.
@@ -363,6 +366,11 @@ The network is faster with several positions side by side, and the results are t
 
 ## Batched network players (opt-in)
 
+**Exact play is the default everywhere**: in ladders, in the games that training data comes
+from, and in registered experiments. No runner turns batching on, and none has an option for
+it. Use it only by calling `learning/batching.py` yourself, as below. (Training the weights
+themselves still uses the GPU. That has nothing to do with this.)
+
 `learning/batching.py` plays many games side by side and evaluates their positions together
 on a GPU.
 
@@ -373,8 +381,8 @@ Larger networks would change that, because their arithmetic costs more.
 
 **The moves are not guaranteed to be those of the normal evaluator.** Batches are
 padded and use other matrix kernels, which changes the last bits of the logits
-and so, now and then, a move. Nothing uses batching unless it is asked to.
-Registered experiments and ladder ratings must not.
+and so, now and then, a move. So do not put such games into a ladder's cache, training data or
+a registered experiment.
 
 ```python
 from crystalvision.simulation.learning import batching, ladder
@@ -397,8 +405,9 @@ evaluator by themselves; other code asks `evaluation.provided(checkpoint)`.
 - A game server can keep one `batching.InferenceServer` and give each game
   process a `RemoteEvaluator`; any number of simultaneous games and searches
   then share one copy of the model.
-- Install `greenlet` for this. Without it each game is a thread, and changing between
-  threads makes a guided game about 20% slower. The games are the same.
+- It uses `greenlet`, which `poetry install --with simulation` installs. Without it each game
+  is a thread, and changing between threads makes a guided game about 20% slower. The games
+  are the same.
 
 `python -m crystalvision.simulation.learning.bench batched` measures it. Time per game with an
 RTX 4090, model loading included in the batched times:

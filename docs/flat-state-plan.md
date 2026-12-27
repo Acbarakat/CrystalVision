@@ -968,7 +968,9 @@ The owner accepted all five recommendations on 25 December 2026:
 1. The rewrite starts with phase 0 and its go/no-go measurement.
 2. PR #131 is merged first, after its full-size benchmarks.
 3. Network players may use batching on the GPU in ladders and training. Exact play
-   stays the default, and registered experiments stay exact.
+   stays the default, and registered experiments stay exact. *Changed on 27 December 2026,
+   when [exact play had become almost as fast](#network-players): exact play everywhere, also in
+   ladders and training. Batching stays as an option for who asks for it.*
 4. `rules.py` and `abilities.py` do not change during phases 1 to 4. New card
    scripts can go on.
 5. About 3x less memory per process is enough, with more than 10x per live game.

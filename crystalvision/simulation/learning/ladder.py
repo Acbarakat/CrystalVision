@@ -328,7 +328,8 @@ def _network_evaluator(name: str):
 
 
 def _evaluator_for(player: Player):
-    """The player's evaluator: exact, unless ``batching`` supplies another."""
+    """The player's evaluator. It is exact, except in games that somebody plays through
+    ``batching.play_batched``; the ladder does not."""
     return provided(WEIGHTS / player.weights) or _network_evaluator(player.weights)
 
 

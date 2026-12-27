@@ -62,6 +62,7 @@ pettingzoo = ">=1.25.0"
 pygame-ce = ">=2.5.0"
 rlcard = ">=1.0.7"
 lupa = ">=2.8"
+greenlet = ">=3.4.0"  # batched network players, opt-in (learning/batching.py)
 
 # Only to build the compiled rules engine (docs/speed.md); running it needs nothing.
 [tool.poetry.group.compiled]
