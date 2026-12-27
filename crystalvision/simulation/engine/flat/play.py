@@ -48,7 +48,7 @@ from ..heuristics import HeuristicPaymentAgent, SeatPayments
 from ..rules import RESPONSE_WINDOWS, Game
 from ..scripting import get_registry
 from ..state import GameState, Permanent, Step
-from .arrays import clear, copy_block, pointer
+from .arrays import clear, copy_block, copy_part, pointer
 from .asking import Asked, answers
 from .blocks import ZONES, decode_attack, encode
 from .bridge import Bridge, number
@@ -68,7 +68,7 @@ from .core import (
     payments,
 )
 from .effects import condition, settle
-from .facts import describe_choices, describe_state
+from .facts import describe_choices, describe_position, describe_state, position_size
 from .layout import *  # noqa: F403
 from .messages import lines
 from .printings import ELEMENTS, NotFlat, elements, need
@@ -161,12 +161,14 @@ class BlockPlay(Asked):
         "untold",
     )
 
-    def __init__(self, like: BlockPlay | None = None) -> None:
+    def __init__(self, like: BlockPlay | None = None, empty: bool = True) -> None:
+        """``empty``: whether the block has to be."""
         self.game: Game | None = None  # while a move is played
         if SPARE:
             arrays = SPARE.pop()
-            clear(arrays[0])
-            clear(arrays[1])
+            if empty:
+                clear(arrays[0])
+                clear(arrays[1])
         else:
             arrays = new_arrays()
         block, synced, self.out, self.paid, self.cp, self.who = arrays
@@ -259,6 +261,72 @@ class BlockPlay(Asked):
         return BlockPlay, ()
 
     # ------------------------------------------------------------------
+    # Copies for a search
+    # ------------------------------------------------------------------
+    def copied(self, game: Game, memo: dict) -> BlockPlay:
+        """The player for a copy of ``game`` that has no objects until it needs them:
+        ``clone.copy_shell(game, memo)``. ``game`` is up to date, and nobody may play on
+        with it as long as there are such copies. The log of the copy is not kept."""
+        new = BlockPlay(self, False)
+        new.quiet = new.bridge.quiet = new.lazy = True
+        new.bridge.copy_from(self.bridge, game, memo)
+        new.n, new.listed = self.n, self.listed
+        copy_part(pointer(new.out), pointer(self.out), 0, self.n)
+        new.current = new.behind = True
+        return new
+
+    def redeal(self, observer: int, rng: Any, persist: bool) -> int:
+        """``ismcts.determinize`` on the block."""
+        S, ranks = pointer(self.bridge.block), pointer(self.bridge.printings.ranks())
+        p, o = S_PLAYERS + observer * P_SIZE, S_PLAYERS + (1 - observer) * P_SIZE
+        cards = array("i", bytes(4 * (HAND_MAX + DECK_MAX)))
+        W = pointer(cards)
+        n, last = S[p + P_NDECK], p + P_DECK + S[p + P_NDECK] - 1  # the top card
+        for i in range(n):
+            W[i] = S[last - i]
+        shuffle_sorted(W, n, ranks, rng)
+        for i in range(n):
+            S[last - i] = W[i]
+
+        hand, kept, n = S[o + P_NHAND], 0, 0
+        for i in range(hand):
+            card = S[o + P_HAND + i]
+            if persist and card & SEEN << observer:
+                kept += 1
+            else:
+                W[n] = card | FROM_THERE
+                n += 1
+        last = o + P_DECK + S[o + P_NDECK] - 1
+        for i in range(S[o + P_NDECK]):
+            W[n] = S[last - i]
+            n += 1
+        shuffle_sorted(W, n, ranks, rng)
+        # Who has seen a card forgets it when it goes to the other zone.
+        n = 0
+        for i in range(hand):
+            if not (persist and S[o + P_HAND + i] & SEEN << observer):
+                card = W[n]
+                S[o + P_HAND + i] = card & (
+                    CARD | 3 * SEEN if card & FROM_THERE else CARD
+                )
+                n += 1
+        for i in range(S[o + P_NDECK]):
+            card = W[n]
+            S[last - i] = card & CARD if card & FROM_THERE else card
+            n += 1
+        return kept
+
+    def release(self) -> None:
+        """Nobody plays this game any more: others can have its arrays."""
+        bridge = self.bridge
+        if bridge.block is not None and len(SPARE) < SPARE_MAX:
+            arrays = bridge.block, bridge.synced, self.out, self.paid, self.cp, self.who
+            SPARE.append(arrays)
+        bridge.block = bridge.synced = self.out = None
+        bridge.original = None
+        self.current = False
+
+    # ------------------------------------------------------------------
     # Between two moves (``rest.py``)
     # ------------------------------------------------------------------
     def rest(self, game: Game) -> Resting | None:
@@ -267,7 +335,7 @@ class BlockPlay(Asked):
         if no block can say what the game is."""
         if self.game is not None or ACTIVATED_ABILITIES:
             return None
-        if not self.current:
+        if not self.current or self.bridge.original is not None:
             self.refresh(game)
             try:
                 self.write(game, True)
@@ -768,6 +836,11 @@ class BlockPlay(Asked):
         code = S[S_PLAYERS + seat * P_SIZE + P_HAND + index]
         return self.bridge.cards[(code & CARD) // COPY]
 
+    def hand_size(self, game: Game, seat: int) -> int:
+        if not self.behind:
+            return len(game.state.players[seat].hand)
+        return pointer(self.bridge.block)[S_PLAYERS + seat * P_SIZE + P_NHAND]
+
     def players_text(self, game: Game) -> str | None:
         """What a state digest says of the players (``digest.game_text``), if the block
         is the state of the game."""
@@ -898,6 +971,8 @@ class BlockPlay(Asked):
     ) -> None:
         """Play one of the legal actions in ``out``, for which ``agent`` chooses the
         payment, or discard ``cards``."""
+        if not self.same_selectors(game):
+            self.find_selectors(game)
         action = None
         kind = code & ~CARD
         if kind == DO_PLAY:
@@ -984,6 +1059,65 @@ class BlockPlay(Asked):
         found = describe_choices(S, T, X, seat, out, self.n, picks)
         self.game = None
         return known if self.checked(found) == 1 else None
+
+    def position(self, game: Game, picked: list, seat: int) -> tuple | None:
+        """The same for the network (``learning/encoder.py``): the choices, and what
+        ``seat``, who has to choose, sees of the state."""
+        n = self.choices(picked)
+        S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
+        if not n or S[S_PLAYERS + seat * P_SIZE + P_NHAND] > HAND_BITS:
+            return None
+        if seat != decider(S):
+            return None
+        known = array("i", bytes(4 * (X_SIZE + n * W_SIZE)))
+        seen = array("i", bytes(4 * position_size(S, seat)))
+        self.game, self.steady = game, 1
+        answers(self)
+        found = describe_position(S, T, pointer(seen), seat, len(picked))
+        if found:
+            picks, out = bits(picked, False), pointer(self.out)
+            found = describe_choices(S, T, pointer(known), seat, out, self.n, picks)
+        self.game = None
+        return (known, seen) if self.checked(found) == 1 else None
+
+    def choice_codes(self, picked: list) -> list[int] | None:
+        """For each of the :meth:`choices` a number that says which it is: the seat, the
+        kind, and the printing of a card in hand, or the place on the field. The number of
+        an ability also says whose it is. None if only the list of actions says that."""
+        if not self.choices(picked):
+            return None
+        S, out, n = pointer(self.bridge.block), pointer(self.out), self.n
+        seat = decider(S)
+        hand, mark = S_PLAYERS + seat * P_SIZE + P_HAND, seat << 28
+        codes: list[int] = []
+        if S[S_DISCARDING]:
+            chosen = bits(picked, False)
+            for i in range(S[S_PLAYERS + seat * P_SIZE + P_NHAND]):
+                if not chosen >> i & 1:
+                    codes.append(mark | DO_DISCARD | S[hand + i] & PRINTING)
+            return codes
+        i = 0
+        while i < n:
+            kind, chosen = out[i] & ~CARD, out[i] & CARD
+            i += 1
+            if kind == DO_PLAY:
+                chosen = S[hand + chosen] & PRINTING
+            elif kind == DO_ABILITY:
+                chosen = self.ability_key(seat, chosen)
+            elif kind == DO_PARTY:
+                while i < n and out[i] & ~CARD == DO_PARTY:
+                    chosen |= out[i] & CARD
+                    i += 1
+            codes.append(mark | kind | chosen)
+        return codes
+
+    def ability_key(self, seat: int, chosen: int) -> int:
+        """A number for the ability that is in play at ``chosen``."""
+        S = pointer(self.bridge.block)
+        z, i, j = chosen >> 16, chosen >> 8 & 255, chosen & 255
+        printing = S[S_PLAYERS + seat * P_SIZE + P_FIELD + z * ZONE + i * F_SIZE]
+        printing &= PRINTING
+        return ((printing * 4 + z) * FIELD_MAX + i) * 2 * ABILITIES_MAX + 2 * j + seat
 
     def choose(self, game: Game, index: int, picked: list, agent: Any) -> int:
         """Play the choice at ``index``: 1. Or 0 if the environment has to ask for more
@@ -1134,14 +1268,11 @@ class BlockPlay(Asked):
         if code & ~CARD != DO_ABILITY:
             return decoded(code, NONE)
         chosen = code & CARD
-        S, printings = pointer(self.bridge.block), self.bridge.printings
-        z, i, j = chosen >> 16, chosen >> 8 & 255, chosen & 255
-        printing = S[S_PLAYERS + seat * P_SIZE + P_FIELD + z * ZONE + i * F_SIZE]
-        printing &= PRINTING
-        key = ((printing * 4 + z) * FIELD_MAX + i) * 2 * ABILITIES_MAX + 2 * j + seat
+        printings, key = self.bridge.printings, self.ability_key(seat, chosen)
         found = printings.actions.get(key)
         if found is None:
-            name = printings.abilities[printing][j]
+            z, i, j = chosen >> 16, chosen >> 8 & 255, chosen & 255
+            name = printings.abilities[key // (8 * FIELD_MAX * ABILITIES_MAX)][j]
             found = ActivateAbility(name, PermanentRef(seat, ZONES[z], i), None, None)
             printings.actions[key] = found
         return found
@@ -1260,6 +1391,20 @@ class BlockPlay(Asked):
         window = RESPONSE_WINDOWS.get(state.step)
         scopes = WINDOW_ABILITY_SCOPES[window]
         return 1 if _ability_usable(game, seat, place, ability, scopes, None) else 0
+
+
+def shuffle_sorted(W, n: int, ranks, rng: Any) -> None:
+    """Sort ``n`` cards by their codes and ``draws.shuffle`` them."""
+    for i in range(1, n):
+        card, at = W[i], i
+        rank = ranks[card & PRINTING]
+        while at > 0 and ranks[W[at - 1] & PRINTING] > rank:
+            W[at] = W[at - 1]
+            at -= 1
+        W[at] = card
+    for i in range(n - 1, 0, -1):
+        other = pick(rng, i + 1)
+        W[i], W[other] = W[other], W[i]
 
 
 def names_of(functions: list) -> list:

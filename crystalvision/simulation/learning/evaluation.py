@@ -129,13 +129,12 @@ class NetworkPolicy:
         return None
 
     def choose_index(self, env, seat: int) -> int:
-        actions = env.legal_actions
         self.stats["decisions"] += 1
-        if len(actions) == 1:
+        if env.count_actions() == 1:
             self.stats["single_action"] += 1
             self.last_logits = None
             return 0
-        encoding = enc.encode_decision(env, seat, actions)
+        encoding = enc.encode_decision(env, seat)
         logits, value = self.evaluator.evaluate(encoding)
         self.stats["network_calls"] += 1
         self.last_logits, self.last_value = logits, value

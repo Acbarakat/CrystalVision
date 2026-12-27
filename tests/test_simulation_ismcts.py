@@ -291,7 +291,11 @@ def test_action_keys_share_nodes_for_copies_of_one_card():
     assert not env.game.over
     seat = env.possible_agents.index(env.agent_selection)
     actions = env.legal_actions
-    keys = ismcts._unique_keys(env, actions)
+    numbers = ismcts.key_numbers(env)
+    assert [ismcts.KEYS[n] for n in numbers] == [
+        ismcts.action_key(env, action) for action in actions
+    ]
+    keys = {ismcts.KEYS[n]: i for n, i in ismcts._first_indices(numbers).items()}
     codes = _play_codes(env)
     assert len(set(codes)) < len(codes)  # two copies of one card in Hand
     assert len(keys) < len(actions)
@@ -306,7 +310,8 @@ def test_action_keys_share_nodes_for_copies_of_one_card():
 def test_single_action_shortcut_never_trains_and_needs_a_headless_env():
     stub = SimpleNamespace(
         render_mode=None,
-        legal_actions=["only"],
+        count_actions=lambda: 1,
+        look_at_actions=lambda: ["only"],
         possible_agents=["player_0", "player_1"],
         agent_selection="player_0",
         game=SimpleNamespace(decision_player=0),

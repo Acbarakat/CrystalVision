@@ -1,0 +1,179 @@
+"""What network players and searches read from the block of a game (#128): positions,
+choices and copies are the same as those that are made with the objects."""
+
+import random
+
+import pytest
+
+pytest.importorskip("pettingzoo")
+pytest.importorskip("lupa")
+
+from crystalvision.simulation.engine.agents import RandomAgent  # noqa: E402
+from crystalvision.simulation.engine.clone import clone  # noqa: E402
+from crystalvision.simulation.engine.digest import text_of  # noqa: E402
+from crystalvision.simulation.engine.flat import layout as at  # noqa: E402
+from crystalvision.simulation.engine.flat import play, shadow  # noqa: E402
+from crystalvision.simulation.engine.replay import state_digest  # noqa: E402
+from crystalvision.simulation.envs.pettingzoo import SeededSelectors  # noqa: E402
+from crystalvision.simulation.learning import encoder as enc  # noqa: E402
+from crystalvision.simulation.learning import ismcts  # noqa: E402
+from crystalvision.simulation.learning.policies import RandomPolicy  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def on(monkeypatch):
+    monkeypatch.setenv(play.SWITCH, "on")
+
+
+def _moments(games, every=1, limit=400):
+    """``(env, seat)`` for decisions in random games with cards of all sets."""
+    for index in games:
+        env = shadow.any_env(index)
+        env.play_trusted()
+        policies = [RandomPolicy(index), RandomPolicy(-index)]
+        for step in range(limit):
+            if env.over:
+                break
+            seat = env.decision_player
+            if step % every == 0:
+                yield env, seat
+            env.advance(policies[seat].choose_index(env, seat))
+
+
+def _all_of(game):
+    """The game but for its log, and which hidden cards are known to whom."""
+    return state_digest(game), shadow._seen(game)
+
+
+def _reseen(game, rng):
+    """Some hidden cards are known, as after a search or a look at a Hand."""
+    for player in game.state.players:
+        for zone in (player.hand, player.deck):
+            for viewer in range(2):
+                zone.reveal_to(viewer, [c for c in zone if rng.random() < 0.3])
+
+
+def test_positions_are_encoded_as_from_the_objects():
+    from_block = 0
+    for env, seat in _moments(range(6)):
+        if env.count_actions() < 2 or env.position(seat) is None:
+            continue
+        ours = enc.encode_decision(env, seat)
+        theirs = enc.encode_decision(env, seat, env.look_at_actions())
+        assert enc.comparable(ours) == enc.comparable(theirs)
+        for key in enc.ARRAY_KEYS:
+            assert ours[key].dtype == theirs[key].dtype
+            assert ours[key].tobytes() == theirs[key].tobytes(), key
+        from_block += 1
+    assert from_block > 300
+
+
+def test_keys_of_actions_do_not_depend_on_the_block():
+    numbered = 0
+    for env, _seat in _moments(range(6)):
+        numbered += env.choice_codes() is not None
+        numbers = ismcts.key_numbers(env)
+        assert [ismcts.KEYS[number] for number in numbers] == [
+            ismcts.action_key(env, action) for action in env.look_at_actions()
+        ]
+        assert ismcts.key_numbers(env) == numbers
+    assert numbered > 300
+
+
+def test_copies_get_the_objects_of_the_game():
+    without = 0
+    for env, _seat in _moments(range(4), every=7):
+        copy = env.copy_to_simulate()
+        bridge = copy._block_play.bridge if copy._block_play else None
+        without += bridge is not None and bridge.original is not None
+        whole = clone(env, env.replaced_in_simulations())
+        assert copy.legal_actions == env.look_at_actions()
+        assert _all_of(copy.game) == _all_of(whole.game)
+        if bridge is not None:
+            assert bridge.original is None
+        # Objects of its own
+        for ours, theirs in zip(copy.game.state.players, env.game.state.players):
+            assert not {*map(id, ours.forwards)} & {*map(id, theirs.forwards)}
+    assert without > 30
+
+
+@pytest.mark.parametrize("late", [0, 3])
+def test_simulations_are_those_of_whole_copies(late):
+    """Also if the objects of the copy are made after some moves."""
+    for env, _seat in _moments(range(4), every=11):
+        copy = env.copy_to_simulate()
+        whole = clone(env, env.replaced_in_simulations())
+        whole.simulate()
+        ends = []
+        for sim in (copy, whole):
+            sim.choose_with(random.Random(5), SeededSelectors(6), RandomAgent(7))
+            policy = RandomPolicy(3)
+            for step in range(60):
+                if sim.over:
+                    break
+                if step == late:
+                    _all_of(sim.game)
+                sim.advance(policy.choose_index(sim, sim.decision_player))
+            ends.append((sim.over, _all_of(sim.game)))
+        assert ends[0] == ends[1]
+
+
+def test_a_game_waits_for_its_copies():
+    for env, seat in _moments([1], every=20):
+        copy = env.copy_to_simulate()
+        if copy._block_play.bridge.original is None:
+            continue
+        state = env._block_play.bridge.block
+        before = state.tobytes()
+        while state.tobytes() == before:
+            env.advance(RandomPolicy(1).choose_index(env, env.decision_player))
+        with pytest.raises(RuntimeError, match="before its copy"):
+            copy.game
+        break
+    else:
+        pytest.fail("no copy of a block")
+
+
+@pytest.mark.parametrize("mode", ["forget", "persist"])
+def test_hidden_cards_are_dealt_as_by_determinize(mode):
+    known, dealt = random.Random(4), 0
+    for env, seat in _moments(range(6), every=9):
+        _reseen(env.game, known)
+        env._block_play.forget()
+        env.advance(RandomPolicy(dealt).choose_index(env, seat))
+        copies = [env.copy_to_simulate() for _ in range(2)]
+        rngs = [random.Random(6), random.Random(6)]
+        kept = copies[0].redeal(seat, rngs[0], mode)
+        if kept is None:
+            continue
+        assert kept == ismcts.determinize(copies[1].game, seat, rngs[1], mode)
+        assert rngs[0].getstate() == rngs[1].getstate()
+        assert _all_of(copies[0].game) == _all_of(copies[1].game)
+        dealt += 1
+    assert dealt > 20
+
+
+def test_copies_have_every_break_watch():
+    """What a block has is copied up to its own count of each kind."""
+    for env, _seat in _moments([0, 1, 2], every=5):
+        game = env.game
+        targets = [p for player in game.state.players for p in player.forwards]
+        if len(targets) < 2:
+            continue
+        for target in targets[:2]:
+            game.register_break_watch(target, 0, targets[-1], targets[-1].card.code)
+        env._block_play.forget()
+        env.advance(0)  # and from here on, the block knows of them
+        copy = env.copy_to_simulate()
+        if env.over or copy._block_play.bridge.original is None:
+            continue
+        block = copy._block_play.bridge.block
+        if block[at.S_NWATCHES] < 2:
+            continue
+        ours, theirs = copy.game, env.game
+        assert len(ours.delayed_break_watches) == len(theirs.delayed_break_watches)
+        assert text_of(ours.delayed_break_watches) == text_of(
+            theirs.delayed_break_watches
+        )
+        return
+    pytest.fail("no game with two watches")

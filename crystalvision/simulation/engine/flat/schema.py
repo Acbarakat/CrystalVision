@@ -226,10 +226,68 @@ def layout() -> dict[str, int]:
     choice = _fields(
         "W_",
         "KIND",  # DO_..., DO_PARTY for all parties together
-        "TYPE",  # of the card that is played; of the end of a turn: 1 if it could attack
+        # Of the card that is played; of the end of a turn: 1 if it could attack; of a
+        # party: how many may be in it
+        "TYPE",
         "COST",  # of the card that is played or discarded
         "MARGIN",  # its power beyond that of the strongest active Forward of the other side
-        "INDEX",  # of the card in hand
+        "INDEX",  # of the card in hand or the Forward; of an ability, as in the action
+    )
+    # What the network sees of the state (``learning/encoder.py``), from the seat of the
+    # player. First its scalars; those that are two are of the player and the opponent
+    position = _fields(
+        "Y_",
+        ("HANDS", 2),
+        ("DECKS", 2),
+        ("DAMAGES", 2),
+        ("BREAKS", 2),
+        "TURN",
+        "MY_TURN",
+        "WENT_FIRST",
+        ("PHASES", 6),
+        ("STEPS", 5),
+        "NO_STEP",
+        "STACK",
+        "DISCARDING",
+        "FORMS_PARTY",  # never: the environment asks for the members on its own
+        "PARTY",
+        "PICKED",
+        ("FORWARDS", 2),
+        ("BACKUPS", 2),
+        ("ACTIVE", 2),  # Backups
+        "EXCESS",  # cards beyond the hand limit
+        "RESPONDS",
+        "ONE",
+        # After these, a record for each card it sees by itself, and then the printings
+        # of each zone that it sees as a whole: this many
+        "NENTITIES",
+        ("POOLS", 7),
+    )
+    entity = _fields(
+        "Z_",
+        "CARD",  # its printing
+        "PLACE",  # as in ``encoder.ENTITY_ZONES``
+        "PRICE",
+        # and what the network sees of it
+        "DULL",
+        "FROZEN",
+        "DAMAGE",
+        "POWER",
+        "MORE",  # power than printed
+        "ENTERED",
+        "ATTACKED",
+        "HASTE",
+        "BRAVE",
+        "FIRST_STRIKE",
+        "ATTACKING",
+        "BLOCKING",
+        "TEMPORARY",
+        "FORWARD",
+        "SKIPS",
+        ("KINDS", 3),  # on the stack: as ``E_KIND``
+        "SPECIAL",
+        "DEPTH",
+        "CHOICE",  # whether a choice is about it, for the encoder to say
     )
     state = _fields(
         "S_",
@@ -518,6 +576,8 @@ def layout() -> dict[str, int]:
             "COPIES_MAX": COPIES_MAX,
             "CARD": PRINTINGS_MAX * COPIES_MAX - 1,
             "SEEN": PRINTINGS_MAX * COPIES_MAX,
+            # A mark for cards while a search deals the hidden ones again
+            "FROM_THERE": 4 * PRINTINGS_MAX * COPIES_MAX,
         },
         _numbered("FORWARD BACKUP MONSTER SUMMON"),
         _numbered("ACTIVE DRAW MAIN_1 ATTACK MAIN_2 END"),
@@ -653,6 +713,8 @@ def layout() -> dict[str, int]:
         paid,
         known,
         choice,
+        position,
+        entity,
         state,
         ability,
         handler,

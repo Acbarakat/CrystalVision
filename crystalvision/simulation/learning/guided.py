@@ -41,7 +41,7 @@ import numpy as np
 
 from . import encoder as enc
 from ..engine.clone import fingerprint
-from .ismcts import ISMCTSPolicy, _get_registry, _unique_keys, action_key
+from .ismcts import KEYS, ISMCTSPolicy, _first_indices, _get_registry, key_numbers
 
 ROOT_MODES = ("gumbel", "puct")
 C_PUCT = 1.25
@@ -74,9 +74,9 @@ class GNode:
 
 
 def _softmax(logits: np.ndarray) -> np.ndarray:
-    z = logits - logits.max()
+    z = logits - np.maximum.reduce(logits)
     e = np.exp(z)
-    return e / e.sum()
+    return e / np.add.reduce(e)
 
 
 class GuidedISMCTSPolicy(ISMCTSPolicy):
@@ -112,19 +112,18 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         self.stats["network_calls"] = 0
 
     # ------------------------------------------------------------------
-    def _evaluate(self, sim, seat: int, keys: dict) -> tuple[dict, float, np.ndarray]:
-        """``(prior per key, P(win) for seat, logits)`` of the state in ``sim``."""
-        actions = sim.legal_actions
-        encoding = enc.encode_decision(sim, seat, actions)
+    def _evaluate(self, sim, seat: int, numbers: list) -> tuple[dict, float]:
+        """``(prior per key, P(win) for seat)`` of the state in ``sim``. ``numbers``: the
+        key of each action."""
+        encoding = enc.encode_decision(sim, seat)
         logits, value = self.evaluator.evaluate(encoding)
         self.stats["network_calls"] += 1
-        probs = _softmax(logits.astype(np.float64))
+        probs = _softmax(logits.astype(np.float64)).tolist()
         prior: dict = {}
-        for index, action in enumerate(actions):
+        for key, probability in zip(numbers, probs):
             # Copies of one card share a key; their probabilities add up.
-            key = action_key(sim, action)
-            prior[key] = prior.get(key, 0.0) + float(probs[index])
-        return prior, float(value), logits
+            prior[key] = prior.get(key, 0.0) + probability
+        return prior, float(value)
 
     def _node_value_for(self, node: GNode, seat: int) -> float:
         if node.value is None:
@@ -164,11 +163,12 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
         leaf = None  # (value, seat)
         while not sim.over:
             seat = sim.decision_player
-            keys = _unique_keys(sim, sim.legal_actions)
+            numbers = key_numbers(sim)
+            keys = _first_indices(numbers)
             if not keys:
                 raise RuntimeError("no legal action in a live simulated game")
             if node.prior is None or any(key not in node.prior for key in keys):
-                prior, value, _logits = self._evaluate(sim, seat, keys)
+                prior, value = self._evaluate(sim, seat, numbers)
                 fresh = node.prior is None
                 if fresh:
                     node.prior, node.value, node.value_seat = prior, value, seat
@@ -219,17 +219,17 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
     def _search(self, env, seat: int) -> int:
         if env.render_mode is not None:
             raise ValueError("guided ISMCTS searches a headless env (render_mode=None)")
-        actions = env.legal_actions
         self.stats["decisions"] += 1
-        if len(actions) == 1:
+        if env.count_actions() == 1:
             self.stats["single_action"] += 1
             self.last_root = None
             return 0
         start = time.perf_counter()
         before = fingerprint(env.game) if self.verify else None
-        keys = _unique_keys(env, actions)
+        numbers = key_numbers(env)
+        keys = _first_indices(numbers)
         root = GNode()
-        prior, value, logits = self._evaluate(env, seat, keys)
+        prior, value = self._evaluate(env, seat, numbers)
         root.prior, root.value, root.value_seat = prior, value, seat
         key_logit = {}
         for key in keys:
@@ -252,7 +252,7 @@ class GuidedISMCTSPolicy(ISMCTSPolicy):
                 ),
             )
         self.last_root = {
-            repr(key): (child.visits, child.reward)
+            repr(KEYS[key]): (child.visits, child.reward)
             for key, child in root.children.items()
         }
         if self.verify:

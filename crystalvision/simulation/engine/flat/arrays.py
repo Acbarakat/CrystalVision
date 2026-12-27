@@ -19,6 +19,10 @@ def pointer(block: array) -> array:
     return block
 
 
+#: The same for arrays of small numbers (types ``f``, ``h`` and ``b``)
+floats = shorts = signs = pointer
+
+
 def clear(block: array) -> None:
     """Make every number 0."""
     block[:] = array("i", bytes(4 * len(block)))

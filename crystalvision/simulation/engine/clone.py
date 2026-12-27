@@ -422,9 +422,15 @@ def _copy_later(value: Later, memo: dict) -> Later:
 
 
 def _copy_resolver(value: AbilityResolver, memo: dict) -> AbilityResolver:
+    new = _copy_empty_resolver(value, memo)
+    new.stack = _copy(value.stack, memo)
+    return new
+
+
+def _copy_empty_resolver(value: AbilityResolver, memo: dict) -> AbilityResolver:
     new = AbilityResolver.__new__(AbilityResolver)
     memo[id(value)] = new
-    new.stack = _copy(value.stack, memo)
+    new.stack = []
     new.target_selector = _copy(value.target_selector, memo)
     new.multi_target_selector = _copy(value.multi_target_selector, memo)
     new.target_declinable = value.target_declinable
@@ -432,6 +438,14 @@ def _copy_resolver(value: AbilityResolver, memo: dict) -> AbilityResolver:
 
 
 def _copy_game(value: Game, memo: dict) -> Game:
+    new = copy_shell(value, memo)
+    fill_shell(value, new, memo)
+    return new
+
+
+def copy_shell(value: Game, memo: dict) -> Game:
+    """A copy of a game without its state and what else changes with every move:
+    :func:`fill_shell`, with the same ``memo``, copies that."""
     new = Game.__new__(Game)
     memo[id(value)] = new
     # Set once at construction and immutable all the way down.
@@ -442,7 +456,7 @@ def _copy_game(value: Game, memo: dict) -> Game:
     new.seed = value.seed
     new.first_player = value.first_player
     new.recorder = _copy(value.recorder, memo)
-    new.ability_resolver = _copy(value.ability_resolver, memo)
+    new.ability_resolver = _copy_empty_resolver(value.ability_resolver, memo)
     new._in_apply = value._in_apply
     new._trusted = value._trusted
     new._trigger_hold = value._trigger_hold
@@ -460,21 +474,28 @@ def _copy_game(value: Game, memo: dict) -> Game:
     new.job_selector = _copy(value.job_selector, memo)
     new.effect_payment_selector = _copy(value.effect_payment_selector, memo)
     new.rng = _copy(value.rng, memo)
-    new.state = _copy(value.state, memo)
+    new.state = None
     new._mulligans = _copy(value._mulligans, memo)
     new._started = value._started
-    new.delayed_break_watches = _copy(value.delayed_break_watches, memo)
-    new.end_of_turn_effects = _copy(value.end_of_turn_effects, memo)
-    new.rule_process_leavers = _copy(value.rule_process_leavers, memo)
-    new.cast_history = _copy(value.cast_history, memo)
-    new.turn_effects = _copy(value.turn_effects, memo)
-    new._settled_actions = _copy(value._settled_actions, memo)
+    new._settled_actions = None
     # Whatever a tool or a test set on the game besides (hand_selector, say).
     extras = vars(value)
     if not extras.keys() <= GAME_FIELDS:
         for name in extras.keys() - GAME_FIELDS:
             setattr(new, name, _copy(extras[name], memo))
     return new
+
+
+def fill_shell(value: Game, new: Game, memo: dict) -> None:
+    """The rest of :func:`copy_shell`."""
+    new.ability_resolver.stack = _copy(value.ability_resolver.stack, memo)
+    new.state = _copy(value.state, memo)
+    new.delayed_break_watches = _copy(value.delayed_break_watches, memo)
+    new.end_of_turn_effects = _copy(value.end_of_turn_effects, memo)
+    new.rule_process_leavers = _copy(value.rule_process_leavers, memo)
+    new.cast_history = _copy(value.cast_history, memo)
+    new.turn_effects = _copy(value.turn_effects, memo)
+    new._settled_actions = _copy(value._settled_actions, memo)
 
 
 #: The attributes :func:`_copy_game` copies one by one.
@@ -719,6 +740,9 @@ def discard(game: Any) -> None:
     """
     state = game.state
     resolver = game.ability_resolver
+    if state is None:  # it never had any (``flat/play.py``)
+        resolver.target_selector = resolver.multi_target_selector = None
+        return
     for player in state.players:
         for zone in ("forwards", "backups", "monsters"):
             set_attribute(player, zone, None)

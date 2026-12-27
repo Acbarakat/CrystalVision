@@ -23,13 +23,16 @@ thread on a CPU with AVX2 (MKL for products, oneDNN for GELU, SLEEF for ``exp``)
 """
 
 from libc.math cimport expf, sqrtf
-from libc.stdlib cimport free, malloc
+from libc.stdlib cimport free
 from libc.string cimport memcpy, memset
 
 import numpy as np
 
 cdef extern from "math.h" nogil:
     float fmaf(float, float, float)
+
+cdef extern from "stdlib.h" nogil:
+    int posix_memalign(void**, size_t, size_t)
 
 cdef extern from "immintrin.h" nogil:
     ctypedef struct __m256:
@@ -63,6 +66,8 @@ cdef extern from "immintrin.h" nogil:
     __m256i _mm256_slli_epi32(__m256i, int)
     __m256i _mm256_srai_epi32(__m256i, int)
     int _CMP_LT_OS
+    void _mm_prefetch(const char*, int)
+    int _MM_HINT_T0
 
 cdef extern from *:
     bint HAS_AVX2 "__builtin_cpu_supports(\"avx2\")"
@@ -82,6 +87,14 @@ cdef enum:
     PANEL = 16
     CHAIN = 256  # places after which a chain ends
     VECTORS = 16  # of a token
+
+cdef float* room_for(size_t count) except NULL:
+    """Room for so many numbers, from the start of a line of the cache on"""
+    cdef void* found = NULL
+    if posix_memalign(&found, 64, count * sizeof(float)):
+        raise MemoryError
+    return <float*> found
+
 
 cdef float ZEROS[4 * D]
 memset(ZEROS, 0, sizeof(ZEROS))
@@ -108,7 +121,7 @@ cdef inline void _finish(__m256 low, __m256 high, In c, float* out) noexcept nog
 
 
 cdef inline void _chain(
-    int rows, int places, In* x, In b, long step, In* c, float** out
+    int rows, int places, In* x, In b, long step, In* c, float** out, In ahead
 ) noexcept nogil:
     """Four to six rows: one chain of fused steps."""
     cdef __m256 a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, v, low, high
@@ -117,6 +130,8 @@ cdef inline void _chain(
     a0 = a1 = a2 = a3 = a4 = a5 = _mm256_setzero_ps()
     a6 = a7 = a8 = a9 = a10 = a11 = _mm256_setzero_ps()
     for k in range(places):
+        if ahead != NULL:
+            _mm_prefetch(<const char*> (ahead + k * step), _MM_HINT_T0)
         low = _mm256_loadu_ps(b)
         high = _mm256_loadu_ps(b + LANES)
         b += step
@@ -314,12 +329,14 @@ cdef void _product(
                         xs[r], outs[r], cs[r] = ZEROS, nowhere, ZEROS
                 if some > 3 and columns - j <= LANES:
                     _narrow(part, xs, b, step, cs, outs)
+                elif some == 6 and i == 0 and step == PANEL:
+                    _chain(6, part, xs, b, step, cs, outs, b + panel)
                 elif some == 6:
-                    _chain(6, part, xs, b, step, cs, outs)
+                    _chain(6, part, xs, b, step, cs, outs, NULL)
                 elif some == 5:
-                    _chain(5, part, xs, b, step, cs, outs)
+                    _chain(5, part, xs, b, step, cs, outs, NULL)
                 elif some == 4:
-                    _chain(4, part, xs, b, step, cs, outs)
+                    _chain(4, part, xs, b, step, cs, outs, NULL)
                 elif some == 3:
                     _pairs(part, xs, b, step, cs, outs)
                 elif some == 2:
@@ -566,11 +583,9 @@ cdef class Linear:
         cdef long wide = (m + PANEL - 1) // PANEL * PANEL
         cdef long step = (n + LANES - 1) // LANES * LANES
         self.columns, self.places = m, n
-        self.panels = <float*> malloc(wide * n * sizeof(float))
-        self.rows = <float*> malloc(m * step * sizeof(float))
-        self.bias = <float*> malloc(wide * sizeof(float))
-        if self.panels == NULL or self.rows == NULL or self.bias == NULL:
-            raise MemoryError
+        self.panels = room_for(wide * n)
+        self.rows = room_for(m * step)
+        self.bias = room_for(wide)
         memset(self.panels, 0, wide * n * sizeof(float))
         memset(self.rows, 0, m * step * sizeof(float))
         memset(self.bias, 0, wide * sizeof(float))
@@ -672,9 +687,7 @@ cdef class Network:
         layers = len([name for name in weights if name.endswith(".qkv.weight")])
         self.blocks = [Block(weights, f"blocks.{i}.") for i in range(layers)]
         # Tokens, two times three numbers for each of theirs, attention, and cards
-        self.room = <float*> malloc(ROWS * (1 + 4 + 4 + 2) * D * sizeof(float))
-        if self.room == NULL:
-            raise MemoryError
+        self.room = room_for(ROWS * (1 + 4 + 4 + 2) * D)
 
     def __dealloc__(self):
         free(self.room)

@@ -35,6 +35,7 @@ from ..abilities import (
     run_lua_effect,
 )
 from ..cards import Card
+from ..clone import clone
 from ..rules import Game, StackObject, _resolve_cast, _resolve_trigger
 from ..state import AppliedEffect, GameState, Later, Permanent, expiry_duration
 from .arrays import equal, identity
@@ -86,6 +87,12 @@ class Waiting:
         taken back."""
         for serial in [serial for serial in self.objects if serial >= known]:
             del self.serials[identity(self.objects.pop(serial))]
+
+    def copy_from(self, like: Waiting, memo: dict) -> None:
+        """Take copies of the objects of ``like``, with the same serial numbers."""
+        for serial, item in like.objects.items():
+            copy = self.objects[serial] = clone(item, memo)
+            self.serials[identity(copy)] = serial
 
     def clear(self) -> None:
         if self.objects:
