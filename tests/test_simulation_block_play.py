@@ -287,16 +287,20 @@ def test_an_illegal_action_changes_nothing():
     assert _play(env, 40) == _play(twin, 40)
 
 
-def test_a_recorded_game_is_played_by_the_engine():
-    env = _env()
+def test_a_recorded_game_is_played_on_the_block_too():
+    records = []
+    for on_block in (True, False):
+        env = _env()
+        if not on_block:
+            env._block_play = None
+        recorder = GameRecorder.attach(env.game)
+        _play(env, 60)
+        records.append(recorder.record().dumps())
+    assert records[0] == records[1]
+    env._block_play = play.BlockPlay()
     env._block_play.counts = {}
-    recorder = GameRecorder.attach(env.game)
     _play(env, 10)
-    assert recorder.steps
-    assert env._block_play.counts == {}
-    recorder.detach()
-    _play(env, 10)
-    assert env._block_play.counts
+    assert len(recorder.steps) >= 60 and env._block_play.counts
 
 
 def test_a_state_without_a_block_is_played_by_the_engine():
@@ -603,7 +607,7 @@ def test_the_shadow_check_notices_a_wrong_core(monkeypatch):
 
     monkeypatch.setattr(turns, "enter", dull)
     bench.warm_up()
-    with pytest.raises(shadow.Different, match=r"Different: .*'dull', True"):
+    with pytest.raises(shadow.Different, match="'dull', True|features"):
         shadow.play(shadow.Shadow(), ["random"], 1)
 
 

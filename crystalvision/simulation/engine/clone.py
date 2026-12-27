@@ -171,8 +171,8 @@ def _copy_function(fn: types.FunctionType, memo: dict) -> types.FunctionType:
     )
     new_fn.__kwdefaults__ = _copy(fn.__kwdefaults__, memo)
     new_fn.__qualname__ = fn.__qualname__
-    if fn.__dict__:
-        new_fn.__dict__.update(fn.__dict__)
+    for name, value in fn.__dict__.items():
+        setattr(new_fn, name, _copy(value, memo))
     return new_fn
 
 

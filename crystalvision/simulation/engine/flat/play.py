@@ -888,12 +888,14 @@ class BlockPlay(Asked):
     # ------------------------------------------------------------------
     def pay(self, game: Game, action: Any, agent: Any) -> Any:
         """``agent.choose_payment(game, action)`` while the block is the state of
-        the game. The payment for a card only says which cards pay: enough to play
-        it, not to show it."""
+        the game. The payment for a card only says which cards pay, enough to play
+        it, unless the game is recorded."""
         if isinstance(action, PlayCard):
             seat = decider(pointer(self.bridge.block))
             if self.choose_payment(game, seat, DO_PLAY | action.hand_index, agent):
-                return PlayCard(action.hand_index, self.sources(False))
+                return PlayCard(
+                    action.hand_index, self.sources(game.recorder is not None)
+                )
             self.refresh(game)
             return agent.choose_payment(game, action)
         self.refresh(game)

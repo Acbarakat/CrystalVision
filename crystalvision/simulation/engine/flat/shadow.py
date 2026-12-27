@@ -2,24 +2,31 @@
 
     python -m crystalvision.simulation.engine.flat.shadow --games 20
     python -m crystalvision.simulation.engine.flat.shadow --workloads any --games 200
+    python -m crystalvision.simulation.engine.flat.shadow --workloads records --games 50
     python -m crystalvision.simulation.engine.flat.shadow --workloads cards --games 1000
 
 The workloads are those of ``learning/bench.py``, whose decks only have cards of
-Opus I; ``any``: random moves with random decks from all sets; and ``cards``: the
-scripted cards one after the other, each on a board that suits it. Random games seldom
-bring together what a card needs, so a change of the card scripts needs the last one.
+Opus I; ``any``: random moves with random decks from all sets; ``cards``: the scripted
+cards one after the other, each on a board that suits it; and ``records``: games of
+agents without an environment. Random games seldom bring together what a card needs, so
+a change of the card scripts needs ``cards``.
 
 Each environment that plays, a search's simulations included, plays on the engine
 alone. A twin of it gets the same moves and plays them with ``play.py``. After every
 move the two must have the same legal actions. After some, chosen at random, all else
 must be the same too: state, log, random numbers and who has seen which card. The
-twin's objects are only brought up to date then. It never starts again from the
+twin's objects are only brought up to date then. After others it is only asked for the
+number of its actions and for their features, and plays its next move by number. It never starts again from the
 engine's game, so one lost number is found sooner or later. Its block must also be
 what a new block of its game would be. The first difference is an error.
 
 Where two random policies play a game out, a second copy does so at once with
 ``BlockPlay.random_moves``. It must end after as many steps, with the same game and
 the same random numbers.
+
+The agents of ``records`` play each game five times: with the engine's own loop and with
+``loop.py``, both also recorded, and once more from the record. All must end the same,
+and the records must be equal to the letter.
 
 At the end it says which steps the engine had to play for the block, and why. It
 works with the Python and the compiled engine.
@@ -37,14 +44,16 @@ from contextlib import contextmanager
 from os.path import commonprefix
 
 from ...envs.pettingzoo import FFTCGAECEnv, SeededSelectors
-from .. import compiled
+from .. import compiled, loop
 from ..abilities import ActivateAbility
 from ..actions import Attack, Payment, PlayCard
+from ..agents import RandomAgent
 from ..cards import Card, load_card_database
 from ..clone import clone
 from ..digest import game_text
 from ..heuristics import HeuristicPaymentAgent
-from ..replay import state_digest
+from ..replay import GameRecorder, Replay, state_digest
+from ..rules import Game, IllegalAction
 from ..scripting import get_registry
 from ..state import Permanent, Phase
 from . import layout as at
@@ -56,6 +65,8 @@ from .printings import ELEMENTS, NotFlat
 PAYMENTS = len(STEPS)
 FIELD = {"Forward": "forwards", "Backup": "backups", "Monster": "monsters"}
 COMPARED = 0.3  # of the moves are followed by a full comparison
+COUNTED = 0.3  # by one that does not list the actions of the twin
+MOVES_MAX = 5000  # in a game of ``records``
 REASONS = {value: name for name, value in vars(at).items() if name.startswith("LEFT_")}
 
 
@@ -116,8 +127,11 @@ class Shadow:
         """Raise :class:`Different` unless both environments are the same."""
         if twin.over != env.over or twin.decision_player != env.decision_player:
             raise Different("whose turn it is, or whether the game is over")
-        if self.rng.random() > COMPARED and not env.over:
-            if twin._actions != env._actions:
+        kind = self.rng.random()
+        if kind > COMPARED and not env.over:
+            if kind < COMPARED + COUNTED:
+                self.compare_numbers(env, twin)
+            elif twin._actions != env._actions:
                 raise Different(f"legal actions: {twin._actions} != {env._actions}")
             return
         ours, theirs = twin.game, env.game
@@ -134,7 +148,7 @@ class Shadow:
             found.append(f"log: {ours.state.log[-5:]} != {theirs.state.log[-5:]}")
         if _seen(ours) != _seen(theirs):
             found.append(f"seen cards: {_seen(ours)} != {_seen(theirs)}")
-        if twin._actions != env._actions:
+        if not env.over and twin._actions != env._actions:  # else an old list
             found.append(f"legal actions: {twin._actions} != {env._actions}")
         player = twin._block_play
         if player.current:
@@ -148,6 +162,19 @@ class Shadow:
                 found += self.payments(ours, player, twin._actions)
         if found:
             raise Different("\n".join(found))
+
+    def compare_numbers(self, env, twin) -> None:
+        """The same for the number of actions and their features."""
+        from ...learning.phase1_features import decision_phis
+
+        if twin.count_actions() != len(env._actions):
+            count = twin.count_actions()
+            raise Different(f"{count} actions, not {len(env._actions)}: {env._actions}")
+        seat = env.decision_player
+        ours, theirs = decision_phis(twin, seat), decision_phis(env, seat)
+        if ours.tobytes() != theirs.tobytes():
+            found = (ours != theirs).nonzero()
+            raise Different(f"features {found} of {env._actions}")
 
     def payments(self, game, player, actions) -> list[str]:
         """Differences in the payments for the current actions, and in the one that
@@ -439,6 +466,67 @@ def _cast(card: Card) -> bool:
     return card.card_type == "Summon"
 
 
+# ----------------------------------------------------------------------
+# Games without an environment
+# ----------------------------------------------------------------------
+def agents_game(index: int) -> tuple[Game, list]:
+    """A game and two agents, random ones or some that pay with a heuristic. The game
+    has the selectors of ``Game`` or those of an environment."""
+    rng = random.Random(index)
+    game = Game([any_deck(rng), any_deck(rng)], seed=index, first_player=index % 2)
+    spec = (None, "deterministic", "random", "heuristic")[index % 4]
+    if spec is not None:
+        SeededSelectors.from_spec(index, spec).install(game)
+    kinds = RandomAgent, HeuristicPaymentAgent
+    return game, [kinds[index // 4 % 2](index), kinds[index // 8 % 2](index + 1)]
+
+
+def own_loop(game: Game, agents) -> int:
+    steps = 0
+    while not game.over and steps < MOVES_MAX:
+        seat = game.decision_player
+        action = agents[seat].choose(game, game.legal_actions())
+        game.apply(action, player_index=seat)
+        steps += 1
+    return steps
+
+
+def play_records(index: int) -> int:
+    """Compare the ways to play one game; returns its number of moves."""
+    ends, records = [], []
+    for recorded in (False, True):
+        for on_block in (False, True):
+            game, agents = agents_game(index)
+            recorder = GameRecorder.attach(game) if recorded else None
+            error = steps = None
+            try:
+                if on_block:
+                    steps = loop.play(game, agents, MOVES_MAX)
+                else:
+                    steps = own_loop(game, agents)
+            except (IllegalAction, ValueError) as raised:  # the engine is not perfect
+                error = repr(raised)
+            rngs = [agent.rng.getstate() for agent in agents]
+            ends.append((steps, error, state_digest(game), game.state.log, rngs))
+            if recorder is not None:
+                records.append(recorder.record())
+    names = "moves", "error", "states", "logs", "random numbers of the agents"
+    for how, end in zip(("loop.py", "recorded", "recorded with loop.py"), ends[1:]):
+        found = [name for name, a, b in zip(names, ends[0], end) if a != b]
+        if found:
+            raise Different(f"game {index}, {how}: {', '.join(found)}")
+    first, second = records
+    for number, (a, b) in enumerate(zip(first.steps, second.steps)):
+        if a != b:
+            raise Different(f"record of game {index}, step {number}: {a} != {b}")
+    if first.dumps() != second.dumps():
+        raise Different(f"record of game {index}")
+    replayed = Replay(first).run()  # which compares every state with the record
+    if error is None and replayed.state.log != ends[0][3]:
+        raise Different(f"replay of game {index}")
+    return len(first.steps)
+
+
 def play(shadow: Shadow, workloads, games: int, first: int = 0) -> None:
     """Play ``games`` games per deck condition of each workload, checked."""
     from ...learning import bench
@@ -453,6 +541,10 @@ def play(shadow: Shadow, workloads, games: int, first: int = 0) -> None:
                 card_games = CardGames()
                 for index in range(first, first + games):
                     card_games.play(index)
+                continue
+            if workload == "records":
+                for index in range(first, first + games):
+                    shadow.moves += play_records(index)
                 continue
             for task in bench.tasks_for(workload, games, first):
                 bench.play(task)
@@ -480,7 +572,7 @@ def main() -> None:
     )
     for step, name in enumerate((*STEPS, "payments")):
         counts = {a: n for (what, a), n in shadow.steps.items() if what == step}
-        total = sum(counts.values())
+        total = sum(counts.values()) or 1
         print(f"{name}: {total}, {counts.pop(at.DONE, 0) / total:.1%} on the block")
         for answer, count in sorted(counts.items(), key=lambda item: -item[1]):
             print(f"  {count:7} {count / total:6.1%} {REASONS[answer]}")
