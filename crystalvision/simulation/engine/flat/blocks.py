@@ -128,6 +128,11 @@ def describe(block: array) -> dict[str, object]:
     dealt = [pair for pair in dealt if pair[0] != "gone"]
     known["dealt"] = sorted(dealt, key=lambda pair: str(pair[0]))
     known["S_NDEALT"] = len(dealt)
+    known["watches"] = [
+        (place(watch[0]), watch[1], place(watch[2]), watch[3])
+        for i in range(block[at.S_NWATCHES])
+        for watch in [block[at.S_WATCHES + i * at.WATCH_SIZE :][: at.WATCH_SIZE]]
+    ]
     known["casts"] = list(block[at.S_CASTS :][: 2 * block[at.S_NCASTS]])
     for name, start, count in (
         ("stack", at.S_STACK, block[at.S_NSTACK]),

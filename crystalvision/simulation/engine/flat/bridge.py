@@ -172,18 +172,24 @@ class Bridge:
     def remember(self, uid: int, permanent: Permanent) -> None:
         self.permanents[uid] = permanent
         self.uids[identity(permanent)] = uid
-        self.next_uid = uid + 1
+        if uid >= self.next_uid:
+            self.next_uid = uid + 1
 
     def meet(self) -> None:
-        """Make the permanents that ``core.py`` put on the field. The block may
-        refer to one after it has left again."""
-        S = pointer(self.block)
+        """Make the permanents that ``core.py`` put on the field, even if they have
+        left again: the block may still refer to them."""
+        S, first = pointer(self.block), self.next_uid
+        for i in range(S[S_NGONE] - S[S_TAKEN]):
+            f = S_GONE + (S[S_TAKEN] + i) % GONE_MAX * F_SIZE
+            if S[f + F_UID] >= first:
+                card = self.cards[(S[f + F_CARD] & CARD) // COPY]
+                self.remember(S[f + F_UID], Permanent(card))
         for seat in range(2):
             for z in range(3):
                 p = S_PLAYERS + seat * P_SIZE
                 f = p + P_FIELD + z * ZONE
                 for _ in range(S[p + P_NFIELD + z]):
-                    if S[f + F_UID] >= self.next_uid:
+                    if S[f + F_UID] >= first:
                         card = self.cards[(S[f + F_CARD] & CARD) // COPY]
                         self.remember(S[f + F_UID], Permanent(card))
                     f += F_SIZE
@@ -437,11 +443,19 @@ class Bridge:
             S[S_CASTS + 2 * n + 1] = self.code(card)
             n += 1
         S[S_NCASTS] = n
-        S[S_PYTHON_EFFECTS] = (
-            len(game.turn_effects)
-            + len(game.delayed_break_watches)
-            + len(game.end_of_turn_effects)
-        )
+        if len(game.delayed_break_watches) > WATCHES_MAX:
+            raise NotFlat("Too many cards wait for others to break")
+        n, w = 0, S_WATCHES
+        for turn, target, seat, source, name in game.delayed_break_watches:
+            if turn != state.turn or name != source.card.code:
+                raise NotFlat("A card waits for another in an unusual way")
+            S[w], S[w + 1] = self.uid(target), seat
+            S[w + 2], S[w + 3] = self.uid(source), self.code(source.card)
+            w += WATCH_SIZE
+            n += 1
+        S[S_NWATCHES] = n
+        S[S_TURN_EFFECTS] = len(game.turn_effects)
+        S[S_END_EFFECTS] = len(game.end_of_turn_effects)
         S[S_OVERFLOW] = 0
         S[S_QUIET] = self.quiet
         rules = game.rules
@@ -479,6 +493,12 @@ class Bridge:
             ]
         if S[S_NNOTES] or B[S_NNOTES]:
             self.read_notes(S, B)
+        n = S[S_NWATCHES]
+        if n != B[S_NWATCHES] or not equal(S, B, S_WATCHES, n * WATCH_SIZE):
+            self.meet()
+            watches = game.delayed_break_watches = []
+            for i in range(n):
+                watches.append(self.watch(S, state, S_WATCHES + i * WATCH_SIZE))
         for i in range(S[S_NGONE] - S[S_TAKEN]):
             f = S_GONE + (S[S_TAKEN] + i) % GONE_MAX * F_SIZE
             self.read_permanent(S, self.permanents[S[f + F_UID]], f)
@@ -639,6 +659,12 @@ class Bridge:
                 turn,
                 self.printings,
             )
+
+    def watch(self, S, state: GameState, w) -> tuple:
+        """What ``Game.register_break_watch`` keeps."""
+        source: Permanent = self.permanents[S[w + 2]]
+        target = self.permanents[S[w]]
+        return state.turn, target, S[w + 1], source, source.card.code
 
     def read_dealt(self, S, B, state: GameState) -> None:
         """Who dealt damage to whom this turn. Usually there are more pairs than

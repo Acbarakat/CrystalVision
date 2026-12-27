@@ -32,6 +32,7 @@ MOVES = {
     SAYS_BACKUP_FOR_COST: "is put in the Break Zone to pay an ability cost",
     SAYS_LEAVES: "is discarded",
     SAYS_REMOVED_CARD: "is removed from the game",
+    SAYS_ENTERS: "is put onto the field",
     SAYS_BURST: "EX Burst resolves",
 }
 #: What happens to a Summon or an ability
@@ -53,7 +54,10 @@ VERBS = {
     SAYS_ACTIVATES: "activates",
     SAYS_FREEZES: "freezes",
     SAYS_DESTROYS: "breaks",
+    SAYS_NOT_BROKEN: "cannot break",
+    SAYS_NOT_DULLED: "cannot dull",
 }
+KINDS = {1 << FORWARD: "Forward", 1 << BACKUP: "Backup", 1 << MONSTER: "Monster"}
 COSTS = {
     PAID_DULL: "dull source",
     PAID_SOURCE: "put source in Break Zone",
@@ -130,6 +134,8 @@ def lines(block: array, printings: Printings, names: tuple[str, str]) -> list[st
             text = f"{code(cards, a)} {MOVES[what]}"
         elif what in WAITS:
             text = f"{waiting(printings, a, b, c)} {WAITS[what]}"
+        elif what == SAYS_NO_DAMAGE:
+            text = f"Damage to {names[a]} becomes 0"
         elif what == SAYS_DAMAGE:
             text = f"{names[a]} takes {b} damage ({c})"
         elif what == SAYS_WINS:
@@ -169,8 +175,16 @@ def about_effect(cards, what, by, a, b, c, members) -> str:
         text = EFFECTS[what]
     elif what == SAYS_FINDS:
         text = f"searches; chooses {card(cards, a)}"
+    elif what == SAYS_FROM_BREAK:
+        text = f"chooses {card(cards, a)} from the Break Zone"
+    elif what == SAYS_NONE_BROKEN:
+        kind = KINDS.get(a, "Character")
+        limit = f" of cost {b} or less" if b != -NONE else ""
+        text = f"no {kind}{limit} in Break Zone"
     elif what in VERBS:
         text = f"{VERBS[what]} {label(cards, a)}"
+        if what == SAYS_NOT_BROKEN or what == SAYS_NOT_DULLED:
+            text += " [protected]"
     elif what == SAYS_NOT_VALID:
         text = f"{label(cards, a)} is no longer a valid target"
     elif what == SAYS_DEALS:

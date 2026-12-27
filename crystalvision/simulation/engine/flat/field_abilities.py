@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import layout as at
-from .programs import CHARACTERS, KEYWORDS, Compiler, NoProgram, split
+from .programs import CHARACTERS, KEYWORDS, MOST, Compiler, NoProgram, split
 
 SCALES = {
     "backups": {"SP_ZONES": 2, "SP_SCOPE": 1},
@@ -19,6 +19,13 @@ SCALES = {
     "opponent_forwards": {"SP_ZONES": 1, "SP_SCOPE": 2},
 }
 KINDS = {"Forward": 1, "Backup": 2, "Monster": 4, "Summon": 8}
+UNDONE = {"choose": at.NOT_CHOSEN, "break": at.NOT_BROKEN, "dull": at.NOT_DULLED}
+CAUSES = {
+    "any": at.FROM_ANY,
+    "summon": at.FROM_SUMMON,
+    "ability": at.FROM_ABILITY,
+    "backup": at.FROM_BACKUP,
+}
 
 
 class FieldAbilities(Compiler):
@@ -193,6 +200,124 @@ class FieldAbilities(Compiler):
             found.append(row)
         return found
 
+    # Protection
+    def protections(self, info) -> int:
+        """Where the rows of ``unselectable_by`` and ``effect_protection`` start."""
+        rows = []
+        for key in ("unselectable_by", "effect_protection"):
+            for entry in info.script.spec(key) or ():
+                what = "choose" if key == "unselectable_by" else str(entry["effect"])
+                rows.append(self.protection(UNDONE[what], entry))
+        return self.linked(rows, at.U_SIZE, at.U_NEXT)
+
+    def protection(self, what: int, entry: dict) -> dict[int, int]:
+        name, kind = entry.get("target_name"), entry.get("target_type")
+        dull = at.NONE
+        if entry.get("if_active") or entry.get("if_dull"):
+            dull = int(bool(entry.get("if_dull")))
+        named = entry.get("control_name")
+        return {
+            at.U_WHAT: what,
+            at.U_ITSELF: int(not name and not kind),
+            at.U_NAME: self.table.name(str(name).strip().lower()) if name else at.NONE,
+            at.U_ZONES: KINDS[str(kind).capitalize()] if kind else CHARACTERS,
+            at.U_FROM: CAUSES[str(entry.get("kind") or "any")],
+            at.U_OPPONENT: int(bool(entry.get("opponent"))),
+            at.U_DULL: dull,
+            at.U_TURN: {"your_turn": 1, "opponent_turn": 2}.get(entry.get("during"), 0),
+            at.U_NAMES: self.names(split(named)),
+        }
+
+    # Damage
+    def damage(self, script) -> int:
+        """The first row about damage."""
+        rows = []
+        for key, make in DAMAGE.items():
+            given = script.spec(key)
+            if given is not None and given is not False:
+                rows += make(self, given)
+        return self.linked(rows, at.D_SIZE, at.D_NEXT)
+
+    def about_damage(self, what: int, whose: int = 0, **known) -> dict[int, int]:
+        row = {at.D_WHAT: what, at.D_WHOSE: whose, at.D_NAME: at.NONE}
+        row.update({at.D_KINDS: 15, at.D_COST: at.NONE})
+        row.update({getattr(at, f"D_{name}"): value for name, value in known.items()})
+        return row
+
+    def takes(self, given: list) -> list[dict[int, int]]:
+        """``damage_received``."""
+        rows = []
+        for entry in given:
+            known = {"DULL": int(bool(entry.get("while_dull")))}
+            if entry.get("job"):
+                known["JOB"] = self.names([str(entry["job"])])
+            if entry.get("name"):
+                known["NAME"] = self.table.name(str(entry["name"]).strip().lower())
+            if entry.get("dealer_type"):
+                known["DEALERS"] = KINDS[str(entry["dealer_type"]).capitalize()]
+            kinds = entry.get("kind")
+            if kinds:
+                kinds = [kinds] if isinstance(kinds, str) else kinds
+                known["KINDS"] = sum(1 << DEALT_BY[kind] for kind in set(kinds))
+            effect = str(entry.get("effect") or "zero")
+            if effect == "reduce":
+                known["AMOUNT"] = -int(entry.get("amount") or 0)
+            whose = COVERED[str(entry.get("target") or "self")]
+            rows.append(self.about_damage(TAKES[effect], whose, **known))
+        return rows
+
+    def takes_no_little(self, _given) -> list[dict[int, int]]:
+        """``prevent_damage_below_power``."""
+        return [self.about_damage(at.TAKES_NO_LITTLE, at.OF_FORWARDS)]
+
+    def changes(self, given: list) -> list[dict[int, int]]:
+        """``damage_modifiers``."""
+        rows = []
+        for entry in given:
+            known = {"AMOUNT": int(entry.get("amount") or 0)}
+            if entry.get("turn") is not None:
+                known["TURN"] = 1 if entry["turn"] == "mine" else 2
+            by = entry.get("from")
+            if by in ("effect", "battle"):
+                battle = 1 << at.BY_NOTHING
+                known["KINDS"] = battle if by == "battle" else 15 - battle
+            scopes = {"self": at.OF_ITSELF, "party": at.OF_PARTY, "all": at.OF_ALL}
+            whose = scopes[str(entry.get("scope") or "self")]
+            rows.append(self.about_damage(at.CHANGES, whose, **known))
+        return rows
+
+    def shields_party(self, _given) -> list[dict[int, int]]:
+        """``party_damage_zero``."""
+        return [self.about_damage(at.SHIELDS_PARTY)]
+
+    def deals_none(self, given: list) -> list[dict[int, int]]:
+        """``damage_dealt``."""
+        whom = {"forward": at.TO_FORWARD, "player": at.TO_PLAYER}
+        whom["any"] = at.TO_FORWARD | at.TO_PLAYER
+        rows = []
+        for entry in given:
+            if str(entry.get("effect") or "zero") == "zero":
+                to = whom.get(str(entry.get("to") or "any"), 0)
+                dull = int(bool(entry.get("while_dull")))
+                rows.append(self.about_damage(at.DEALS_NONE, to, DULL=dull))
+        return rows
+
+    def deals_times(self, given: list) -> list[dict[int, int]]:
+        """``damage_replacements``."""
+        rows = []
+        for entry in given:
+            known = {"AMOUNT": int(entry.get("multiplier") or 2)}
+            if entry.get("min_cost") is not None:
+                known["COST"] = int(entry["min_cost"])
+            rows.append(self.about_damage(at.DEALS_TIMES, **known))
+        return rows
+
+    def no_burst(self, given) -> list[dict[int, int]]:
+        """``suppress_ex_burst_damage``."""
+        most = None if given is True else given.get("max_cost")
+        cost = MOST if most is None else int(most)
+        return [self.about_damage(at.NO_BURST, COST=cost)]
+
     # Costs
     def cost(self, script, kinds: dict[str, Any]) -> int:
         """The first of the rows that ``kinds`` (script key -> what makes them) finds."""
@@ -302,6 +427,28 @@ class MissingIsNone(dict):
         return None
 
 
+TAKES = {"zero": at.TAKES_NONE, "halve": at.TAKES_HALF, "reduce": at.TAKES_LESS}
+COVERED = {
+    "self": at.OF_ITSELF,
+    "forwards": at.OF_FORWARDS,
+    "other_forwards": at.OF_OTHERS,
+    "characters": at.OF_ALL,
+}
+DEALT_BY = {
+    "battle": at.BY_NOTHING,
+    "summon": at.BY_SUMMON,
+    "ability": at.BY_ABILITY,
+    "special": at.BY_SPECIAL,
+}
+DAMAGE = {
+    "damage_received": FieldAbilities.takes,
+    "prevent_damage_below_power": FieldAbilities.takes_no_little,
+    "damage_modifiers": FieldAbilities.changes,
+    "party_damage_zero": FieldAbilities.shields_party,
+    "damage_dealt": FieldAbilities.deals_none,
+    "damage_replacements": FieldAbilities.deals_times,
+    "suppress_ex_burst_damage": FieldAbilities.no_burst,
+}
 #: In the order in which ``Game.card_payment_spec`` applies them
 OWN_COSTS = {
     "cost_reduction": FieldAbilities.reduction,

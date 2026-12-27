@@ -541,10 +541,9 @@ def usable(S, T, seat, p, z, i, j, f, q, cp, board):
     return 1
 
 
-def name_free(S, T, p, i):
-    """Whether the Character ``i`` in hand may enter next to those of its player:
-    no shared name (CR 7.7.3) and no second Light or Dark one."""
-    q = (S[p + P_HAND + i] & PRINTING) * Q_SIZE
+def name_free(S, T, p, q):
+    """Whether the Character whose printing is at ``q`` may enter next to those of a
+    player: no shared name (CR 7.7.3) and no second Light or Dark one."""
     flags = T[q + Q_FLAGS]
     two, allowed = 0, flags & LIGHT_DARK_EXEMPT
     for z in range(3):
@@ -585,7 +584,7 @@ def legal(S, T, out, cp, who):
                 S[p + P_NFIELD + BACKUP] >= S[S_MAX_BACKUPS]
             ):
                 continue
-            if not name_free(S, T, p, i):
+            if not name_free(S, T, p, q):
                 continue
         if flags & (OWN_COST | ODD_NEED) or mine & FIELD_COST or board & SUMMON_COST:
             cost = cost_of(S, T, p, i)
@@ -709,6 +708,18 @@ def put(S, count, cards, most, card):
     S[count] = n + 1
 
 
+def put_first(S, count, cards, most, card):
+    """The same at the start of the zone: the bottom of a deck."""
+    n = S[count]
+    if n >= most:
+        S[S_OVERFLOW] = 1
+        return
+    for i in range(n, 0, -1):
+        S[cards + i] = S[cards + i - 1]
+    S[cards] = card
+    S[count] = n + 1
+
+
 def take(S, count, cards, index):
     """Remove the card at ``index`` from a zone; it is no longer known."""
     card = S[cards + index] & CARD
@@ -739,6 +750,22 @@ def enter(S, T, p, card, flags):
     S[f + F_KEYWORDS] = S[f + F_ONCE] = 0
     S[p + P_NFIELD + z] = n + 1
     return f
+
+
+def fits_in(S, T, p, f):
+    """Whether nothing has to leave because the permanent at ``f`` has entered."""
+    if S[p + P_NFIELD + BACKUP] > S[S_MAX_BACKUPS]:
+        return False
+    if T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_LIGHT_DARK] < 0:
+        return True
+    for z in range(3):
+        for i in range(S[p + P_NFIELD + z]):
+            g = p + P_FIELD + z * ZONE + i * F_SIZE
+            if g == f:
+                continue
+            if T[(S[g + F_CARD] & PRINTING) * Q_SIZE + Q_LIGHT_DARK] >= 0:
+                return False
+    return True
 
 
 def last_known(S, uid):
@@ -955,33 +982,6 @@ def queue(S, T, f, seat, handler):
     S[S_NPENDING] = n + 1
 
 
-def depart(S, T, f, zone, says, broken, cause, causer):
-    """The permanent at ``f`` goes from the field to ``zone``, a text, and whatever
-    that triggers waits. ``cause``: how the effect that breaks it counts."""
-    if S[S_PYTHON_EFFECTS] or S[f + F_REMOVAL] == S[S_TURN]:
-        return LEFT_EFFECTS
-    side, z = side_of(f), zone_of(f)
-    p, card, uid = S_PLAYERS + side * P_SIZE, S[f + F_CARD] & CARD, S[f + F_UID]
-    leave(S, f)
-    if zone == TEXT_HAND:
-        put(S, p + P_NHAND, p + P_HAND, HAND_MAX, card)
-    elif zone == TEXT_BREAK_ZONE:
-        put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, card)
-        more = field_has(S, T, S_PLAYERS, Q_MORE)
-        if (more | field_has(S, T, S_PLAYERS + P_SIZE, Q_MORE)) & REMOVES_BROKEN:
-            return LEFT_FIELD_RULE
-    else:
-        put(S, p + P_NREMOVED, p + P_REMOVED, REMOVED_MAX, card)
-    say(S, says, card, 0, 0)
-    event(S, EVENT_LEAVES, side, uid, card)
-    S[S_EVENT + EV_ZONE] = zone
-    was = WAS_FORWARD if z == FORWARD else WAS_BACKUP if z == BACKUP else WAS_MONSTER
-    S[S_EVENT + EV_FLAGS] = was | BROKEN if broken else was
-    S[S_EVENT + EV_CAUSE] = cause
-    S[S_EVENT + EV_CAUSER] = causer
-    return collect(S, T)
-
-
 # ----------------------------------------------------------------------
 # Rule processes (CR 12.3)
 # ----------------------------------------------------------------------
@@ -1002,68 +1002,3 @@ def calm(S, T):
                     if own_power(S, T, f) <= (damage if damage > 0 else 0):
                         return False
     return True
-
-
-def processes(S, T, who):
-    """Break what has to break, until nothing does; then check for a loss."""
-    if is_over(S):
-        return DONE
-    a, b = S_PLAYERS, S_PLAYERS + P_SIZE
-    while True:
-        n = 0
-        board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
-        for p in (a, b):
-            for z in range(3):
-                for i in range(S[p + P_NFIELD + z]):
-                    f = p + P_FIELD + z * ZONE + i * F_SIZE
-                    damage = S[f + F_DAMAGE]
-                    if damage <= 0:
-                        if not is_forward(S, T, f):
-                            continue
-                        damage = 0
-                    # What a script adds never lowers it.
-                    if own_power(S, T, f) > damage:
-                        continue
-                    if S[f + F_UNBREAKABLE] == S[S_TURN]:
-                        continue
-                    power = power_of(S, T, f, board)
-                    if power > damage or power <= 0 and not is_forward(S, T, f):
-                        continue
-                    who[n] = S[f + F_UID]
-                    n += 1
-        if n == 0:
-            if board & BREAK_RULE and ask(S, ASK_BREAK_RULE, 0, 0):
-                return LEFT_FIELD_RULE
-            break
-        if n > 1 and watches_damaged(S, T, who, n):
-            return LEFT_TRIGGER
-        for i in range(n):
-            left = destroy(S, T, find(S, who[i]), BY_NOTHING, NONE)
-            if left:
-                return left
-    limit = S[S_DAMAGE_LIMIT]
-    if S[a + P_NDAMAGE] >= limit:
-        if S[b + P_NDAMAGE] >= limit:
-            S[S_DRAWN] = 1
-            S[S_PHASE] = END
-            say(S, SAYS_BOTH_LOSE, 0, 0, 0)
-        else:
-            win(S, 1)
-    elif S[b + P_NDAMAGE] >= limit:
-        win(S, 0)
-    return DONE
-
-
-def watches_damaged(S, T, who, n):
-    """Whether one of those that break together looks for the others after it has
-    left (``Game.rule_process_leavers``)."""
-    for i in range(n):
-        q = (S[find(S, who[i]) + F_CARD] & PRINTING) * Q_SIZE
-        if T[q + Q_ON + ON_DAMAGED_FORWARD_BREAK_ZONE_HANDLER]:
-            return True
-    return False
-
-
-def destroy(S, T, f, cause, causer):
-    """Break the permanent at ``f``: it goes to the Break Zone."""
-    return depart(S, T, f, TEXT_BREAK_ZONE, SAYS_BREAKS, True, cause, causer)

@@ -3,6 +3,7 @@
 # ruff: noqa: F405
 from .board import *  # noqa: F403
 from .core import *  # noqa: F403
+from .damage import *  # noqa: F403
 from .effects import *  # noqa: F403
 from .layout import *  # noqa: F403
 
@@ -89,54 +90,45 @@ def block(S, T, index, who):
     return DONE
 
 
-def hurt(S, T, target, amount, who, n, board):
-    """Battle damage to the Forward ``target`` from ``n`` permanents."""
-    f = find(S, target)
-    dealt = amount if amount > 0 and S[f + F_SHIELD] != S[S_TURN] else 0
+def strike(S, T, who, board):
+    """The attacking Forwards still there deal their damage to the blocker."""
+    n = by_attackers(S, who)
+    f, total = find(S, S[S_BLOCKER]), 0
+    for i in range(n):
+        total += power_of(S, T, find(S, who[i]), board)
+    dealt = becomes(S, T, f, total, BY_NOTHING)
+    if dealt < 0:
+        return dealt
     # The powers it names are those from before the damage.
     if n == 1:
-        say(S, SAYS_TAKES, S[f + F_CARD], dealt, amount)
+        say(S, SAYS_TAKES, S[f + F_CARD], dealt, total)
         say(S, SAYS_MEMBER, S[find(S, who[0]) + F_CARD], 0, 0)
     else:
-        say(S, SAYS_TAKES_PARTY, S[f + F_CARD], dealt, amount)
+        say(S, SAYS_TAKES_PARTY, S[f + F_CARD], dealt, total)
         for i in range(n):
             g = find(S, who[i])
             say(S, SAYS_MEMBER, S[g + F_CARD], power_of(S, T, g, board), 0)
-    if amount > 0 and not dealt:
-        S[f + F_SHIELD] = NONE
-    if not dealt:
-        return
-    S[f + F_DAMAGE] += dealt
-    for i in range(n):
-        k = S[S_NDEALT]
-        if k >= DEALT_MAX:
-            S[S_OVERFLOW] = 1
-            return
-        S[S_DEALT + 2 * k] = target
-        S[S_DEALT + 2 * k + 1] = who[i]
-        S[S_NDEALT] = k + 1
-
-
-def strike(S, T, who, board):
-    """The attacking Forwards still there deal their damage to the blocker."""
-    n = attackers(S, who)
-    total = 0
-    for i in range(n):
-        total += power_of(S, T, find(S, who[i]), board)
-    hurt(S, T, S[S_BLOCKER], total, who, n, board)
+    hurt(S, T, f, dealt)
+    return DONE
 
 
 def strike_back(S, T, who, board):
     """The blocker deals its damage to the first attacking Forward."""
     f = find(S, S[S_BLOCKER])
     if not f or not attackers(S, who):
-        return
-    target = who[0]
-    who[0] = S[S_BLOCKER]
-    hurt(S, T, target, power_of(S, T, f, board), who, 1, board)
+        return DONE
+    g, power = find(S, who[0]), power_of(S, T, f, board)
+    by_one(S, S[S_BLOCKER], S[f + F_CARD])
+    dealt = becomes(S, T, g, power, BY_NOTHING)
+    if dealt < 0:
+        return dealt
+    say(S, SAYS_TAKES, S[g + F_CARD], dealt, power)
+    say(S, SAYS_MEMBER, S[f + F_CARD], 0, 0)
+    hurt(S, T, g, dealt)
+    return DONE
 
 
-def battle(S, T, who):
+def battle(S, T, R, who):
     """Battle damage between the attacking Forwards and the blocker."""
     n = attackers(S, who)
     if n == 0:
@@ -146,94 +138,38 @@ def battle(S, T, who):
         return DONE
     a, b = S_PLAYERS, S_PLAYERS + P_SIZE
     board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
-    # A member of the party that has left still protects the others (1-165C).
-    if board & DAMAGE_RULE or S[S_PYTHON_EFFECTS] or n < S[S_NPARTY]:
-        return LEFT_DAMAGE_RULE
-    if (field_flags(S, a) | field_flags(S, b)) & RARE:
-        return LEFT_RARE
     attack_first = 1
     for i in range(n):
         attack_first &= has_keyword(S, T, find(S, who[i]), FIRST_STRIKE, board)
     block_first = has_keyword(S, T, find(S, S[S_BLOCKER]), FIRST_STRIKE, board)
-    if attack_first == block_first:
-        strike(S, T, who, board)
-        strike_back(S, T, who, board)
-        return DONE
-    if attack_first:
-        strike(S, T, who, board)
+    if attack_first >= block_first:
+        left = strike(S, T, who, board)
     else:
-        strike_back(S, T, who, board)
-    left = processes(S, T, who)
-    if left or is_over(S):
+        left = strike_back(S, T, who, board)
+    if left:
         return left
-    if attack_first:
-        strike_back(S, T, who, board)
-    elif attackers(S, who) and find(S, S[S_BLOCKER]):
-        strike(S, T, who, board)
-    elif attackers(S, who):
-        return LEFT_LIMIT
-    return DONE
-
-
-def burst(S, T, R, seat, card):
-    """The EX Burst of a card that ``seat`` took as damage, if they use it."""
-    q, how = (card & PRINTING) * Q_SIZE, S[S_SELECTS + seat]
-    if how == OTHERWISE:
-        return LEFT_EX_BURST
-    if how == DRAWS_LOTS and not ask_engine(ASK_COIN, 0, 0):
+    if attack_first != block_first:
+        left = processes(S, T, R, who)
+        if left or is_over(S):
+            return left
+        board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
+    if attack_first >= block_first:
+        return strike_back(S, T, who, board)
+    if not attackers(S, who):
         return DONE
-    if how == AIMS and only_hurts_itself(S, T, card, seat):
-        return DONE
-    summon = T[q + Q_KIND] == SUMMON
-    handler = T[q + Q_ON + (ON_PLAY_HANDLER if summon else ON_EX_BURST_HANDLER)]
-    if not handler:
-        return DONE
-    if not T[handler + H_PROGRAM]:
-        return LEFT_SCRIPT
-    r = open_frame(R)
-    if not r:
-        return LEFT_LIMIT
-    R[r + E_KIND] = IS_SUMMON if summon else IS_ABILITY
-    R[r + E_SEAT] = seat
-    R[r + E_CARD] = card
-    R[r + E_UID] = NONE
-    R[r + E_HANDLER] = handler
-    say(S, SAYS_BURST, card, 0, 0)
-    left = perform(S, T, R)
-    close_frame(R)
-    return left
+    return strike(S, T, who, board) if find(S, S[S_BLOCKER]) else LEFT_LIMIT
 
 
 def hit_player(S, T, R, who):
     """An unblocked attack: one point of damage to the defending player."""
-    n = attackers(S, who)
+    n = by_attackers(S, who)
     if n == 0:
         return DONE
     seat = 1 - S[S_TURN_PLAYER]
-    p, o = S_PLAYERS + seat * P_SIZE, S_PLAYERS + (1 - seat) * P_SIZE
     say(S, SAYS_UNBLOCKED, seat, 0, 0)
-    board = field_has(S, T, p, Q_FLAGS) | field_has(S, T, o, Q_FLAGS)
-    if board & (DAMAGE_RULE | BREAK_RULE):
-        return LEFT_DAMAGE_RULE
-    if S[p + P_NDECK] == 0:
-        win(S, 1 - seat)
-        return DONE
-    card = take(S, p + P_NDECK, p + P_DECK, S[p + P_NDECK] - 1)
-    put(S, p + P_NDAMAGE, p + P_DAMAGE, DAMAGE_MAX, card)
-    damage = S[p + P_NDAMAGE]
-    if T[(card & PRINTING) * Q_SIZE + Q_FLAGS] & EX_BURST and (
-        damage < S[S_DAMAGE_LIMIT] or S[S_EX_AT_LIMIT]
-    ):
-        left = burst(S, T, R, seat, card)
-        if left:
-            return left
-    event(S, EVENT_DAMAGED, seat, NONE, 0)
-    left = collect(S, T)
-    if left:
-        return left
-    say(S, SAYS_DAMAGE, seat, 1, S[p + P_NDAMAGE])
-    if S[p + P_NDAMAGE] >= S[S_DAMAGE_LIMIT]:
-        win(S, 1 - seat)
+    dealt = damage_player(S, T, R, seat, 1)
+    if dealt <= 0:
+        return dealt
     for i in range(n):
         f = find(S, who[i])
         if f:
@@ -265,7 +201,7 @@ def end_turn(S, T):
     """The End Phase up to the discard to the hand limit."""
     S[S_PHASE] = END
     seat = S[S_TURN_PLAYER]
-    if S[S_PYTHON_EFFECTS]:
+    if S[S_END_EFFECTS]:
         return LEFT_EFFECTS
     over = S[S_PLAYERS + seat * P_SIZE + P_NHAND] - S[S_HAND_LIMIT]
     if over > 0:
@@ -292,7 +228,7 @@ def discard(S, T, cards):
 
 def clean_up(S, T):
     """What lasts until the end of the turn ends (9.5.1.3); the next begins."""
-    if S[S_PYTHON_EFFECTS]:
+    if S[S_TURN_EFFECTS]:
         return LEFT_EFFECTS
     turn = S[S_TURN]
     for p in (S_PLAYERS, S_PLAYERS + P_SIZE):
@@ -314,7 +250,7 @@ def clean_up(S, T):
                     S[f + F_OVERRIDE] = S[f + F_OVERRIDE_UNTIL] = NONE
                 if S[f + F_SUPPRESSED] == turn:
                     S[f + F_SUPPRESSED] = NONE
-    S[S_NCASTS] = S[S_NDEALT] = S[S_NNOTES] = 0
+    S[S_NCASTS] = S[S_NDEALT] = S[S_NWATCHES] = S[S_NNOTES] = 0
     S[S_PHASE] = END
     if turn >= S[S_MAX_TURNS]:
         S[S_DRAWN] = 1
@@ -394,7 +330,7 @@ def end_step(S, T, R, who):
             end_combat(S)
     elif step == BLOCK_RESPONSE:
         if S[S_BLOCKER] != NONE:
-            left = battle(S, T, who)
+            left = battle(S, T, R, who)
         else:
             left = hit_player(S, T, R, who)
         S[S_STEP] = DAMAGE_RESOLUTION
@@ -531,7 +467,7 @@ def activate(S, D, T, R, code, out):
     if out[PAY_SACRIFICE] != NONE:
         g = p + P_FIELD + ZONE + out[PAY_SACRIFICE] * F_SIZE
         left = depart(
-            S, T, g, TEXT_BREAK_ZONE, SAYS_BACKUP_FOR_COST, False, BY_NOTHING, NONE
+            S, T, R, g, TEXT_BREAK_ZONE, SAYS_BACKUP_FOR_COST, False, BY_NOTHING, NONE
         )
     f = find(S, uid)
     if left or not f:
@@ -541,10 +477,10 @@ def activate(S, D, T, R, code, out):
     if flags & ONCE:
         S[f + F_USED] = S[S_TURN]
     if flags & SPENDS_SOURCE:
-        left = depart(S, T, f, TEXT_BREAK_ZONE, SAYS_LEAVES, False, BY_NOTHING, NONE)
+        left = depart(S, T, R, f, TEXT_BREAK_ZONE, SAYS_LEAVES, False, BY_NOTHING, NONE)
     elif flags & REMOVES_SOURCE:
         zone = TEXT_REMOVED_FROM_GAME
-        left = depart(S, T, f, zone, SAYS_REMOVED_CARD, False, BY_NOTHING, NONE)
+        left = depart(S, T, R, f, zone, SAYS_REMOVED_CARD, False, BY_NOTHING, NONE)
     if left:
         return left
     r = open_frame(R)
@@ -586,17 +522,8 @@ def play_card(S, D, T, R, seat, code, cards):
     f = enter(S, T, p, card, DULL if kind == BACKUP else 0)
     if not f:
         return LEFT_OVERFLOW
-    if S[p + P_NFIELD + BACKUP] > S[S_MAX_BACKUPS]:
+    if not fits_in(S, T, p, f):
         return LEFT_LIMIT
-    if T[q + Q_LIGHT_DARK] >= 0:
-        for z in range(3):
-            for i in range(S[p + P_NFIELD + z]):
-                g = p + P_FIELD + z * ZONE + i * F_SIZE
-                if (
-                    g != f
-                    and T[(S[g + F_CARD] & PRINTING) * Q_SIZE + Q_LIGHT_DARK] >= 0
-                ):
-                    return LEFT_LIMIT
     event(S, EVENT_ENTERS, S[S_TURN_PLAYER], S[f + F_UID], card)
     S[S_EVENT + EV_CAUSER] = seat
     S[S_EVENT + EV_ZONE] = TEXT_HAND

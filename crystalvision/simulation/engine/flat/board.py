@@ -376,6 +376,54 @@ def has_keyword(S, T, f, keyword, board):
 
 
 # ----------------------------------------------------------------------
+# Protection
+# ----------------------------------------------------------------------
+def protected(S, T, f, what, by, seat):
+    """Whether field abilities keep a Summon or ability of ``seat`` from doing
+    ``what`` (``NOT_``) to the permanent at ``f`` (``Game.is_protected_from``). ``by``:
+    ``FROM_SUMMON``, ``FROM_BACKUP`` for one of a Backup, else ``FROM_ABILITY``."""
+    holder = side_of(f)
+    p = S_PLAYERS + holder * P_SIZE
+    for z in range(3):
+        for i in range(S[p + P_NFIELD + z]):
+            source = p + P_FIELD + z * ZONE + i * F_SIZE
+            u = T[(S[source + F_CARD] & PRINTING) * Q_SIZE + Q_PROTECTS]
+            if S[source + F_SUPPRESSED] == S[S_TURN]:
+                continue
+            while u:
+                if T[u + U_WHAT] == what and (seat != holder or not T[u + U_OPPONENT]):
+                    if covers(S, T, u, f, source, by):
+                        return True
+                u = T[u + U_NEXT]
+    return False
+
+
+def covers(S, T, u, f, source, by):
+    """Whether the row ``u`` of the permanent at ``source`` is about the one at ``f``
+    now, and about what does something to it."""
+    if T[u + U_ITSELF] and f != source:
+        return False
+    if T[u + U_NAME] != NONE and not has_name(
+        T, (S[f + F_CARD] & PRINTING) * Q_SIZE, T[u + U_NAME]
+    ):
+        return False
+    if not T[u + U_ZONES] >> zone_of(f) & 1:
+        return False
+    if T[u + U_FROM] == FROM_SUMMON and by != FROM_SUMMON:
+        return False
+    if T[u + U_FROM] == FROM_ABILITY and by == FROM_SUMMON:
+        return False
+    if T[u + U_FROM] == FROM_BACKUP and by != FROM_BACKUP:
+        return False
+    if T[u + U_DULL] != NONE and T[u + U_DULL] != (S[f + F_FLAGS] & DULL != 0):
+        return False
+    p, turn = S_PLAYERS + side_of(f) * P_SIZE, T[u + U_TURN]
+    if turn and (turn == 1) != (side_of(f) == S[S_TURN_PLAYER]):
+        return False
+    return not T[u + U_NAMES] or controls(S, T, p, T[u + U_NAMES])
+
+
+# ----------------------------------------------------------------------
 # Costs
 # ----------------------------------------------------------------------
 def less(total, amount, floor):

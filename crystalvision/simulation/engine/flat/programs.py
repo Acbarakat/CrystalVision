@@ -87,6 +87,9 @@ CONTEXT: dict[str, tuple] = {
     "deal_damage_opponent_forwards": (at.V_SWEEP, ("number",), "nothing", True),
     "discard_card": (at.V_MAY_DISCARD, (), "truth", True),
     "discard_card_mandatory": (at.V_DISCARD, (), "truth", True),
+    "damage_controller": (at.V_DAMAGE_ME, ("number",), "nothing", True),
+    "mark_delayed_break": (at.V_WATCH, ("target",), "nothing", True),
+    "put_top_card_on_bottom": (at.V_TOP_TO_BOTTOM, (), "nothing", True),
     "discard_from_hand": (
         at.V_DISCARD_FROM,
         (("hands", 2), ("number", 1)),
@@ -601,6 +604,20 @@ class Compiler:
             raise NoProgram("A choice in the Break Zone")
         only = arguments[0][1] == "Character"
         return self.node(at.V_RETURN_CARD, only), "truth"
+
+    def ctx_play_from_break_zone(self, arguments, scope) -> tuple[int, str]:
+        kind, limit, dull = [
+            self.written(value) for value in (*arguments, *3 * (("nil",),))
+        ][:3]
+        if kind not in (None, "Character", "Forward", "Backup", "Monster"):
+            raise NoProgram(f"Play a {kind}")
+        kinds = (
+            CHARACTERS if kind == "Character" else 1 << CARD_KINDS[kind or "Forward"]
+        )
+        most = MOST if limit is None else int(limit)
+        self.acts = True
+        how = kinds | at.PLAYED_DULL if dull else kinds
+        return self.node(at.V_PLAY_BROKEN, how, most), "target"
 
     # Searches
     def ctx_search_card_name(self, arguments, scope) -> tuple[int, str]:

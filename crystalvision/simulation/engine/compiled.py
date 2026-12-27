@@ -68,6 +68,7 @@ MODULES = (
 NUMERIC = (
     "engine.flat.board",
     "engine.flat.core",
+    "engine.flat.damage",
     "engine.flat.effects",
     "engine.flat.turns",
 )

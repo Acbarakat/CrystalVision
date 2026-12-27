@@ -1,5 +1,6 @@
-"""The C side of the rules on a block (``compiled.NUMERIC``: ``core.py``, ``effects.py``
-and ``turns.py``) and of the names in ``schema.py`` (build time only)."""
+"""The C side of the rules on a block (``compiled.NUMERIC``: ``board.py``,
+``core.py``, ``damage.py``, ``effects.py`` and ``turns.py``) and of the names in ``schema.py`` (build time only).
+"""
 
 from __future__ import annotations
 

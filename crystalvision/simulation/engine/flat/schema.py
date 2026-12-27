@@ -17,6 +17,8 @@ DAMAGE_MAX = 16
 REMOVED_MAX = 100
 FIELD_MAX = 16  # rows of Forwards, of Backups and of Monsters
 DEALT_MAX = 64
+WATCHES_MAX, WATCH_SIZE = 8, 4
+STEPS_MAX = 8  # that change one damage
 LOG_MAX = 128
 CP_MAX = 32  # of one payment
 PRINTINGS_MAX = 1 << 13
@@ -211,7 +213,10 @@ def layout() -> dict[str, int]:
         "DISCARDING",  # the turn player has to discard to the hand limit
         "WINNER",
         "DRAWN",
-        "PYTHON_EFFECTS",  # effects that only the engine's Python lists hold
+        # Effects that only the engine's Python lists hold: for the rest of the turn, and
+        # what happens at its end
+        "TURN_EFFECTS",
+        "END_EFFECTS",
         "NEXT_UID",
         "NEXT_SERIAL",
         "OVERFLOW",
@@ -230,6 +235,7 @@ def layout() -> dict[str, int]:
         "NPENDING",
         "NCASTS",
         "NDEALT",
+        "NWATCHES",
         "NNOTES",
         "NGONE",
         "TAKEN",  # as many of those that are gone were taken over
@@ -238,12 +244,19 @@ def layout() -> dict[str, int]:
         ("PENDING", PENDING_MAX * waiting["E_SIZE"]),
         ("CASTS", 2 * CASTS_MAX),  # Summons cast this turn: seat and card
         ("DEALT", 2 * DEALT_MAX),  # who took damage this turn, and from whom: uids
+        # What happens if a permanent breaks this turn: its uid, the seat, and the
+        # uid and card of the one that says it
+        ("WATCHES", WATCHES_MAX * WATCH_SIZE),
         # What the objects of the game do not know yet: notes, permanents as they left
         # the field (the last GONE_MAX, in turns) and log entries
         ("NOTES", NOTES_MAX * note["NOTE_SIZE"]),
         ("GONE", GONE_MAX * permanent["F_SIZE"]),
         ("LOG", LOG_MAX * entry["L_SIZE"]),
         ("EVENT", event["EV_SIZE"]),  # what is happening, while it is
+        "NDEALERS",  # who deals the next damage: uid and card of each
+        ("DEALERS", 2 * FIELD_MAX),
+        "NSTEPS",  # and what changes it
+        ("STEPS", 2 * STEPS_MAX),
         ("PLAYERS", 2 * player["P_SIZE"]),
     )
     ability = _fields(
@@ -313,6 +326,35 @@ def layout() -> dict[str, int]:
         "MAX",
         "NEXT",
     )
+    # What Summons and abilities may not do to a card
+    protection = _fields(
+        "U_",
+        "WHAT",  # NOT_...
+        "ITSELF",  # whether it is only about the card with the ability
+        "NAME",  # NONE: any
+        "ZONES",  # as bits
+        "FROM",  # FROM_...: by what
+        "OPPONENT",  # only by the opponent's
+        "DULL",  # 1 while the card is dull, 0 while it is not, NONE any time
+        "TURN",  # 1 in its controller's turn, 2 in the opponent's, 0 in any
+        "NAMES",  # while its controller has one of these; 0 for no matter
+        "NEXT",
+    )
+    # What changes damage
+    damage = _fields(
+        "D_",
+        "WHAT",  # TAKES_..., SHIELDS_PARTY, DEALS_... and so on
+        "AMOUNT",
+        "WHOSE",  # OF_...: damage to which cards, or TO_...: to whom, as bits
+        "JOB",  # the damaged card has it: where names are, 0 for any
+        "NAME",  # NONE: any
+        "DULL",  # only while the damaged card is, or the dealer with DEALS_NONE
+        "DEALERS",  # what the dealer is, as bits, 0 for no matter
+        "KINDS",  # BY_... as bits; BY_NOTHING is battle damage
+        "TURN",  # as C_TURN
+        "COST",  # of the damaged card, at least; of the EX Burst card, at most
+        "NEXT",
+    )
     # A rule about what cards cost
     cost = _fields(
         "K_",
@@ -357,6 +399,8 @@ def layout() -> dict[str, int]:
         "POWERS",  # what it adds to power: the first G_...; NONE: only the engine knows
         "KEYWORDS",  # the keywords it has itself under conditions, in the same way
         "GRANTS",  # those it gives others
+        "PROTECTS",  # U_...: what it protects, itself or others
+        "DAMAGE",  # D_...: what it changes about damage
         "OWN_COST",  # rules for its own cost: K_...
         "COSTS",  # those for others
         "NNAMES",
@@ -369,14 +413,16 @@ def layout() -> dict[str, int]:
         "SAYS_TURN SAYS_PLAYS SAYS_ATTACKS SAYS_PARTY SAYS_NO_BLOCK SAYS_BLOCKS "
         "SAYS_UNBLOCKED SAYS_BLOCKER_GONE SAYS_TAKES SAYS_TAKES_PARTY SAYS_MEMBER "
         "SAYS_BREAKS SAYS_DAMAGE SAYS_WINS SAYS_BOTH_LOSE SAYS_MUST_DISCARD "
-        "SAYS_DISCARDS SAYS_TURN_LIMIT SAYS_ATTACK_ENDS SAYS_ATTACK_GONE "
+        "SAYS_DISCARDS SAYS_TURN_LIMIT SAYS_NO_DAMAGE SAYS_ATTACK_ENDS "
+        "SAYS_ATTACK_GONE "
         "SAYS_NOT_LEGAL "
         # About a Summon or ability
         "SAYS_ON_STACK SAYS_RESOLVES SAYS_REMOVED SAYS_CHOOSES SAYS_NO_TARGET "
         "SAYS_NONE_CHOSEN SAYS_NOT_VALID SAYS_CANCELLED SAYS_STOPPED SAYS_BURST "
         # What an effect does; the names of L_CARD and L_BY come first
         "SAYS_DEALS SAYS_GIVES SAYS_SETS SAYS_DULLS SAYS_ACTIVATES SAYS_FREEZES "
-        "SAYS_DESTROYS SAYS_GRANTS SAYS_FINDS SAYS_FINDS_NONE "
+        "SAYS_DESTROYS SAYS_NOT_BROKEN SAYS_NOT_DULLED SAYS_GRANTS SAYS_FINDS "
+        "SAYS_FINDS_NONE SAYS_FROM_BREAK SAYS_NONE_BROKEN SAYS_ENTERS "
         "SAYS_RETURNS SAYS_TO_HAND SAYS_FROM_HAND SAYS_DRAWS SAYS_CANNOT_DRAW "
         "SAYS_USES SAYS_PAID SAYS_FOR_COST SAYS_BACKUP_FOR_COST SAYS_LEAVES "
         "SAYS_REMOVED_CARD"
@@ -395,8 +441,8 @@ def layout() -> dict[str, int]:
         "V_HAS_ELEMENT V_SAME V_CHOOSE V_CHOOSE_SOME "
         # What changes the game follows
         "V_ACTS V_DRAW V_ACTIVATE_BACKUPS V_SWEEP V_MAY_DISCARD V_DISCARD "
-        "V_DISCARD_FROM V_MAY V_ONCE V_SEARCH V_RETURN_CARD V_DAMAGE V_GAIN_POWER "
-        "V_SET_POWER V_SUPPRESS V_UNBREAKABLE V_SHIELD V_DULL V_ACTIVATE V_FREEZE "
+        "V_DISCARD_FROM V_DAMAGE_ME V_WATCH V_TOP_TO_BOTTOM V_PLAY_BROKEN V_MAY V_ONCE "
+        "V_SEARCH V_RETURN_CARD V_DAMAGE V_GAIN_POWER V_SET_POWER V_SUPPRESS V_UNBREAKABLE V_SHIELD V_DULL V_ACTIVATE V_FREEZE "
         "V_DESTROY V_RETURN V_GRANT"
     )
     kinds = _numbered(
@@ -454,7 +500,7 @@ def layout() -> dict[str, int]:
         ),
         # More of them, about the effects of cards
         _bits(
-            "FORCE_TARGET UNSELECTABLE PROTECTS UNRETURNABLE REMOVES_BROKEN "
+            "FORCE_TARGET UNRETURNABLE REMOVES_BROKEN "
             "OWN_SUMMONS EVERY_ATTACK EVERY_LEAVE ENTER_FILTER ALL_JOBS JOB_RULE"
         ),
         # Keywords until the end of the turn; HASTE, BRAVE and FIRST_STRIKE are as
@@ -493,6 +539,17 @@ def layout() -> dict[str, int]:
             "COSTS_ONLY COSTS_PLAY COSTS_CHARACTER COSTS_SUMMON COSTS_SUMMON_MORE",
             1,
         ),
+        # Damage. The first four are up to the controller of the card that takes it.
+        _numbered(
+            "TAKES_NONE TAKES_HALF TAKES_LESS TAKES_NO_LITTLE CHANGES SHIELDS_PARTY "
+            "DEALS_NONE DEALS_TIMES NO_BURST",
+            1,
+        ),
+        _numbered("OF_ITSELF OF_FORWARDS OF_OTHERS OF_PARTY OF_ALL"),
+        {"TO_FORWARD": 1, "TO_PLAYER": 2},
+        {"PLAYED_DULL": 8},  # after the kinds of Character
+        _numbered("NOT_CHOSEN NOT_BROKEN NOT_DULLED"),
+        _numbered("FROM_ANY FROM_SUMMON FROM_ABILITY FROM_BACKUP"),
         # How the damage of an effect counts
         _numbered("BY_NOTHING BY_SUMMON BY_ABILITY BY_SPECIAL"),
         # A pick: how many targets, and flags
@@ -548,6 +605,8 @@ def layout() -> dict[str, int]:
         spec,
         grant,
         condition,
+        protection,
+        damage,
         cost,
         printing,
         {
@@ -571,6 +630,9 @@ def layout() -> dict[str, int]:
             "REMOVED_MAX": REMOVED_MAX,
             "FIELD_MAX": FIELD_MAX,
             "DEALT_MAX": DEALT_MAX,
+            "WATCHES_MAX": WATCHES_MAX,
+            "WATCH_SIZE": WATCH_SIZE,
+            "STEPS_MAX": STEPS_MAX,
             "LOG_MAX": LOG_MAX,
             "CP_MAX": CP_MAX,
             "PRINTINGS_MAX": PRINTINGS_MAX,

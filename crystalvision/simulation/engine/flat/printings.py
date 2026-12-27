@@ -76,10 +76,10 @@ KEYS = {
     "damage_modifiers": at.DAMAGE_RULE,
     "damage_received": at.DAMAGE_RULE,
     "damage_replacements": at.DAMAGE_RULE,
-    "effect_protection": 0,  # targets only, as the next ones marked so
+    "effect_protection": 0,  # rows, as "unselectable_by"
     "enters_undulled": at.ENTRY_RULE,
     "entry_dulls_other_forwards": at.ENTRY_RULE,
-    "force_target": 0,  # targets
+    "force_target": 0,  # targets only, as the next ones marked so
     "forwards_lose_keywords": at.KEYWORD_RULE,
     "gained_elements": 0,  # in the Elements
     "global_attack": 0,  # in the events, as the next two
@@ -113,7 +113,7 @@ KEYS = {
     "summon_cost_reduction": at.FIELD_COST,
     "suppress_ex_burst_damage": at.DAMAGE_RULE,
     "unreturnable_by_opponent": 0,  # targets
-    "unselectable_by": 0,  # targets
+    "unselectable_by": 0,
 }
 #: Handlers of a script -> events of the printing. 0: nothing that happens to others
 #: starts them.
@@ -147,14 +147,12 @@ EVENTS = {
 MORE_KEYS = {
     "all_jobs": at.ALL_JOBS,
     "character_enter_filter": at.ENTER_FILTER,
-    "effect_protection": at.PROTECTS,
     "force_target": at.FORCE_TARGET,
     "global_attack": at.EVERY_ATTACK,
     "global_leave": at.EVERY_LEAVE,
     "jobs_of_my_forwards": at.JOB_RULE,
     "replace_break_zone_with_removal": at.REMOVES_BROKEN,
     "unreturnable_by_opponent": at.UNRETURNABLE,
-    "unselectable_by": at.UNSELECTABLE,
 }
 WIDER_EVENTS = {
     "global_attack": at.ON_ANY_ATTACK,
@@ -462,6 +460,8 @@ class Printings:
             row[at.Q_POWERS] = always.rows(always.powers, info)
             row[at.Q_KEYWORDS] = always.rows(always.keywords, info)
             row[at.Q_GRANTS] = always.rows(always.grants, info)
+            row[at.Q_PROTECTS] = always.protections(info)
+            row[at.Q_DAMAGE] = always.damage(script)
             row[at.Q_OWN_COST] = always.own_cost(script)
             row[at.Q_COSTS] = always.costs(script)
             if script.value("summon_cast_scope") == "mine":

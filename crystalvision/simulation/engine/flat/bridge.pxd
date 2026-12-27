@@ -49,7 +49,7 @@ cdef class Bridge:
     cpdef int code(self, Card card) except -1
     cpdef int uid(self, Permanent permanent) except? -1
     cdef int remember(self, int uid, Permanent permanent) except -1
-    @cython.locals(S=cython.p_int, seat=int, z=int, p=int, f=int, _=int)
+    @cython.locals(S=cython.p_int, first=int, i=int, seat=int, z=int, p=int, f=int, _=int)
     cpdef object meet(self)
     cpdef object renew_printings(self)
     @cython.locals(known=int, permanent=Permanent, S=cython.p_int)
@@ -64,9 +64,9 @@ cdef class Bridge:
     cdef int write_permanent(self, int* S, Permanent permanent, int f, object turn) except -1
     @cython.locals(permanent=Permanent, n=int, seat=int, z=int, p=int, f=int, _=int)
     cdef int write_references(self, int* S, GameState state) except -1
-    @cython.locals(rules=GameRules, passed=int, intent=tuple, n=int, card=Card)
+    @cython.locals(rules=GameRules, passed=int, intent=tuple, n=int, w=int, card=Card)
     cdef int write_numbers(self, int* S, GameState state, Game game) except -1
-    @cython.locals(state=GameState, player=PlayerState, S=cython.p_int, B=cython.p_int, seat=int, p=int, w=int, z=int, f=int, n=int, i=int)
+    @cython.locals(state=GameState, player=PlayerState, S=cython.p_int, B=cython.p_int, seat=int, p=int, w=int, z=int, f=int, n=int, i=int, watches=list)
     cpdef object read(self, Game game)
     @cython.locals(permanent=Permanent, n=int, _=int, rows=list)
     cdef bint read_field(self, int* S, int* B, object zone, int count, int f) except -1
@@ -76,6 +76,8 @@ cdef class Bridge:
     cdef int read_permanent(self, int* S, Permanent permanent, int f) except -1
     @cython.locals(n=int, first=int, turn=int, i=int, f=int, permanent=Permanent, lists=tuple)
     cdef object read_notes(self, int* S, int* B)
+    @cython.locals(source=Permanent)
+    cdef tuple watch(self, int* S, GameState state, int w)
     @cython.locals(permanent=Permanent, dealer=Permanent, n=int, first=int, i=int)
     cdef object read_dealt(self, int* S, int* B, GameState state)
     @cython.locals(kind=int, passed=int, n=int, i=int)

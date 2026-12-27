@@ -16,6 +16,7 @@ from .arrays import copy_block
 from .asking import ask as ask_engine
 from .board import *  # noqa: F403
 from .core import *  # noqa: F403
+from .damage import *  # noqa: F403
 from .layout import *  # noqa: F403
 
 
@@ -71,7 +72,7 @@ def settle(S, D, T, R, who):
     """Rule processes, then the auto-abilities that wait go on the stack, until
     neither has anything left (``Game._settle_triggers``)."""
     while not S[S_OVERFLOW]:
-        left = processes(S, T, who)
+        left = processes(S, T, R, who)
         if left or is_over(S):
             return left
         board = field_has(S, T, S_PLAYERS, Q_FLAGS)
@@ -375,18 +376,33 @@ def fits(S, T, R, f, spec):
 def may_choose(S, T, R, f):
     """``not Game.is_protected_from(permanent, "choose", ...)``."""
     r = R[0]
-    holder = side_of(f)
-    if S[f + F_FLAGS] & (RARE | MINOR) or (
-        field_has(S, T, S_PLAYERS + holder * P_SIZE, Q_MORE) & UNSELECTABLE
-    ):
+    if S[f + F_FLAGS] & (RARE | MINOR):
         stop(R, LEFT_PROTECTED)
         return False
     keywords = S[f + F_KEYWORDS]
     if keywords & UNCHOSEN:
         return False
-    if keywords & UNCHOSEN_BY_OPPONENT and holder != R[r + E_SEAT]:
+    if keywords & UNCHOSEN_BY_OPPONENT and side_of(f) != R[r + E_SEAT]:
         return False
-    return not keywords & UNCHOSEN_BY_SUMMONS or R[r + E_KIND] != IS_SUMMON
+    if keywords & UNCHOSEN_BY_SUMMONS and R[r + E_KIND] == IS_SUMMON:
+        return False
+    return not kept_from(S, T, R, f, NOT_CHOSEN)
+
+
+def kept_from(S, T, R, f, what):
+    """Whether field abilities keep the effect from doing this to a permanent."""
+    r = R[0]
+    by, uid = FROM_ABILITY, R[r + E_UID]
+    if R[r + E_KIND] == IS_SUMMON:
+        by = FROM_SUMMON
+    elif uid != NONE and T[(R[r + E_CARD] & PRINTING) * Q_SIZE + Q_KIND] == BACKUP:
+        g = find(S, uid)
+        if not g:
+            g = last_known(S, uid)
+        # A Backup that is a Forward for now is not one.
+        if not g or not S[g + F_FLAGS] & TEMPORARY_FORWARD:
+            by = FROM_BACKUP
+    return protected(S, T, f, what, by, R[r + E_SEAT])
 
 
 def candidates(S, T, R, spec, free):
@@ -741,45 +757,57 @@ def return_card(S, T, seat, only_characters):
     return 0
 
 
+def play_broken(S, T, R, how, most):
+    """Put a Character of the Break Zone that costs at most ``most`` onto the field: the
+    first that may enter. Returns its uid. ``how``: the kinds, ``PLAYED_DULL``."""
+    r = R[0]
+    seat, by = R[r + E_SEAT], R[r + E_CARD]
+    p, card = S_PLAYERS + seat * P_SIZE, NONE
+    for i in range(S[p + P_NBREAK]):
+        q = (S[p + P_BREAK + i] & PRINTING) * Q_SIZE
+        if T[q + Q_KIND] == SUMMON or not how >> T[q + Q_KIND] & 1:
+            continue
+        if T[q + Q_PRICE] <= most and name_free(S, T, p, q):
+            card = take(S, p + P_NBREAK, p + P_BREAK, i)
+            break
+    if card == NONE:
+        tell(S, SAYS_NONE_BROKEN, by, how & ~PLAYED_DULL, most, 0)
+        return NONE
+    board = field_has(S, T, S_PLAYERS, Q_FLAGS) | T[q + Q_FLAGS]
+    board |= field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)
+    if S[S_ASKS] & ASKS_SEARCH:
+        stop(R, LEFT_CHOICE)
+        return NONE
+    if board & ENTRY_RULE:
+        stop(R, LEFT_FIELD_RULE)
+        return NONE
+    dull = how & PLAYED_DULL or T[q + Q_KIND] == BACKUP
+    f = enter(S, T, p, card, DULL if dull else 0)
+    if not f or not fits_in(S, T, p, f):
+        stop(R, LEFT_LIMIT)
+        return NONE
+    tell(S, SAYS_FROM_BREAK, by, card, 0, 0)
+    say(S, SAYS_ENTERS, card, 0, 0)
+    uid = S[f + F_UID]
+    event(S, EVENT_ENTERS, S[S_TURN_PLAYER], uid, card)
+    S[S_EVENT + EV_CAUSER] = seat
+    S[S_EVENT + EV_ZONE] = TEXT_BREAK_ZONE
+    left = collect(S, T)
+    if left:
+        stop(R, left)
+    return uid
+
+
 def deal(S, T, R, f, amount):
     """Damage by an effect to the permanent at ``f`` (``Game.deal_damage``)."""
     r = R[0]
-    board = field_has(S, T, S_PLAYERS, Q_FLAGS)
-    board |= field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)
-    dealer = find(S, R[r + E_UID])
-    if board & DAMAGE_RULE or S[S_PYTHON_EFFECTS]:
-        stop(R, LEFT_DAMAGE_RULE)
+    by_one(S, R[r + E_UID], R[r + E_CARD])
+    applied = becomes(S, T, f, amount, kind_of_effect(R))
+    if applied < 0:
+        stop(R, applied)
         return
-    member = missing = 0  # one that has left its party still protects it (1-165C)
-    for i in range(S[S_NPARTY]):
-        member |= S[S_PARTY + i] == S[f + F_UID]
-        missing |= not find(S, S[S_PARTY + i])
-    if member and missing:
-        stop(R, LEFT_DAMAGE_RULE)
-        return
-    if S[f + F_FLAGS] & RARE or dealer and S[dealer + F_FLAGS] & RARE:
-        stop(R, LEFT_RARE)
-        return
-    applied = amount if amount > 0 else 0
-    if applied and S[f + F_SHIELD] == S[S_TURN]:
-        S[f + F_SHIELD] = NONE
-        applied = 0
-    S[f + F_DAMAGE] += applied
-    if applied and R[r + E_UID] != NONE and is_forward(S, T, f):
-        k = S[S_NDEALT]
-        if k >= DEALT_MAX:
-            S[S_OVERFLOW] = 1
-            return
-        S[S_DEALT + 2 * k] = S[f + F_UID]
-        S[S_DEALT + 2 * k + 1] = R[r + E_UID]
-        S[S_NDEALT] = k + 1
+    hurt(S, T, f, applied)
     tell(S, SAYS_DEALS, R[r + E_CARD], S[f + F_CARD], amount, applied)
-
-
-def protected(S, T, f):
-    """Whether an effect may not do something to the permanent at ``f``, maybe."""
-    side = S_PLAYERS + side_of(f) * P_SIZE
-    return field_has(S, T, side, Q_MORE) & PROTECTS != 0
 
 
 def change(S, T, R, op, uid, x):
@@ -817,8 +845,9 @@ def change(S, T, R, op, uid, x):
         S[f + F_SHIELD] = S[S_TURN]
         note(S, NOTE_SHIELD, f, by, seat, 0)
     elif op == V_DULL:
-        if protected(S, T, f):
-            stop(R, LEFT_PROTECTED)
+        if kept_from(S, T, R, f, NOT_DULLED):
+            tell(S, SAYS_NOT_DULLED, by, card, 0, 0)
+            return 0
         S[f + F_FLAGS] |= DULL
     elif op == V_ACTIVATE:
         S[f + F_FLAGS] &= ~DULL
@@ -838,17 +867,17 @@ def change(S, T, R, op, uid, x):
     elif op == V_RETURN:
         q = (card & PRINTING) * Q_SIZE
         if side_of(f) == seat or not T[q + Q_MORE] & UNRETURNABLE:
-            left = depart(S, T, f, TEXT_HAND, SAYS_RETURNS, False, BY_NOTHING, NONE)
+            left = depart(S, T, R, f, TEXT_HAND, SAYS_RETURNS, False, BY_NOTHING, NONE)
             if left:
                 stop(R, left)
     elif op == V_DESTROY:
-        if protected(S, T, f):
-            stop(R, LEFT_PROTECTED)
+        if kept_from(S, T, R, f, NOT_BROKEN):
+            tell(S, SAYS_NOT_BROKEN, by, card, 0, 0)
             return 0
         tell(S, SAYS_DESTROYS, by, card, 0, 0)
         if S[f + F_UNBREAKABLE] == S[S_TURN]:
             return 0
-        left = destroy(S, T, f, kind_of_effect(R), seat)
+        left = destroy(S, T, R, f, kind_of_effect(R), seat)
         if left:
             stop(R, left)
         return 1
@@ -869,6 +898,238 @@ def say_change(S, op, by, card, x):
         tell(S, SAYS_FREEZES, by, card, 0, 0)
     elif op == V_GRANT:
         tell(S, SAYS_GRANTS, by, card, x, 0)
+
+
+# ----------------------------------------------------------------------
+# Leaving the field
+# ----------------------------------------------------------------------
+def depart(S, T, R, f, zone, says, broken, cause, causer):
+    """The permanent at ``f`` goes from the field to ``zone``, a text, and whatever
+    that triggers waits. ``cause``: how the effect that breaks it counts."""
+    if S[f + F_REMOVAL] == S[S_TURN]:
+        return LEFT_EFFECTS
+    side, z = side_of(f), zone_of(f)
+    p, card, uid = S_PLAYERS + side * P_SIZE, S[f + F_CARD] & CARD, S[f + F_UID]
+    leave(S, f)
+    if zone == TEXT_HAND:
+        put(S, p + P_NHAND, p + P_HAND, HAND_MAX, card)
+    elif zone == TEXT_BREAK_ZONE:
+        put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, card)
+        more = field_has(S, T, S_PLAYERS, Q_MORE)
+        if (more | field_has(S, T, S_PLAYERS + P_SIZE, Q_MORE)) & REMOVES_BROKEN:
+            return LEFT_FIELD_RULE
+    else:
+        put(S, p + P_NREMOVED, p + P_REMOVED, REMOVED_MAX, card)
+    say(S, says, card, 0, 0)
+    event(S, EVENT_LEAVES, side, uid, card)
+    S[S_EVENT + EV_ZONE] = zone
+    was = WAS_FORWARD if z == FORWARD else WAS_BACKUP if z == BACKUP else WAS_MONSTER
+    S[S_EVENT + EV_FLAGS] = was | BROKEN if broken else was
+    S[S_EVENT + EV_CAUSE] = cause
+    S[S_EVENT + EV_CAUSER] = causer
+    left = collect(S, T)
+    if left or zone != TEXT_BREAK_ZONE or not S[S_NWATCHES]:
+        return left
+    return seen_leaving(S, T, R, uid)
+
+
+def seen_leaving(S, T, R, uid):
+    """What cards do that waited for this permanent to break: ``on_delayed_break``,
+    at once (``Game._resolve_break_watches``)."""
+    r = 0
+    for _ in range(S[S_NWATCHES]):
+        w = S_WATCHES
+        for i in range(S[S_NWATCHES]):
+            if S[w] == uid:
+                break
+            w += WATCH_SIZE
+        else:
+            break
+        if S[S_COPY]:
+            S[S_OVERFLOW] = 1
+            return DONE
+        if not r:
+            r = open_frame(R)
+            if not r:
+                return LEFT_LIMIT
+            for i in range(EV_SIZE):
+                R[r + E_EVENT + i] = S[S_EVENT + i]
+        R[r + E_KIND] = IS_ABILITY
+        R[r + E_SEAT], R[r + E_UID], R[r + E_CARD] = S[w + 1], S[w + 2], S[w + 3]
+        S[S_NWATCHES] -= 1
+        for i in range(w, S_WATCHES + S[S_NWATCHES] * WATCH_SIZE):
+            S[i] = S[i + WATCH_SIZE]
+        q = (R[r + E_CARD] & PRINTING) * Q_SIZE
+        R[r + E_HANDLER] = T[q + Q_ON + ON_DELAYED_BREAK_HANDLER]
+        if not R[r + E_HANDLER]:
+            continue
+        if not T[R[r + E_HANDLER] + H_PROGRAM]:
+            return LEFT_SCRIPT
+        left = perform(S, T, R)
+        if left:
+            return left
+    if r:
+        close_frame(R)
+    return DONE
+
+
+def watch(S, R, uid):
+    """Wait until the permanent breaks (``Game.register_break_watch``)."""
+    r, n = R[0], 0
+    if R[r + E_UID] == NONE:
+        return
+    for i in range(S[S_NWATCHES]):
+        w = S_WATCHES + i * WATCH_SIZE
+        if S[w] != uid or S[w + 2] != R[r + E_UID]:
+            for k in range(WATCH_SIZE):
+                S[S_WATCHES + n * WATCH_SIZE + k] = S[w + k]
+            n += 1
+    if n >= WATCHES_MAX:
+        S[S_OVERFLOW] = 1
+        return
+    w = S_WATCHES + n * WATCH_SIZE
+    S[w], S[w + 1] = uid, R[r + E_SEAT]
+    S[w + 2], S[w + 3] = R[r + E_UID], R[r + E_CARD]
+    S[S_NWATCHES] = n + 1
+
+
+def destroy(S, T, R, f, cause, causer):
+    """Break the permanent at ``f``: it goes to the Break Zone."""
+    return depart(S, T, R, f, TEXT_BREAK_ZONE, SAYS_BREAKS, True, cause, causer)
+
+
+# ----------------------------------------------------------------------
+# Rule processes (CR 12.3)
+# ----------------------------------------------------------------------
+def processes(S, T, R, who):
+    """Break what has to break, until nothing does; then check for a loss."""
+    if is_over(S):
+        return DONE
+    a, b = S_PLAYERS, S_PLAYERS + P_SIZE
+    while True:
+        n = 0
+        board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
+        for p in (a, b):
+            for z in range(3):
+                for i in range(S[p + P_NFIELD + z]):
+                    f = p + P_FIELD + z * ZONE + i * F_SIZE
+                    damage = S[f + F_DAMAGE]
+                    if damage <= 0:
+                        if not is_forward(S, T, f):
+                            continue
+                        damage = 0
+                    # What a script adds never lowers it.
+                    if own_power(S, T, f) > damage:
+                        continue
+                    if S[f + F_UNBREAKABLE] == S[S_TURN]:
+                        continue
+                    power = power_of(S, T, f, board)
+                    if power > damage or power <= 0 and not is_forward(S, T, f):
+                        continue
+                    who[n] = S[f + F_UID]
+                    n += 1
+        if n == 0:
+            if board & BREAK_RULE and ask(S, ASK_BREAK_RULE, 0, 0):
+                return LEFT_FIELD_RULE
+            break
+        if n > 1 and watches_damaged(S, T, who, n):
+            return LEFT_TRIGGER
+        for i in range(n):
+            left = destroy(S, T, R, find(S, who[i]), BY_NOTHING, NONE)
+            if left:
+                return left
+    limit = S[S_DAMAGE_LIMIT]
+    if S[a + P_NDAMAGE] >= limit:
+        if S[b + P_NDAMAGE] >= limit:
+            S[S_DRAWN] = 1
+            S[S_PHASE] = END
+            say(S, SAYS_BOTH_LOSE, 0, 0, 0)
+        else:
+            win(S, 1)
+    elif S[b + P_NDAMAGE] >= limit:
+        win(S, 0)
+    return DONE
+
+
+def watches_damaged(S, T, who, n):
+    """Whether one of those that break together looks for the others after it has
+    left (``Game.rule_process_leavers``)."""
+    for i in range(n):
+        q = (S[find(S, who[i]) + F_CARD] & PRINTING) * Q_SIZE
+        if T[q + Q_ON + ON_DAMAGED_FORWARD_BREAK_ZONE_HANDLER]:
+            return True
+    return False
+
+
+# ----------------------------------------------------------------------
+# Damage to a player
+# ----------------------------------------------------------------------
+def burst(S, T, R, seat, card):
+    """The EX Burst of a card that ``seat`` took as damage, if they use it."""
+    q, how = (card & PRINTING) * Q_SIZE, S[S_SELECTS + seat]
+    if how == OTHERWISE:
+        return LEFT_EX_BURST
+    if how == DRAWS_LOTS and not ask_engine(ASK_COIN, 0, 0):
+        return DONE
+    if how == AIMS and only_hurts_itself(S, T, card, seat):
+        return DONE
+    summon = T[q + Q_KIND] == SUMMON
+    handler = T[q + Q_ON + (ON_PLAY_HANDLER if summon else ON_EX_BURST_HANDLER)]
+    if not handler:
+        return DONE
+    if not T[handler + H_PROGRAM]:
+        return LEFT_SCRIPT
+    r = open_frame(R)
+    if not r:
+        return LEFT_LIMIT
+    R[r + E_KIND] = IS_SUMMON if summon else IS_ABILITY
+    R[r + E_SEAT] = seat
+    R[r + E_CARD] = card
+    R[r + E_UID] = NONE
+    R[r + E_HANDLER] = handler
+    say(S, SAYS_BURST, card, 0, 0)
+    left = perform(S, T, R)
+    close_frame(R)
+    return left
+
+
+def damage_player(S, T, R, seat, amount):
+    """The dealers deal damage to a player, whose EX Bursts happen at once
+    (``Game._deal_player_damage``). Returns how much it was, or a ``LEFT_...`` code."""
+    if S[S_COPY]:
+        S[S_OVERFLOW] = 1
+    if is_over(S) or amount <= 0 or S[S_OVERFLOW]:
+        return 0
+    if dealt_none(S, T, TO_PLAYER):
+        say(S, SAYS_NO_DAMAGE, seat, 0, 0)
+        return 0
+    p, limit = S_PLAYERS + seat * P_SIZE, S[S_DAMAGE_LIMIT]
+    first, bursts, dealt = S[p + P_NDAMAGE], 0, 0
+    while dealt < amount and (dealt == 0 or S[p + P_NDAMAGE] < limit):
+        may = lose_card(S, T, seat)
+        if may == NONE:
+            win(S, 1 - seat)
+            return dealt
+        if may:
+            bursts |= 1 << dealt
+        dealt += 1
+    board = field_has(S, T, S_PLAYERS, Q_FLAGS)
+    if (board | field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)) & BREAK_RULE:
+        return LEFT_DAMAGE_RULE
+    for i in range(dealt):
+        if bursts >> i & 1:
+            left = burst(S, T, R, seat, S[p + P_DAMAGE + first + i])
+            if left:
+                return left
+    for _ in range(dealt):
+        event(S, EVENT_DAMAGED, seat, NONE, 0)
+        left = collect(S, T)
+        if left:
+            return left
+    say(S, SAYS_DAMAGE, seat, dealt, S[p + P_NDAMAGE])
+    if S[p + P_NDAMAGE] >= limit:
+        win(S, 1 - seat)
+    return dealt
 
 
 # ----------------------------------------------------------------------
@@ -1173,6 +1434,13 @@ def act_on(S, G, T, R, op, a, b):
             return 0
         discard_one(S, G, T, R, seat, SAYS_FROM_HAND)
         return 1
+    if op == V_TOP_TO_BOTTOM:
+        if S[p + P_NDECK] and accepts(S, G, T, R) == 1:
+            card = take(S, p + P_NDECK, p + P_DECK, S[p + P_NDECK] - 1)
+            put_first(S, p + P_NDECK, p + P_DECK, DECK_MAX, card)
+        return NONE
+    if op == V_PLAY_BROKEN:
+        return play_broken(S, T, R, a, b)
     target = value(S, G, T, R, a)
     if op == V_ONCE:
         if uid == NONE:
@@ -1186,6 +1454,15 @@ def act_on(S, G, T, R, op, a, b):
         return NONE
     if op == V_DRAW:
         draw(S, seat, target)
+        return NONE
+    if op == V_DAMAGE_ME:
+        by_one(S, uid, R[r + E_CARD])
+        dealt = damage_player(S, T, R, seat, target)
+        if dealt < 0:
+            stop(R, dealt)
+        return NONE
+    if op == V_WATCH:
+        watch(S, R, target)
         return NONE
     if op == V_SWEEP:
         for i in range(S[o + P_NFIELD + FORWARD]):
