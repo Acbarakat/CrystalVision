@@ -710,7 +710,7 @@ class BlockPlay(Asked):
 
     def random_move(self, game: Game, seat: int, rng: Any, agent: Any, most: int):
         """One move of :meth:`random_moves`: how many steps it was, 0 for none."""
-        S, out, n = pointer(self.bridge.block), pointer(self.out), self.n
+        out, n = pointer(self.out), self.n
         if not n or n > MANY:  # none: the engine listed the actions
             return 0
         steps = 1

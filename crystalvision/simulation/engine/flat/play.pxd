@@ -97,7 +97,7 @@ cdef class BlockPlay(Asked):
     cdef bint agent_move(self, Game game, int seat, object agent) except -1
     @cython.locals(S=cython.p_int, out=cython.p_int, n=int, blocks=int)
     cdef int random_action(self, int seat, object rng) except? -1
-    @cython.locals(S=cython.p_int, out=cython.p_int, n=int, steps=int, parties=int, i=int, chosen=int)
+    @cython.locals(out=cython.p_int, n=int, steps=int, parties=int, i=int, chosen=int)
     cdef int random_move(self, Game game, int seat, object rng, object agent, int most) except -1
     @cython.locals(S=cython.p_int, hand=int, count=int, cards=int, i=int, left=int, place=int)
     cdef int random_discards(self, Game game, int seat, object rng, int most) except -1
