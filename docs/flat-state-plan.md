@@ -782,12 +782,21 @@ moves, half of the time deeply, while the engine plays the same game without a r
 | --- | --- | --- |
 | Traced games against `main`, compiled engine | 950 games, 2,666 searches | **0** |
 | Traced games against `main`, Python engine, block off and on | 1,800 games, 2,180 searches | **0** |
-| Every move on the engine and on the block, for eight kinds of games | 1,650,510 moves, 504,641 rests | **0** |
+| Every move on the engine and on the block, for eight kinds of games | 3,649,926 moves, 1,151,728 rests | **0** |
 | Recorded games against `main`, every digest | 200 games | **0** |
 | Command-line runs against `main`: output and saved files | 30 seeds, 128 runs | **0** |
 | Games of a server against the same games alone | in the test suite | **0** |
 
 The full test suite passes on both engines.
+
+**A bug that was there before.** An extra sweep over random decks from all sets found a
+game that stopped with "The ability source cannot pay its dull cost". It is fixed and has a
+test. Selphie dulls and sacrifices herself to use her ability. The block had paid that when
+it found that it had to leave the ability to the engine, and it did not make her ready
+again. This needs the compiled engine, a permanent that is the last one in its zone, and an
+effect that the block leaves to the engine in the middle of a step. It happened in one of
+about 7,000 games with such decks, and in none of the traced games. The numbers in the table
+are from after the fix. The timings are from before it; it adds one comparison per permanent.
 
 **What did not get smaller.** A process still needs about 35 MB of its own before its
 first game, for Python, numpy, the card database and the engine. Its peak in each workload
