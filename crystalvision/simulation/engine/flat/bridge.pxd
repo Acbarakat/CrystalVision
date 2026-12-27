@@ -18,6 +18,7 @@ from .arrays cimport (
     same_player,
 )
 from .layout cimport *
+from .rest cimport Resting
 from .waiting cimport Waiting, apply_note
 
 
@@ -45,7 +46,13 @@ cdef class Bridge:
     cdef public object since
     cdef public int logged
     cdef public bint quiet
+    cdef public object printed
+    cdef public Resting asleep
 
+    cpdef object rest(self, Resting resting)
+    @cython.locals(permanent=Permanent)
+    cpdef object wake(self, Resting resting)
+    cpdef object open(self, Game game)
     cpdef int code(self, Card card) except -1
     cpdef int uid(self, Permanent permanent) except? -1
     cdef int remember(self, int uid, Permanent permanent) except -1

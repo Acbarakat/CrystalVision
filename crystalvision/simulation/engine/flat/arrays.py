@@ -19,6 +19,11 @@ def pointer(block: array) -> array:
     return block
 
 
+def clear(block: array) -> None:
+    """Make every number 0."""
+    block[:] = array("i", bytes(4 * len(block)))
+
+
 def copy_part(to: array, block: array, start: int, count: int) -> None:
     to[start : start + count] = block[start : start + count]
 
@@ -70,3 +75,43 @@ def same(ours: list, theirs: list) -> bool:
 def refill(zone: list, items: list) -> None:
     """Replace what is in ``zone``, past what the zone classes do then."""
     list.__setitem__(zone, slice(None), items)
+
+
+# ----------------------------------------------------------------------
+# Numbers of a block as few bytes (``rest.py``): most of them are small. The first
+# byte of a number is itself, or says that it is NONE or how many follow.
+# ----------------------------------------------------------------------
+NOTHING, TWO, THREE, FOUR = 252, 253, 254, 255
+
+
+def octets(packed: bytes | bytearray) -> bytes | bytearray:
+    return packed
+
+
+def write_number(to: bytearray, at: int, value: int) -> int:
+    """Write a number at ``at``. Returns where the next one goes."""
+    if 0 <= value < NOTHING:
+        to[at] = value
+        return at + 1
+    if value == layout.NONE:
+        to[at] = NOTHING
+        return at + 1
+    size = 2 if 0 <= value < 1 << 16 else 3 if 0 <= value < 1 << 24 else 4
+    to[at] = TWO + size - 2
+    to[at + 1 : at + 1 + size] = (value & (1 << 32) - 1).to_bytes(4, "little")[:size]
+    return at + 1 + size
+
+
+def number_size(packed: bytes, at: int) -> int:
+    """How many bytes the number at ``at`` takes."""
+    return packed[at] - TWO + 3 if packed[at] >= TWO else 1
+
+
+def read_number(packed: bytes, at: int) -> int:
+    first = packed[at]
+    if first < NOTHING:
+        return first
+    if first == NOTHING:
+        return layout.NONE
+    size = first - TWO + 2
+    return int.from_bytes(packed[at + 1 : at + 1 + size], "little", signed=size == 4)

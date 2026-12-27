@@ -5,7 +5,7 @@ cimport cython
 from ..cards cimport Card
 from ..rules cimport Game
 from ..state cimport GameState, Permanent
-from .arrays cimport copy_block, pointer
+from .arrays cimport clear, copy_block, pointer
 from .asking cimport Asked
 from .bridge cimport Bridge
 from .core cimport (
@@ -26,6 +26,8 @@ from .core cimport (
 from .effects cimport condition, settle
 from .facts cimport describe_choices, describe_state
 from .layout cimport *
+from .messages cimport lines
+from .rest cimport Log, Resting, absent, noted, pack, unpack, unsaid
 from .text cimport Texts
 from .turns cimport act, pass_priority
 
@@ -60,9 +62,19 @@ cdef class BlockPlay(Asked):
     cdef public bint alone
     cdef readonly int draws
     cdef Texts texts
+    cdef Log log
+    cdef int untold
 
-    cpdef object renew(self, Bridge like)
+    cpdef object renew(self, Bridge like, object blocks=*)
+    @cython.locals(state=GameState)
     cpdef object refresh(self, Game game)
+    cdef object update(self, Game game)
+    @cython.locals(S=cython.p_int, resting=Resting, whole=bint, stays=list, permanents=dict, kept=dict, i=int, permanent=Permanent)
+    cpdef object rest(self, Game game)
+    @cython.locals(state=GameState, first=int, found=list)
+    cdef list lines(self, Game game)
+    @cython.locals(S=cython.p_int, bridge=Bridge, game=Game)
+    cpdef object wake(self, Resting resting)
     cpdef object forget(self)
     @cython.locals(S=cython.p_int, code=int)
     cpdef object hand_card(self, Game game, int seat, int index)

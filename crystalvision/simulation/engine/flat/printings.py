@@ -225,6 +225,8 @@ class Printings:
         self.actions: dict[int, ActivateAbility] = {}
         #: and ``waiting.py``: what it is called on the stack
         self.labels: dict[tuple[int, int], tuple[str, bool]] = {}
+        #: and ``rest.py``: copies of the cards, for all games that rested once
+        self.copies: dict[int, Card] = {}
         self._numbers: dict[Card, int] = {}
         self._names: dict[str, int] = {}
         self.names: list[str] = []

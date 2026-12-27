@@ -635,6 +635,50 @@ class FFTCGAECEnv(AECEnv):
             return self._game.decision_player
         return player.decision_player(self._game)
 
+    # ------------------------------------------------------------------
+    # Between two moves
+    # ------------------------------------------------------------------
+    def rest(self) -> bool:
+        """Take as little memory as possible until somebody asks for the game or plays
+        on, which then works as before. The objects of the game are other ones then.
+
+        Returns False if that is not possible now: nothing has changed in that case."""
+        if "_game" not in self.__dict__:
+            return True
+        game, player = self._game, self._block_play
+        if game is None:
+            return False
+        plays = player is not None
+        over = game.over if player is None else player.over(game)
+        resting = (player if plays else BlockPlay()).rest(game)
+        if resting is None:
+            return False
+        self._resting = resting, plays
+        del self._game, self._block_play
+        if not over:  # else nobody lists them again
+            self._choices = self._settled = None
+        return True
+
+    @property
+    def rests(self) -> bool:
+        """Whether that is so now."""
+        return "_game" not in self.__dict__
+
+    def __getattr__(self, name: str):
+        """What :meth:`rest` has put away."""
+        if name != "_game" and name != "_block_play" or "_resting" not in self.__dict__:
+            raise AttributeError(f"{type(self).__name__!r} has no attribute {name!r}")
+        resting, plays = self._resting
+        del self._resting
+        player = BlockPlay()
+        player.wake(resting)
+        self._game = resting.game
+        self._block_play = player
+        if not plays:
+            player.refresh(self._game)
+            self._block_play = None
+        return self.__dict__[name]
+
     @property
     def _actions(self) -> list:
         """The current actions, listed when somebody asks for them."""
@@ -648,7 +692,8 @@ class FFTCGAECEnv(AECEnv):
 
     def __getstate__(self) -> dict:
         """What ``copy`` and ``pickle`` take: the game as it is now."""
-        return {**self.__dict__, "_choices": self._actions, "_game": self.game}
+        game, actions = self.game, self._actions
+        return {**self.__dict__, "_choices": actions, "_game": game}
 
     def clone_for(self, memo: dict) -> FFTCGAECEnv:
         """The same for ``clone``."""
