@@ -193,7 +193,8 @@ _EVALUATORS: dict = {}
 def network_evaluator(path: str, sha256: str | None = None):
     """One CPU evaluator per checkpoint and process (one thread,
     deterministic). Refuses a checkpoint whose weights hash is not
-    ``sha256`` (when given). Inside ``batching`` it is the shared one."""
+    ``sha256`` (when given). It is exact, except in games that somebody plays
+    through ``batching.play_batched``; nothing here does."""
     shared = provided(path)
     if shared is not None:
         sidecar = json.loads(Path(path).with_suffix(".json").read_text())

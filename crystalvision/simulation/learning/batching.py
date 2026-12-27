@@ -16,12 +16,14 @@ side by side, each stops where it needs the network, and one pass answers them a
 
 **Results are not those of the one-at-a-time evaluator.** Padding and other
 matrix kernels change the last bits of the logits and so, rarely, a move.
-Nothing uses this module unless it is asked to, and registered experiments and
-ladder ratings must not.
+Exact play is the default everywhere, and almost as fast since the network is
+compiled (``inference.py``). Ladders, training and registered experiments never
+use this module; only a program that calls it does.
 
-Games that take turns are greenlets if that package is installed, and threads
-otherwise. The games are the same. But a thread that waits takes 50 to 100
-microseconds to wake up, which is about as much as a position costs besides.
+Games that take turns are greenlets if that package is installed (it is in the
+``simulation`` group), and threads otherwise. The games are the same. But a
+thread that waits takes 50 to 100 microseconds to wake up, which is about as
+much as a position costs besides.
 """
 
 from __future__ import annotations

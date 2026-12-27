@@ -407,8 +407,11 @@ short:
 - run `python -m crystalvision.simulation.engine.build` once per checkout to play
   on the compiled engine: the same games, faster. `CRYSTALVISION_ENGINE=python`
   switches back;
-- `learning/batching.py` plays many games of a network player side by side with
-  shared GPU passes. It is opt-in because a few moves can differ;
+- let network players play exactly, one process per core. Ladders, training and
+  registered experiments all do. `learning/batching.py` can play many of their
+  games side by side with shared GPU passes, but only if you call it yourself: a
+  few moves can differ, and it saves
+  [about a tenth of the time at best](speed.md#batched-network-players-opt-in);
 - `python -m crystalvision.simulation.learning.bench` measures time and memory,
   and its `trace` and `compare` commands prove that two checkouts play every
   game identically. Run them for any change meant to be only faster.

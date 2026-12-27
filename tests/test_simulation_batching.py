@@ -1,5 +1,6 @@
 """Opt-in batched network inference (issue #128)."""
 
+import ast
 import dataclasses
 import subprocess
 import sys
@@ -14,7 +15,7 @@ pytest.importorskip("lupa")
 from crystalvision.simulation.learning import batching, evaluation  # noqa: E402
 from crystalvision.simulation.learning import encoder as enc  # noqa: E402
 from crystalvision.simulation.learning import extended as ext
-from crystalvision.simulation.learning import ladder  # noqa: E402
+from crystalvision.simulation.learning import inference, ladder  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 WEIGHTS = ladder.WEIGHTS / ladder.REGISTRY["network_heur"].weights
@@ -360,6 +361,41 @@ def test_a_failing_worker_is_reported():
     pytest.importorskip("torch")
     with pytest.raises(LookupError):
         list(batching.play_batched(_break, range(4), [WEIGHTS], workers=1))
+
+
+# ----------------------------------------------------------------------
+# Nobody else batches
+# ----------------------------------------------------------------------
+def test_ladders_training_and_experiments_play_exactly(monkeypatch):
+    if not inference.available():
+        pytest.importorskip("torch")
+    from crystalvision.simulation.learning import distill, network, phase_distill
+
+    monkeypatch.setattr(phase_distill, "_WORKER", {})
+    players = [p for p in ladder.REGISTRY.values() if p.kind in ("network", "guided")]
+    found = [ladder._evaluator_for(player) for player in players]
+    found.append(distill.network_evaluator(str(WEIGHTS)))
+    found.append(phase_distill._network_evaluator(str(WEIGHTS))[0])
+    found.append(evaluation.NetworkPolicy.from_checkpoint(WEIGHTS).evaluator)
+    assert len(found) > 5
+    for evaluator in found:
+        assert type(evaluator) in (
+            inference.CompiledEvaluator,
+            network.NetworkEvaluator,
+        )
+
+
+def test_only_the_benchmark_turns_batching_on():
+    batch = {"batching", "BatchedEvaluator", "InferenceServer", "play_batched"}
+    users = set()
+    for path in (REPO / "crystalvision").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = {part for a in node.names for part in a.name.split(".")}
+                names |= set((getattr(node, "module", None) or "").split("."))
+                if names & batch:
+                    users.add(path.name)
+    assert users == {"bench.py"}
 
 
 # ----------------------------------------------------------------------
