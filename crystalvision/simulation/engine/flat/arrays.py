@@ -23,13 +23,18 @@ def copy_part(to: array, block: array, start: int, count: int) -> None:
     to[start : start + count] = block[start : start + count]
 
 
-def copy_state(to: array, block: array) -> None:
-    """Copy a block; what lies beyond the end of a zone need not be the same."""
+def copy_block(to: array, block: array) -> None:
+    """Copy a block; what lies beyond the end of a list need not be the same."""
     to[:] = block
 
 
+def copy_rest(to: array, block: array) -> None:
+    """:func:`copy_block` without the players and the log."""
+    copy_part(to, block, 0, layout.S_LOG)
+
+
 def copy_player(to: array, block: array, p: int) -> None:
-    """The part of a block at ``p``, as :func:`copy_state`."""
+    """The part of a block at ``p``, as :func:`copy_block`."""
     copy_part(to, block, p, layout.P_SIZE)
 
 

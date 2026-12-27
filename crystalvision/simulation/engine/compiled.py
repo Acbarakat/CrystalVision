@@ -59,12 +59,13 @@ MODULES = (
     "learning.features",
     "learning.phase1_features",
     "engine.flat.messages",
+    "engine.flat.waiting",
     "engine.flat.bridge",
     "engine.flat.asking",
     "engine.flat.play",
 )
 #: Modules in which every variable is a C ``int`` (``flat/declare.py``)
-NUMERIC = ("engine.flat.core",)
+NUMERIC = ("engine.flat.core", "engine.flat.effects", "engine.flat.turns")
 #: Modules with a ``.pyx`` of their own; ``_native`` only exists compiled
 HELPERS = ("engine._native",)
 EXTENSIONS = (*MODULES, *NUMERIC, *HELPERS)

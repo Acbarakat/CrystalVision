@@ -15,8 +15,16 @@ block is then half changed, and the caller goes back to its copy.
 """
 
 # ruff: noqa: F405
-from .asking import ask
+from .asking import ask as ask_engine
 from .layout import *  # noqa: F403
+
+
+def ask(S, what, a, b):
+    """A question about the board. The engine only knows the real one."""
+    if S[S_COPY]:
+        S[S_OVERFLOW] = 1
+        return 0
+    return ask_engine(what, a, b)
 
 
 # ----------------------------------------------------------------------
@@ -50,7 +58,7 @@ def read_sources(S, T, p, cp):
         elif T[q + Q_FLAGS] & ANY_CP:
             made = 63
         elif S[f + F_FLAGS] & RARE or not T[q + Q_ELEMENTS]:  # 1-103C has no own
-            made = ask(ASK_ELEMENTS, f, 0)
+            made = ask(S, ASK_ELEMENTS, f, 0)
         else:
             made = T[q + Q_ELEMENTS]
         cp[3 + i] = made
@@ -92,7 +100,7 @@ def card_payments(S, T, p, index, out, who):
     out[PAY_TOTAL], out[PAY_NEED] = T[q + Q_COST], T[q + Q_NEED]
     out[PAY_OF] = T[q + Q_COUNT]
     if T[q + Q_FLAGS] & (OWN_COST | ODD_NEED) or board & (FIELD_COST | SUMMON_COST):
-        cost = ask(ASK_COST, p, index)
+        cost = ask(S, ASK_COST, p, index)
         if cost & ODD_COST:
             return LEFT_COST
         out[PAY_TOTAL], out[PAY_NEED] = cost & 255, cost >> 8 & 15
@@ -298,6 +306,7 @@ def spend(out, chosen, cards):
     while cards:
         made += 2 * (cards & 1)
         cards >>= 1
+    out[PAY_SPENT] = made
     left, seen, needed = out[PAY_WAY], 0, 0
     for i in range(made):
         out[PAY_CP + i] = out[PAY_MADE + i]
@@ -367,6 +376,19 @@ def find(S, uid):
     return 0
 
 
+def attackers(S, who):
+    """The attacking Forwards still on the field, party first."""
+    n = 0
+    for i in range(S[S_NPARTY]):
+        if find(S, S[S_PARTY + i]):
+            who[n] = S[S_PARTY + i]
+            n += 1
+    if n == 0 and find(S, S[S_ATTACKER]):
+        who[0] = S[S_ATTACKER]
+        n = 1
+    return n
+
+
 def is_forward(S, T, f):
     if S[f + F_FLAGS] & TEMPORARY_FORWARD:
         return True
@@ -377,9 +399,13 @@ def has_keyword(S, T, f, keyword, board):
     """1 or 0; ``board``: the flags of all printings on the field."""
     if S[f + F_SUPPRESSED] == S[S_TURN]:
         return 0
+    if S[f + F_FLAGS] & RARE or board & KEYWORD_RULE:
+        return ask(S, ASK_KEYWORD, f, keyword)
+    if S[f + F_KEYWORDS] & keyword:
+        return 1
     flags = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS]
-    if S[f + F_FLAGS] & RARE or board & KEYWORD_RULE or flags & OWN_KEYWORD_RULE:
-        return ask(ASK_KEYWORD, f, keyword)
+    if flags & OWN_KEYWORD_RULE:
+        return ask(S, ASK_KEYWORD, f, keyword)
     return 1 if flags & keyword else 0
 
 
@@ -394,7 +420,7 @@ def own_power(S, T, f):
 def power_of(S, T, f, board):
     """Power now; ``board`` as above."""
     if board & POWER_GRANTS or S[f + F_FLAGS] & RARE:
-        return ask(ASK_POWER, f, 0)
+        return ask(S, ASK_POWER, f, 0)
     return own_power(S, T, f)
 
 
@@ -472,10 +498,12 @@ def may_attack(S, T, f, board):
     if flags & DULL:
         return 0
     if flags & RARE:
-        return ask(ASK_ATTACK, f, 0)
+        return ask(S, ASK_ATTACK, f, 0)
+    if S[f + F_KEYWORDS] & CANNOT_ATTACK:
+        return 0
     if S[f + F_ATTACKED] == S[S_TURN]:
         if T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FLAGS] & LIMIT_RULE:
-            return ask(ASK_ATTACK, f, 0)
+            return ask(S, ASK_ATTACK, f, 0)
         most = S[f + F_ATTACK_LIMIT]
         if S[f + F_ATTACKS] >= (most if most >= 1 else 1):
             return 0
@@ -549,7 +577,7 @@ def usable(S, T, seat, p, z, i, j, f, q, cp, board):
     if flags & DULLS and S[f + F_FLAGS] & DULL:
         return 0
     if flags & ODD:
-        return ask(ASK_ABILITY, f, j)
+        return ask(S, ASK_ABILITY, f, j)
     if flags & DULLS and z != MONSTER and S[f + F_ENTERED] == S[S_TURN]:
         if not has_keyword(S, T, f, HASTE, board):
             return 0
@@ -600,7 +628,7 @@ def usable(S, T, seat, p, z, i, j, f, q, cp, board):
         if not found:
             return 0
     if flags & CONDITION:
-        return ask(ASK_CONDITION, f, j)
+        return ask(S, ASK_CONDITION, f, j)
     return 1
 
 
@@ -622,7 +650,7 @@ def name_free(S, T, p, i, mine):
                 elif T[q + Q_LIGHT_DARK] == T[other + Q_LIGHT_DARK]:
                     return 0
     if two:
-        return ask(ASK_LIGHT_DARK, p, i)
+        return ask(S, ASK_LIGHT_DARK, p, i)
     return 1
 
 
@@ -653,7 +681,7 @@ def legal(S, T, out, cp, who):
             if not name_free(S, T, p, i, mine):
                 continue
         if flags & (OWN_COST | ODD_NEED) or mine & FIELD_COST or board & SUMMON_COST:
-            cost = ask(ASK_COST, p, i)
+            cost = ask(S, ASK_COST, p, i)
             need, count = cost >> 8 & 15, cost >> 12
         else:
             cost, need, count = T[q + Q_COST], T[q + Q_NEED], T[q + Q_COUNT]
@@ -668,11 +696,11 @@ def legal(S, T, out, cp, who):
         n = attacks(S, T, p, mine, board, out, who, n)
         if n < 0:
             return n
-    locked = ask(ASK_LOCKED, p, 0) if theirs & LOCKS else 0
+    locked = ask(S, ASK_LOCKED, p, 0) if theirs & LOCKS else 0
     for z in range(0 if locked else 3):
         for i in range(S[p + P_NFIELD + z]):
             f = p + P_FIELD + z * ZONE + i * F_SIZE
-            if S[f + F_FLAGS] & RARE and ask(ASK_GRANTED, f, 0):
+            if S[f + F_FLAGS] & RARE and ask(S, ASK_GRANTED, f, 0):
                 return LEFT_RARE
             if S[f + F_SUPPRESSED] == S[S_TURN]:
                 continue
@@ -698,7 +726,7 @@ def declarations(S, T, out, who):
         n = attacks(S, T, p, mine, mine | theirs, out, who, 0)
         if n < 0:
             return n
-        if mine & MUST_ATTACK and ask(ASK_MUST_ATTACK, 0, 0):
+        if mine & MUST_ATTACK and ask(S, ASK_MUST_ATTACK, 0, 0):
             return LEFT_FIELD_RULE
         out[n] = DO_PASS
         return n + 1
@@ -714,6 +742,8 @@ def declarations(S, T, out, who):
         if S[f + F_MUST_BLOCK] != NONE:
             return LEFT_BLOCK_RULE
         if is_forward(S, T, f) and not S[f + F_FLAGS] & DULL:
+            if S[f + F_KEYWORDS] & CANNOT_BLOCK:
+                continue
             out[n] = DO_BLOCK | i
             n += 1
     out[n] = DO_PASS
@@ -725,7 +755,12 @@ def declarations(S, T, out, who):
 # ----------------------------------------------------------------------
 def say(S, code, a, b, c):
     """Add a log entry (``messages.py`` words it)."""
-    if S[S_QUIET]:
+    tell(S, code, 0, a, b, c)
+
+
+def tell(S, code, by, a, b, c):
+    """The same about an effect ``by`` a card."""
+    if S[S_QUIET] or S[S_COPY]:
         return
     n = S[S_NLOG]
     if n >= LOG_MAX:
@@ -737,7 +772,24 @@ def say(S, code, a, b, c):
     S[i + L_A] = a
     S[i + L_B] = b
     S[i + L_C] = c
+    S[i + L_BY] = by
     S[S_NLOG] = n + 1
+
+
+def note(S, what, f, card, seat, value):
+    """Remember what the engine keeps in lists of a permanent (``bridge.py``)."""
+    n = S[S_NNOTES]
+    if n >= NOTES_MAX:
+        S[S_OVERFLOW] = 1
+        return
+    i = S_NOTES + n * NOTE_SIZE
+    S[i + NOTE_WHAT] = what
+    S[i + NOTE_UID] = S[f + F_UID]
+    S[i + NOTE_CARD] = card
+    S[i + NOTE_SEAT] = seat
+    S[i + NOTE_VALUE] = value
+    S[S_NNOTES] = n + 1
+    S[f + F_FLAGS] |= NOTED
 
 
 def put(S, count, cards, most, card):
@@ -777,15 +829,39 @@ def enter(S, T, p, card, flags):
     S[f + F_FLAGS] = flags
     S[f + F_ENTERED] = S[S_TURN]
     S[f + F_ATTACKS] = S[f + F_DAMAGE] = S[f + F_BONUS] = 0
+    S[f + F_KEYWORDS] = S[f + F_ONCE] = 0
     S[p + P_NFIELD + z] = n + 1
     return f
 
 
+def side_of(f):
+    """Whose permanent is at ``f``."""
+    return (f - S_PLAYERS) // P_SIZE
+
+
+def zone_of(f):
+    return ((f - S_PLAYERS) % P_SIZE - P_FIELD) // ZONE
+
+
+def last_known(S, uid):
+    """The row of a permanent that left the field not long ago, or 0."""
+    for i in range(S[S_NGONE] if S[S_NGONE] < GONE_MAX else GONE_MAX):
+        if S[S_GONE + i * F_SIZE + F_UID] == uid:
+            return S_GONE + i * F_SIZE
+    return 0
+
+
 def leave(S, f):
-    """Remove the permanent at ``f`` from its zone; the later ones move up."""
-    side = (f - S_PLAYERS) // P_SIZE
-    p = S_PLAYERS + side * P_SIZE
-    z = (f - p - P_FIELD) // ZONE
+    """Remove the permanent at ``f`` from its zone; the later ones move up. Returns
+    where its row is now."""
+    if S[S_NGONE] - S[S_TAKEN] >= GONE_MAX:
+        S[S_OVERFLOW] = 1
+    gone = S_GONE + S[S_NGONE] % GONE_MAX * F_SIZE
+    for i in range(F_SIZE):
+        S[gone + i] = S[f + i]
+    S[S_NGONE] += 1
+    p = S_PLAYERS + side_of(f) * P_SIZE
+    z = zone_of(f)
     n = S[p + P_NFIELD + z] - 1
     last = p + P_FIELD + z * ZONE + n * F_SIZE
     for i in range(f, last):
@@ -793,6 +869,7 @@ def leave(S, f):
     for i in range(last, last + F_SIZE):
         S[i] = 0
     S[p + P_NFIELD + z] = n
+    return gone
 
 
 def win(S, seat):
@@ -801,17 +878,293 @@ def win(S, seat):
     say(S, SAYS_WINS, seat, 0, 0)
 
 
-def reacts(S, T, f, event):
-    """Whether the permanent's own script reacts to what happens to it."""
+# ----------------------------------------------------------------------
+# Auto-abilities
+# ----------------------------------------------------------------------
+def event(S, what, player, uid, card):
+    """Something happens: ``S_EVENT`` describes it until the next thing does."""
+    for i in range(EV_SIZE):
+        S[S_EVENT + i] = 0
+    S[S_EVENT + EV_WHAT] = what
+    S[S_EVENT + EV_PLAYER] = player
+    S[S_EVENT + EV_UID] = uid
+    S[S_EVENT + EV_CARD] = card & CARD
+    S[S_EVENT + EV_CAUSER] = NONE
+
+
+def triggers_of(what):
+    """The events of a printing (``Q_EVENTS``) that can react to one."""
+    if what == EVENT_ENTERS:
+        return ON_ENTER | ON_ANY_ENTER
+    if what == EVENT_ATTACKS:
+        return ON_ATTACK | ON_ANY_ATTACK
+    if what == EVENT_ATTACK_PHASE:
+        return ON_ATTACK_PHASE
+    if what == EVENT_BLOCKS:
+        return ON_BLOCK | ON_BLOCKED
+    if what == EVENT_DAMAGES:
+        return ON_DAMAGE_OPPONENT
+    if what == EVENT_DAMAGED:
+        return ON_RECEIVE_DAMAGE | ON_OPPONENT_DAMAGE
+    if what == EVENT_SUMMON:
+        return ON_SUMMON
+    if what == EVENT_LEAVES:
+        return ON_LEAVE | ON_ANY_LEAVE
+    return ON_MAIN_1
+
+
+def collect(S, T):
+    """Queue every auto-ability that the event triggers: those of the turn player
+    first, each player's in the order of the field (``AbilityResolver.collect``)."""
+    what = S[S_EVENT + EV_WHAT]
+    wanted = triggers_of(what)
+    if (
+        field_flags(S, S_PLAYERS) | field_flags(S, S_PLAYERS + P_SIZE)
+    ) & GRANTED:  # another card gave it an auto-ability
+        return LEFT_TRIGGER
+    seat = S[S_TURN_PLAYER]
+    for _ in range(2):
+        p = S_PLAYERS + seat * P_SIZE
+        if field_has(S, T, p, Q_EVENTS) & wanted:
+            for z in range(3):
+                for i in range(S[p + P_NFIELD + z]):
+                    react(S, T, p + P_FIELD + z * ZONE + i * F_SIZE, seat, what)
+        if what == EVENT_LEAVES and seat == S[S_EVENT + EV_PLAYER]:
+            f = last_known(S, S[S_EVENT + EV_UID])
+            if S[f + F_FLAGS] & GRANTED:
+                return LEFT_TRIGGER
+            react(S, T, f, seat, what)
+        seat = 1 - seat
+    return DONE
+
+
+def react(S, T, f, seat, what):
+    """Queue what the permanent at ``f`` does about the event."""
     if S[f + F_FLAGS] & NO_AUTO or S[f + F_SUPPRESSED] == S[S_TURN]:
+        return
+    q = (S[f + F_CARD] & PRINTING) * Q_SIZE
+    on, player = q + Q_ON, S[S_EVENT + EV_PLAYER]
+    own = S[f + F_UID] == S[S_EVENT + EV_UID]
+    if what == EVENT_ENTERS:
+        entered = (S[S_EVENT + EV_CARD] & PRINTING) * Q_SIZE
+        if T[q + Q_WATCHES] >= 0:
+            own = S[S_EVENT + EV_CAUSER] == seat and (
+                T[q + Q_WATCHES] == WATCHES_ALL
+                or T[q + Q_WATCHES] == T[entered + Q_KIND]
+            )
+        if own:
+            queue(S, T, f, seat, T[on + ON_ENTER_FIELD_HANDLER])
+        if T[on + ON_CHARACTER_ENTER_HANDLER]:
+            if T[q + Q_MORE] & ENTER_FILTER and not entry_fits(S, T, f, seat):
+                return
+            queue(S, T, f, seat, T[on + ON_CHARACTER_ENTER_HANDLER])
+    elif what == EVENT_ATTACKS:
+        if own or T[q + Q_MORE] & EVERY_ATTACK and player == seat:
+            queue(S, T, f, seat, T[on + ON_ATTACK_HANDLER])
+            queue(S, T, f, seat, T[on + ON_ATTACK_2_HANDLER])
+    elif what == EVENT_ATTACK_PHASE:
+        if player == seat:
+            queue(S, T, f, seat, T[on + ON_ATTACK_PHASE_START_HANDLER])
+    elif what == EVENT_MAIN_1:
+        if player == seat:
+            queue(S, T, f, seat, T[on + ON_MAIN_PHASE_1_START_HANDLER])
+    elif what == EVENT_BLOCKS:
+        blocked = S[f + F_UID] == S[S_EVENT + EV_CAUSER]
+        for i in range(S[S_EVENT + EV_NMEMBERS]):
+            blocked |= S[f + F_UID] == S[S_EVENT + EV_MEMBERS + i]
+        if blocked:
+            queue(S, T, f, seat, T[on + ON_BLOCKED_HANDLER])
+            return
+        if own:
+            queue(S, T, f, seat, T[on + ON_BLOCK_HANDLER])
+            queue(S, T, f, seat, T[on + ON_BLOCK_2_HANDLER])
+    elif what == EVENT_DAMAGES:
+        if own:
+            queue(S, T, f, seat, T[on + ON_DAMAGE_OPPONENT_HANDLER])
+    elif what == EVENT_DAMAGED:
+        if player == seat:
+            queue(S, T, f, seat, T[on + ON_RECEIVE_DAMAGE_HANDLER])
+        else:
+            queue(S, T, f, seat, T[on + ON_OPPONENT_RECEIVE_DAMAGE_HANDLER])
+    elif what == EVENT_SUMMON:
+        if player == seat or not T[q + Q_MORE] & OWN_SUMMONS:
+            queue(S, T, f, seat, T[on + ON_SUMMON_CAST_HANDLER])
+    elif what == EVENT_LEAVES:
+        react_to_leaving(S, T, f, seat, q, own)
+
+
+def react_to_leaving(S, T, f, seat, q, own):
+    on, flags = q + Q_ON, S[S_EVENT + EV_FLAGS]
+    if (
+        T[on + ON_DAMAGED_FORWARD_BREAK_ZONE_HANDLER]
+        and S[S_EVENT + EV_ZONE] == TEXT_BREAK_ZONE
+        and flags & WAS_FORWARD
+        and not own
+    ):
+        for i in range(S[S_NDEALT]):
+            if S[S_DEALT + 2 * i] == S[S_EVENT + EV_UID]:
+                if S[S_DEALT + 2 * i + 1] == S[f + F_UID]:
+                    handler = T[on + ON_DAMAGED_FORWARD_BREAK_ZONE_HANDLER]
+                    queue(S, T, f, seat, handler)
+                    break
+    if T[on + ON_LEAVE_FIELD_HANDLER]:
+        every = T[q + Q_MORE] & EVERY_LEAVE and S[S_EVENT + EV_PLAYER] == seat
+        if own or every:
+            queue(S, T, f, seat, T[on + ON_LEAVE_FIELD_HANDLER])
+    elif flags & BROKEN:
+        if T[on + ON_BROKEN_HANDLER]:
+            if own:
+                queue(S, T, f, seat, T[on + ON_BROKEN_HANDLER])
+        elif flags & WAS_BACKUP:
+            queue(S, T, f, seat, T[on + ON_BACKUP_BROKEN_HANDLER])
+
+
+def entry_fits(S, T, f, seat):
+    """Whether the Character that enters is one ``on_character_enter`` asks for."""
+    g = find(S, S[S_EVENT + EV_UID])
+    if not g:
         return False
-    return T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_EVENTS] & event != 0
+    spec = T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_FILTER]
+    if not spec:
+        S[S_OVERFLOW] = 1
+        return False
+    scope = T[spec + SP_SCOPE]
+    if scope and (scope == 1) != (side_of(g) == seat):
+        return False
+    return matches(S, T, g, spec, S[f + F_UID])
 
 
-def anybody_reacts(S, T, event):
-    """Whether a card of either player reacts to such events of any card."""
-    for p in (S_PLAYERS, S_PLAYERS + P_SIZE):
-        if field_has(S, T, p, Q_EVENTS) & event or field_flags(S, p) & GRANTED:
+def queue(S, T, f, seat, handler):
+    """An auto-ability of the permanent at ``f`` waits to be put on the stack."""
+    if not handler:
+        return
+    n = S[S_NPENDING]
+    if n >= PENDING_MAX:
+        S[S_OVERFLOW] = 1
+        return
+    e = S_PENDING + n * E_SIZE
+    for i in range(E_SIZE):
+        S[e + i] = 0
+    S[e + E_SERIAL] = S[S_NEXT_SERIAL]
+    S[S_NEXT_SERIAL] += 1
+    S[e + E_KIND] = IS_TRIGGER
+    S[e + E_SEAT] = seat
+    S[e + E_CARD] = S[f + F_CARD] & CARD
+    S[e + E_UID] = S[f + F_UID]
+    S[e + E_HANDLER] = handler
+    for i in range(EV_SIZE):
+        S[e + E_EVENT + i] = S[S_EVENT + i]
+    S[S_NPENDING] = n + 1
+
+
+def depart(S, T, f, zone, says, broken, cause, causer):
+    """The permanent at ``f`` goes from the field to ``zone``, a text, and whatever
+    that triggers waits. ``cause``: how the effect that breaks it counts."""
+    if S[S_PYTHON_EFFECTS] or S[f + F_REMOVAL] == S[S_TURN]:
+        return LEFT_EFFECTS
+    side, z = side_of(f), zone_of(f)
+    p, card, uid = S_PLAYERS + side * P_SIZE, S[f + F_CARD] & CARD, S[f + F_UID]
+    leave(S, f)
+    if zone == TEXT_HAND:
+        put(S, p + P_NHAND, p + P_HAND, HAND_MAX, card)
+    elif zone == TEXT_BREAK_ZONE:
+        put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, card)
+        more = field_has(S, T, S_PLAYERS, Q_MORE)
+        if (more | field_has(S, T, S_PLAYERS + P_SIZE, Q_MORE)) & REMOVES_BROKEN:
+            return LEFT_FIELD_RULE
+    else:
+        put(S, p + P_NREMOVED, p + P_REMOVED, REMOVED_MAX, card)
+    say(S, says, card, 0, 0)
+    event(S, EVENT_LEAVES, side, uid, card)
+    S[S_EVENT + EV_ZONE] = zone
+    was = WAS_FORWARD if z == FORWARD else WAS_BACKUP if z == BACKUP else WAS_MONSTER
+    S[S_EVENT + EV_FLAGS] = was | BROKEN if broken else was
+    S[S_EVENT + EV_CAUSE] = cause
+    S[S_EVENT + EV_CAUSER] = causer
+    return collect(S, T)
+
+
+# ----------------------------------------------------------------------
+# Which permanents a description fits
+# ----------------------------------------------------------------------
+def matches(S, T, f, spec, me):
+    """``permanent_matches``: whether the permanent at ``f`` is one that ``spec``
+    describes, for an effect of the permanent ``me``."""
+    if not T[spec + SP_ZONES] >> zone_of(f) & 1:
+        return False
+    q, uid = (S[f + F_CARD] & PRINTING) * Q_SIZE, S[f + F_UID]
+    if T[spec + SP_NOT_SELF] and uid == me:
+        return False
+    if T[spec + SP_ELEMENTS] or T[spec + SP_NOT_ELEMENTS]:
+        has = T[q + Q_ELEMENTS]
+        if S[f + F_FLAGS] & RARE or not has:
+            has = ask(S, ASK_ELEMENTS, f, 0)
+        if T[spec + SP_ELEMENTS] and not has & T[spec + SP_ELEMENTS]:
+            return False
+        if has & T[spec + SP_NOT_ELEMENTS]:
+            return False
+    if not card_fits(T, q, spec):
+        return False
+    wanted = T[spec + SP_DULL]
+    if wanted != NONE and (S[f + F_FLAGS] & DULL != 0) != wanted:
+        return False
+    wanted = T[spec + SP_DAMAGED]
+    if wanted != NONE and (S[f + F_DAMAGE] > 0) != wanted:
+        return False
+    wanted = T[spec + SP_ATTACKING]
+    if wanted != NONE:
+        attacks_now = uid == S[S_ATTACKER]
+        for i in range(S[S_NPARTY]):
+            attacks_now |= S[S_PARTY + i] == uid
+        if attacks_now != wanted:
+            return False
+    wanted = T[spec + SP_BLOCKING]
+    if wanted != NONE and (uid == S[S_BLOCKER]) != wanted:
+        return False
+    if T[spec + SP_JOBS] and not has_job(S, T, f, q, T[spec + SP_JOBS]):
+        return False
+    other = T[spec + SP_ANY]
+    if other:
+        while other and not matches(S, T, f, other, me):
+            other = T[other + SP_NEXT]
+        return other != 0
+    return True
+
+
+def card_fits(T, q, spec):
+    """The part of a description that only depends on the printing at ``q``."""
+    cost = T[q + Q_PRICE]
+    if T[spec + SP_MIN] != NONE and cost < T[spec + SP_MIN]:
+        return False
+    if T[spec + SP_MAX] != NONE and cost > T[spec + SP_MAX]:
+        return False
+    if T[spec + SP_NAMES] and not has_any(T, q, T[spec + SP_NAMES]):
+        return False
+    if T[spec + SP_NOT_NAMES] and has_any(T, q, T[spec + SP_NOT_NAMES]):
+        return False
+    if T[spec + SP_CATEGORIES] or T[spec + SP_CATEGORIES_2]:
+        shared = T[q + Q_CATEGORIES] & T[spec + SP_CATEGORIES]
+        if not shared | T[q + Q_CATEGORIES + 1] & T[spec + SP_CATEGORIES_2]:
+            return False
+    return True
+
+
+def has_any(T, q, names):
+    """Whether a printing has one of these names: how many, then each."""
+    for i in range(1, T[names] + 1):
+        if has_name(T, q, T[names + i]):
+            return True
+    return False
+
+
+def has_job(S, T, f, q, jobs):
+    if S[f + F_FLAGS] & (RARE | MINOR) or T[q + Q_MORE] & JOB_RULE:
+        S[S_OVERFLOW] = 1
+        return False
+    if T[q + Q_MORE] & ALL_JOBS and S[f + F_SUPPRESSED] != S[S_TURN]:
+        return True
+    for i in range(1, T[jobs] + 1):
+        if T[q + Q_JOB] == T[jobs + i]:
             return True
     return False
 
@@ -820,10 +1173,10 @@ def anybody_reacts(S, T, event):
 # Rule processes (CR 12.3)
 # ----------------------------------------------------------------------
 def calm(S, T):
-    """Whether :func:`settle` has nothing to do for certain. Changes nothing."""
+    """Whether ``effects.settle`` has nothing to do for certain. Changes nothing."""
     a, b = S_PLAYERS, S_PLAYERS + P_SIZE
     board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
-    if board & (STATE_TRIGGER | BREAK_RULE):
+    if board & (STATE_TRIGGER | BREAK_RULE) or S[S_NPENDING]:
         return False
     if S[a + P_NDAMAGE] >= S[S_DAMAGE_LIMIT] or S[b + P_NDAMAGE] >= S[S_DAMAGE_LIMIT]:
         return False
@@ -836,18 +1189,6 @@ def calm(S, T):
                     if own_power(S, T, f) <= (damage if damage > 0 else 0):
                         return False
     return True
-
-
-def settle(S, T, who):
-    """The rule processes, and whether an auto-ability triggers from the state."""
-    left = processes(S, T, who)
-    if left or is_over(S):
-        return left
-    board = field_has(S, T, S_PLAYERS, Q_FLAGS)
-    if (board | field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)) & STATE_TRIGGER:
-        if ask(ASK_STATE_TRIGGER, 0, 0):
-            return LEFT_TRIGGER
-    return DONE
 
 
 def processes(S, T, who):
@@ -878,11 +1219,13 @@ def processes(S, T, who):
                     who[n] = S[f + F_UID]
                     n += 1
         if n == 0:
-            if board & BREAK_RULE and ask(ASK_BREAK_RULE, 0, 0):
+            if board & BREAK_RULE and ask(S, ASK_BREAK_RULE, 0, 0):
                 return LEFT_FIELD_RULE
             break
+        if n > 1 and watches_damaged(S, T, who, n):
+            return LEFT_TRIGGER
         for i in range(n):
-            left = destroy(S, T, find(S, who[i]))
+            left = destroy(S, T, find(S, who[i]), BY_NOTHING, NONE)
             if left:
                 return left
     limit = S[S_DAMAGE_LIMIT]
@@ -898,503 +1241,16 @@ def processes(S, T, who):
     return DONE
 
 
-def destroy(S, T, f):
+def watches_damaged(S, T, who, n):
+    """Whether one of those that break together looks for the others after it has
+    left (``Game.rule_process_leavers``)."""
+    for i in range(n):
+        q = (S[find(S, who[i]) + F_CARD] & PRINTING) * Q_SIZE
+        if T[q + Q_ON + ON_DAMAGED_FORWARD_BREAK_ZONE_HANDLER]:
+            return True
+    return False
+
+
+def destroy(S, T, f, cause, causer):
     """Break the permanent at ``f``: it goes to the Break Zone."""
-    if (
-        S[f + F_REMOVAL] == S[S_TURN]
-        or reacts(S, T, f, ON_LEAVE | ON_ANY_LEAVE)
-        or S[f + F_FLAGS] & GRANTED
-        or S[S_PYTHON_EFFECTS]
-    ):
-        return LEFT_TRIGGER
-    card = S[f + F_CARD]
-    p = S_PLAYERS + (f - S_PLAYERS) // P_SIZE * P_SIZE
-    leave(S, f)
-    put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, card)
-    say(S, SAYS_BREAKS, card, 0, 0)
-    if anybody_reacts(S, T, ON_ANY_LEAVE):
-        return LEFT_TRIGGER
-    return DONE
-
-
-# ----------------------------------------------------------------------
-# Combat
-# ----------------------------------------------------------------------
-def attackers(S, who):
-    """The attacking Forwards still on the field, party first."""
-    n = 0
-    for i in range(S[S_NPARTY]):
-        if find(S, S[S_PARTY + i]):
-            who[n] = S[S_PARTY + i]
-            n += 1
-    if n == 0 and find(S, S[S_ATTACKER]):
-        who[0] = S[S_ATTACKER]
-        n = 1
-    return n
-
-
-def begin_attack_phase(S, T, p):
-    if S[S_PHASE] == ATTACK:
-        return DONE
-    S[S_PHASE] = ATTACK
-    if field_has(S, T, p, Q_EVENTS) & ON_ATTACK_PHASE or field_flags(S, p) & GRANTED:
-        return LEFT_TRIGGER
-    return DONE
-
-
-def attack(S, T, code, who):
-    """Declare an attack or a party attack."""
-    seat = S[S_TURN_PLAYER]
-    p = S_PLAYERS + seat * P_SIZE
-    left = begin_attack_phase(S, T, p)
-    if left:
-        return left
-    board = field_has(S, T, p, Q_FLAGS)
-    board |= field_has(S, T, S_PLAYERS + (1 - seat) * P_SIZE, Q_FLAGS)
-    party = code & ~CARD == DO_PARTY
-    chosen = code & CARD
-    n = triggers = 0
-    for i in range(S[p + P_NFIELD + FORWARD]):
-        if not (chosen >> i & 1 if party else chosen == i):
-            continue
-        f = p + P_FIELD + i * F_SIZE
-        if S[f + F_ATTACKED] != S[S_TURN]:
-            S[f + F_ATTACKS] = 0
-        S[f + F_ATTACKED] = S[S_TURN]
-        S[f + F_ATTACKS] += 1
-        if not has_keyword(S, T, f, BRAVE, board):
-            S[f + F_FLAGS] |= DULL
-        triggers |= reacts(S, T, f, ON_ATTACK)
-        who[n] = f
-        n += 1
-    S[S_ATTACKER] = S[who[0] + F_UID]
-    if party:
-        S[S_NPARTY] = n
-        say(S, SAYS_PARTY, seat, n, 0)
-        for i in range(n):
-            S[S_PARTY + i] = S[who[i] + F_UID]
-            say(S, SAYS_MEMBER, S[who[i] + F_CARD], 0, 0)
-    else:
-        say(S, SAYS_ATTACKS, seat, S[who[0] + F_CARD], 0)
-    if triggers or anybody_reacts(S, T, ON_ANY_ATTACK):
-        return LEFT_TRIGGER
-    open_step(S, ATTACK_RESPONSE)
-    return DONE
-
-
-def open_step(S, step):
-    S[S_STEP] = step
-    S[S_PASSED] = 0
-    S[S_PRIORITY] = S[S_TURN_PLAYER]
-
-
-def block(S, T, index, who):
-    defender = S_PLAYERS + (1 - S[S_TURN_PLAYER]) * P_SIZE
-    f = defender + P_FIELD + index * F_SIZE
-    S[S_BLOCKER] = S[f + F_UID]
-    n = attackers(S, who)
-    say(S, SAYS_BLOCKS, S[f + F_CARD], n, 0)
-    triggers = reacts(S, T, f, ON_BLOCK) or anybody_reacts(S, T, 0)
-    for i in range(n):
-        g = find(S, who[i])
-        say(S, SAYS_MEMBER, S[g + F_CARD], 0, 0)
-        triggers |= reacts(S, T, g, ON_BLOCKED)
-    if triggers:
-        return LEFT_TRIGGER
-    open_step(S, BLOCK_RESPONSE)
-    return DONE
-
-
-def hurt(S, T, target, amount, who, n, board):
-    """Battle damage to the Forward ``target`` from ``n`` permanents."""
-    f = find(S, target)
-    dealt = amount if amount > 0 and S[f + F_SHIELD] != S[S_TURN] else 0
-    # The powers it names are those from before the damage.
-    if n == 1:
-        say(S, SAYS_TAKES, S[f + F_CARD], dealt, amount)
-        say(S, SAYS_MEMBER, S[find(S, who[0]) + F_CARD], 0, 0)
-    else:
-        say(S, SAYS_TAKES_PARTY, S[f + F_CARD], dealt, amount)
-        for i in range(n):
-            g = find(S, who[i])
-            say(S, SAYS_MEMBER, S[g + F_CARD], power_of(S, T, g, board), 0)
-    if amount > 0 and not dealt:
-        S[f + F_SHIELD] = NONE
-    if not dealt:
-        return
-    S[f + F_DAMAGE] += dealt
-    for i in range(n):
-        k = S[S_NDEALT]
-        if k >= DEALT_MAX:
-            S[S_OVERFLOW] = 1
-            return
-        S[S_DEALT + 2 * k] = target
-        S[S_DEALT + 2 * k + 1] = who[i]
-        S[S_NDEALT] = k + 1
-
-
-def strike(S, T, who, board):
-    """The attacking Forwards still there deal their damage to the blocker."""
-    n = attackers(S, who)
-    total = 0
-    for i in range(n):
-        total += power_of(S, T, find(S, who[i]), board)
-    hurt(S, T, S[S_BLOCKER], total, who, n, board)
-
-
-def strike_back(S, T, who, board):
-    """The blocker deals its damage to the first attacking Forward."""
-    f = find(S, S[S_BLOCKER])
-    if not f or not attackers(S, who):
-        return
-    target = who[0]
-    who[0] = S[S_BLOCKER]
-    hurt(S, T, target, power_of(S, T, f, board), who, 1, board)
-
-
-def battle(S, T, who):
-    """Battle damage between the attacking Forwards and the blocker."""
-    n = attackers(S, who)
-    if n == 0:
-        return DONE
-    if not find(S, S[S_BLOCKER]):
-        say(S, SAYS_BLOCKER_GONE, 0, 0, 0)
-        return DONE
-    a, b = S_PLAYERS, S_PLAYERS + P_SIZE
-    board = field_has(S, T, a, Q_FLAGS) | field_has(S, T, b, Q_FLAGS)
-    # A member of the party that has left still protects the others (1-165C).
-    if board & DAMAGE_RULE or S[S_PYTHON_EFFECTS] or n < S[S_NPARTY]:
-        return LEFT_DAMAGE_RULE
-    if (field_flags(S, a) | field_flags(S, b)) & RARE:
-        return LEFT_RARE
-    attack_first = 1
-    for i in range(n):
-        attack_first &= has_keyword(S, T, find(S, who[i]), FIRST_STRIKE, board)
-    block_first = has_keyword(S, T, find(S, S[S_BLOCKER]), FIRST_STRIKE, board)
-    if attack_first == block_first:
-        strike(S, T, who, board)
-        strike_back(S, T, who, board)
-        return DONE
-    if attack_first:
-        strike(S, T, who, board)
-    else:
-        strike_back(S, T, who, board)
-    left = processes(S, T, who)
-    if left or is_over(S):
-        return left
-    if attack_first:
-        strike_back(S, T, who, board)
-    elif attackers(S, who) and find(S, S[S_BLOCKER]):
-        strike(S, T, who, board)
-    elif attackers(S, who):
-        return LEFT_LIMIT
-    return DONE
-
-
-def hit_player(S, T, who):
-    """An unblocked attack: one point of damage to the defending player."""
-    n = attackers(S, who)
-    if n == 0:
-        return DONE
-    seat = 1 - S[S_TURN_PLAYER]
-    p, o = S_PLAYERS + seat * P_SIZE, S_PLAYERS + (1 - seat) * P_SIZE
-    say(S, SAYS_UNBLOCKED, seat, 0, 0)
-    board = field_has(S, T, p, Q_FLAGS) | field_has(S, T, o, Q_FLAGS)
-    if board & (DAMAGE_RULE | BREAK_RULE):
-        return LEFT_DAMAGE_RULE
-    if S[p + P_NDECK] == 0:
-        win(S, 1 - seat)
-        return DONE
-    card = take(S, p + P_NDECK, p + P_DECK, S[p + P_NDECK] - 1)
-    put(S, p + P_NDAMAGE, p + P_DAMAGE, DAMAGE_MAX, card)
-    damage = S[p + P_NDAMAGE]
-    if T[(card & PRINTING) * Q_SIZE + Q_FLAGS] & EX_BURST and (
-        damage < S[S_DAMAGE_LIMIT] or S[S_EX_AT_LIMIT]
-    ):
-        return LEFT_EX_BURST
-    if (
-        field_has(S, T, p, Q_EVENTS) & ON_RECEIVE_DAMAGE
-        or field_has(S, T, o, Q_EVENTS) & ON_OPPONENT_DAMAGE
-        or anybody_reacts(S, T, 0)
-    ):
-        return LEFT_TRIGGER
-    say(S, SAYS_DAMAGE, seat, 1, damage)
-    if damage >= S[S_DAMAGE_LIMIT]:
-        win(S, 1 - seat)
-    for i in range(n):
-        if reacts(S, T, find(S, who[i]), ON_DAMAGE_OPPONENT):
-            return LEFT_TRIGGER
-    return DONE
-
-
-def end_combat(S):
-    S[S_ATTACKER] = S[S_BLOCKER] = S[S_PRIORITY] = S[S_INTENT] = NONE
-    S[S_NPARTY] = S[S_PASSED] = 0
-    S[S_STEP] = ATTACK_DECLARATION
-
-
-def end_attack_phase(S, intent):
-    S[S_PHASE] = MAIN_2
-    S[S_STEP] = S[S_PRIORITY] = NONE
-    S[S_PASSED] = 0
-    S[S_INTENT] = intent
-    say(S, SAYS_ATTACK_ENDS, 0, 0, 0)
-
-
-# ----------------------------------------------------------------------
-# Turns
-# ----------------------------------------------------------------------
-def end_turn(S, T):
-    """The End Phase up to the discard to the hand limit."""
-    S[S_PHASE] = END
-    seat = S[S_TURN_PLAYER]
-    if S[S_PYTHON_EFFECTS]:
-        return LEFT_EFFECTS
-    over = S[S_PLAYERS + seat * P_SIZE + P_NHAND] - S[S_HAND_LIMIT]
-    if over > 0:
-        S[S_DISCARDING] = 1
-        say(S, SAYS_MUST_DISCARD, seat, over, 0)
-        return DONE
-    return clean_up(S, T)
-
-
-def discard(S, T, cards):
-    """The turn player discards the chosen cards to the hand limit."""
-    seat = S[S_TURN_PLAYER]
-    p = S_PLAYERS + seat * P_SIZE
-    if S[p + P_NHAND] > HAND_BITS:
-        return LEFT_LIMIT
-    S[S_DISCARDING] = 0
-    for i in range(S[p + P_NHAND] - 1, -1, -1):
-        if cards >> i & 1:
-            card = take(S, p + P_NHAND, p + P_HAND, i)
-            put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, card)
-            say(S, SAYS_DISCARDS, seat, card, 0)
-    return clean_up(S, T)
-
-
-def clean_up(S, T):
-    """What lasts until the end of the turn ends (9.5.1.3); the next begins."""
-    if S[S_PYTHON_EFFECTS]:
-        return LEFT_EFFECTS
-    turn = S[S_TURN]
-    for p in (S_PLAYERS, S_PLAYERS + P_SIZE):
-        for z in range(3):
-            for i in range(S[p + P_NFIELD + z]):
-                f = p + P_FIELD + z * ZONE + i * F_SIZE
-                flags = S[f + F_FLAGS]
-                if flags & (GRANTED | FORWARD_EXPIRES):
-                    return LEFT_RARE
-                if flags & (RARE | MINOR):
-                    if not flags & PASSING:
-                        return LEFT_RARE
-                    S[f + F_FLAGS] = flags & ~(RARE | MINOR | PASSING)
-                S[f + F_DAMAGE] = S[f + F_BONUS] = 0
-                S[f + F_USED] = S[f + F_MUST_BLOCK] = NONE
-                if S[f + F_ATTACK_LIMIT] > 1:
-                    S[f + F_ATTACK_LIMIT] = 1
-                if S[f + F_OVERRIDE_UNTIL] == turn:
-                    S[f + F_OVERRIDE] = S[f + F_OVERRIDE_UNTIL] = NONE
-                if S[f + F_SUPPRESSED] == turn:
-                    S[f + F_SUPPRESSED] = NONE
-    S[S_CASTS] = S[S_NDEALT] = 0
-    S[S_PHASE] = END
-    if turn >= S[S_MAX_TURNS]:
-        S[S_DRAWN] = 1
-        say(S, SAYS_TURN_LIMIT, 0, 0, 0)
-        return DONE
-    S[S_TURN_PLAYER] = 1 - S[S_TURN_PLAYER]
-    S[S_TURN] = turn + 1
-    return start_turn(S, T)
-
-
-def start_turn(S, T):
-    seat = S[S_TURN_PLAYER]
-    p, o = S_PLAYERS + seat * P_SIZE, S_PLAYERS + (1 - seat) * P_SIZE
-    if (field_has(S, T, p, Q_FLAGS) | field_has(S, T, o, Q_FLAGS)) & ACTIVATION_RULE:
-        return LEFT_FIELD_RULE
-    for z in range(3):
-        for i in range(S[p + P_NFIELD + z]):
-            f = p + P_FIELD + z * ZONE + i * F_SIZE
-            if S[f + F_FLAGS] & (FROZEN | SKIPS_ACTIVATION):
-                S[f + F_FLAGS] &= ~(FROZEN | SKIPS_ACTIVATION)
-            else:
-                S[f + F_FLAGS] &= ~DULL
-    S[S_PHASE] = DRAW
-    for i in range(2):
-        if S[p + P_NDECK] == 0:
-            win(S, 1 - seat)
-            return DONE
-        card = take(S, p + P_NDECK, p + P_DECK, S[p + P_NDECK] - 1)
-        put(S, p + P_NHAND, p + P_HAND, HAND_MAX, card)
-    S[S_PHASE] = MAIN_1
-    end_combat(S)
-    S[S_STEP] = NONE
-    S[S_NSTACK] = 0
-    say(S, SAYS_TURN, seat, 0, 0)
-    if field_has(S, T, p, Q_EVENTS) & ON_MAIN_1 or field_flags(S, p) & GRANTED:
-        return LEFT_TRIGGER
-    return DONE
-
-
-# ----------------------------------------------------------------------
-# Priority (CR 11.1)
-# ----------------------------------------------------------------------
-def pass_priority(S, T, seat, who):
-    """``seat`` forfeits priority; when both have, the step ends."""
-    S[S_PASSED] |= 1 << seat
-    if not S[S_PASSED] >> (1 - seat) & 1:
-        S[S_PRIORITY] = 1 - seat
-        return DONE
-    S[S_PASSED] = 0
-    if S[S_NSTACK]:
-        return LEFT_STACK
-    S[S_PRIORITY] = NONE
-    return end_step(S, T, who)
-
-
-def end_step(S, T, who):
-    """Both players passed on an empty stack."""
-    phase, step, intent = S[S_PHASE], S[S_STEP], S[S_INTENT]
-    p = S_PLAYERS + S[S_TURN_PLAYER] * P_SIZE
-    if phase == MAIN_1:
-        S[S_STEP] = NONE
-        return begin_attack_phase(S, T, p)
-    if phase == MAIN_2:
-        S[S_INTENT] = NONE
-        return end_turn(S, T)
-    if step == NONE:
-        S[S_INTENT] = NONE
-        if intent == TO_ATTACK:
-            return attack_if_legal(S, T, who)
-        if field_has(S, T, p, Q_FLAGS) & MUST_ATTACK and ask(ASK_MUST_ATTACK, 0, 0):
-            return LEFT_FIELD_RULE
-        end_attack_phase(S, NONE if intent == NONE else TO_END_TURN)
-    elif step == ATTACK_RESPONSE:
-        if attackers(S, who):
-            S[S_STEP] = BLOCKER_DECLARATION
-        else:
-            say(S, SAYS_ATTACK_GONE, 0, 0, 0)
-            end_combat(S)
-    elif step == BLOCK_RESPONSE:
-        left = battle(S, T, who) if S[S_BLOCKER] != NONE else hit_player(S, T, who)
-        S[S_STEP] = DAMAGE_RESOLUTION
-        return left
-    elif step == DAMAGE_RESOLUTION:
-        end_combat(S)
-    return DONE
-
-
-def attack_if_legal(S, T, who):
-    """Declare the attack the turn player passed priority for."""
-    p = S_PLAYERS + S[S_TURN_PLAYER] * P_SIZE
-    board = field_has(S, T, S_PLAYERS, Q_FLAGS)
-    board |= field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)
-    code = S[S_INTENT_ACTION]
-    chosen, shared = code & CARD, 255
-    party = code & ~CARD == DO_PARTY
-    if party and field_has(S, T, p, Q_FLAGS) & PARTY_RULE:
-        return LEFT_FIELD_RULE
-    legal_now = party or chosen < S[p + P_NFIELD + FORWARD]
-    for i in range(S[p + P_NFIELD + FORWARD]):
-        if not (chosen >> i & 1 if party else chosen == i):
-            continue
-        f = p + P_FIELD + i * F_SIZE
-        may = may_attack(S, T, f, board)
-        if party and S[f + F_FLAGS] & RARE:
-            return LEFT_RARE
-        shared &= T[(S[f + F_CARD] & PRINTING) * Q_SIZE + Q_ELEMENTS]
-        if not may or not is_forward(S, T, f):
-            legal_now = 0
-    if party and (not shared or chosen >> S[p + P_NFIELD + FORWARD]):
-        legal_now = 0
-    if not legal_now:
-        say(S, SAYS_NOT_LEGAL, 0, 0, 0)
-        S[S_STEP] = ATTACK_DECLARATION
-        return DONE
-    return attack(S, T, code, who)
-
-
-# ----------------------------------------------------------------------
-# Actions
-# ----------------------------------------------------------------------
-def play_card(S, T, seat, code, cards):
-    """Play a Character from hand, paid with Backups and discards."""
-    p = S_PLAYERS + seat * P_SIZE
-    index, backups = code & 255, code >> 8 & 0xFFFF
-    card = S[p + P_HAND + index] & CARD
-    q = (card & PRINTING) * Q_SIZE
-    kind = T[q + Q_KIND]
-    if kind == SUMMON:
-        return LEFT_SUMMON
-    if S[p + P_NHAND] > HAND_BITS:
-        return LEFT_LIMIT
-    board = field_has(S, T, S_PLAYERS, Q_FLAGS) | T[q + Q_FLAGS]
-    board |= field_has(S, T, S_PLAYERS + P_SIZE, Q_FLAGS)
-    if board & ENTRY_RULE:
-        return LEFT_FIELD_RULE
-    for i in range(S[p + P_NFIELD + BACKUP]):
-        if backups >> i & 1:
-            S[p + P_FIELD + ZONE + i * F_SIZE + F_FLAGS] |= DULL
-    for i in range(S[p + P_NHAND]):
-        if cards >> i & 1:
-            put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, S[p + P_HAND + i] & CARD)
-    for i in range(S[p + P_NHAND] - 1, -1, -1):
-        if i == index or cards >> i & 1:
-            take(S, p + P_NHAND, p + P_HAND, i)
-    say(S, SAYS_PLAYS, seat, card, 0)
-    f = enter(S, T, p, card, DULL if kind == BACKUP else 0)
-    if not f:
-        return LEFT_OVERFLOW
-    if S[p + P_NFIELD + BACKUP] > S[S_MAX_BACKUPS]:
-        return LEFT_LIMIT
-    if T[q + Q_LIGHT_DARK] >= 0:
-        for z in range(3):
-            for i in range(S[p + P_NFIELD + z]):
-                g = p + P_FIELD + z * ZONE + i * F_SIZE
-                if (
-                    g != f
-                    and T[(S[g + F_CARD] & PRINTING) * Q_SIZE + Q_LIGHT_DARK] >= 0
-                ):
-                    return LEFT_LIMIT
-    if reacts(S, T, f, ON_ENTER) or anybody_reacts(S, T, ON_ANY_ENTER):
-        return LEFT_TRIGGER
-    return DONE
-
-
-def act(S, T, code, cards, who):
-    """Do what the action says, before priority is settled again."""
-    kind = code & ~CARD
-    step, seat = S[S_STEP], decider(S)
-    if kind == DO_PLAY:
-        S[S_INTENT] = NONE
-        return play_card(S, T, seat, code, cards)
-    if kind == DO_ABILITY:
-        return LEFT_ABILITY
-    if kind == DO_ATTACK or kind == DO_PARTY:
-        if step == ATTACK_DECLARATION:
-            return attack(S, T, code, who)
-        S[S_INTENT] = TO_ATTACK
-        S[S_INTENT_ACTION] = code
-        return pass_priority(S, T, seat, who)
-    if kind == DO_BLOCK:
-        return block(S, T, code & CARD, who)
-    if kind == DO_END_TURN:
-        S[S_INTENT] = TO_END_TURN
-        return pass_priority(S, T, seat, who)
-    if kind == DO_DISCARD:
-        return discard(S, T, cards)
-    if step == BLOCKER_DECLARATION:
-        say(S, SAYS_NO_BLOCK, 0, 0, 0)
-        open_step(S, BLOCK_RESPONSE)
-        return DONE
-    if step == ATTACK_DECLARATION:
-        if field_has(S, T, S_PLAYERS + seat * P_SIZE, Q_FLAGS) & MUST_ATTACK:
-            if ask(ASK_MUST_ATTACK, 0, 0):
-                return LEFT_FIELD_RULE
-        end_attack_phase(S, NONE)
-        return DONE
-    if S[S_PHASE] == ATTACK and step == NONE:
-        if seat == S[S_TURN_PLAYER] and S[S_NSTACK] == 0:
-            S[S_INTENT] = NO_ATTACK
-    return pass_priority(S, T, seat, who)
+    return depart(S, T, f, TEXT_BREAK_ZONE, SAYS_BREAKS, True, cause, causer)

@@ -328,6 +328,8 @@ class CardScript(ScriptCache):
     # A script filed under a reprint code that replaces the canonical
     # card's script for that printing only (issue #68; see LuaCardRegistry).
     printing_override: bool = False
+    # The Lua text, for the programs of the block engine (``flat/programs.py``)
+    source: str = ""
 
     def __post_init__(self) -> None:
         if self.handlers is None:
@@ -761,6 +763,7 @@ class LuaCardRegistry:
             choice_lines=choice_lines(source),
             also_named=also_named,
             printing_override=printing_override,
+            source=source,
         )
 
     def get(self, code: str) -> CardScript | None:

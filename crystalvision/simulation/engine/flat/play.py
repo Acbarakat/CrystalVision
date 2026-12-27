@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from array import array
+from dataclasses import replace
 from typing import Any
 
 from .. import compiled
@@ -41,18 +42,17 @@ from ..actions import (
 )
 from ..agents import RandomAgent
 from ..cards import Card
-from ..draws import pick
+from ..draws import Tape, pick
 from ..heuristics import HeuristicPaymentAgent, SeatPayments
 from ..rules import RESPONSE_WINDOWS, Game
 from ..scripting import get_registry
 from ..state import GameState, Permanent, Step
-from .arrays import copy_state, pointer
+from .arrays import copy_block, pointer
 from .asking import Asked, answers
 from .blocks import ZONES, decode_attack, encode
 from .bridge import Bridge, number
 from .core import (
     ability_payments,
-    act,
     calm,
     card_payments,
     count_kind,
@@ -64,12 +64,12 @@ from .core import (
     last_chance,
     legal,
     monster_abilities,
-    pass_priority,
     payments,
-    settle,
 )
+from .effects import settle
 from .layout import *  # noqa: F403
 from .printings import ELEMENTS, NotFlat, elements, need
+from .turns import act, pass_priority
 
 SWITCH = "CRYSTALVISION_BLOCK_PLAY"
 KEYWORDS = {HASTE: "Haste", BRAVE: "Brave", FIRST_STRIKE: "First Strike"}
@@ -93,9 +93,16 @@ def plays_on_block() -> bool:
     return chosen == "on" or chosen == "auto" and compiled.active()
 
 
-#: Room for the block before a step. Each step takes one and gives it back, so that
-#: a game that waits for its next move needs none.
-ROOM: list[array] = []
+#: Room for a step: for the block before it, for a copy on which targets are chosen,
+#: and for what runs. Each step takes one and gives it back, so that a game that waits
+#: for its next move needs none.
+ROOM: list[tuple[array, array, array]] = []
+CHOICES = {"deterministic": TAKES_FIRST, "random": DRAWS_LOTS, "heuristic": AIMS}
+
+
+def new_room() -> tuple[array, array, array]:
+    sizes = S_SIZE, S_SIZE, 1 + FRAMES_MAX * R_SIZE
+    return tuple([array("i", bytes(4 * size)) for size in sizes])
 
 
 class BlockPlay(Asked):
@@ -117,6 +124,10 @@ class BlockPlay(Asked):
         "quiet",
         "error",
         "counts",
+        "selector",
+        "selectors",
+        "drawn",
+        "shuffled",
     )
 
     def __init__(self, like: BlockPlay | None = None) -> None:
@@ -143,11 +154,20 @@ class BlockPlay(Asked):
         self.error: BaseException | None = None  # raised by a question
         #: ``(step, answer)`` -> how often, for who wants to know (``shadow.py``)
         self.counts: dict[tuple[int, int], int] | None = None
+        #: The ``target_selector`` of the game, and the ``SeededSelectors`` that makes
+        #: all choices if there is one
+        self.selector: Any = None
+        self.selectors: Any = None
+        #: What a step has drawn from the random numbers of ``selectors`` and of the
+        #: game: the engine gets the same if it has to play the step after all
+        self.drawn: list = []
+        self.shuffled: list = []
 
     def renew(self, like: Bridge | None) -> None:
         """Start with an empty block."""
         self.bridge = Bridge(like)
         self.bridge.quiet = self.quiet
+        self.selector = None
 
     def silence(self) -> None:
         """Leave out the log from now on: nobody reads it."""
@@ -199,18 +219,79 @@ class BlockPlay(Asked):
             except NotFlat:
                 self.play(game, action, -1, 0, 0, trusted)
                 return
+        elif game.ability_resolver.target_selector is not self.selector:
+            self.find_selectors(game)
         code, cards = self.numbers(game, action)
+        if not trusted and code & ~CARD == DO_ABILITY:
+            code = 0  # which checks it
         seat = decider(pointer(self.bridge.block))
         self.play(game, action, seat, code, cards, trusted)
 
     def numbers(self, game: Game, action: Any) -> tuple[int, int]:
         """``action`` as :meth:`move` takes it."""
         if isinstance(action, ActivateAbility):
-            return 0, 0
+            return self.write_payment(game, action), 0
         try:
             return encoded(game, action, self.bridge.printings)
         except NotFlat:
             return 0, 0
+
+    def write_payment(self, game: Game, action: ActivateAbility) -> int:
+        """The code of an ability, and how it is paid for in ``paid``. 0 if only the
+        engine can use it."""
+        payment, paid = action.payment, pointer(self.paid)
+        try:
+            code = encode(game, action, self.bridge.printings)[0]
+            if payment is None or (
+                payment.sacrifice_forward is not None
+                or payment.dull_character is not None
+                or len(payment.spent_cp) > CP_MAX
+            ):
+                return 0
+            paid[PAY_BACKUPS] = bits(payment.backups, False)
+            paid[PAY_DISCARDS] = bits(payment.discards, False)
+        except NotFlat:
+            return 0
+        paid[PAY_SPECIAL] = number(payment.special_discard)
+        paid[PAY_SACRIFICE] = number(payment.sacrifice_backup)
+        paid[PAY_DISCARD] = number(payment.cost_discard)
+        n = 0
+        for element in payment.spent_cp:
+            paid[PAY_CP + n] = ELEMENTS.index(element)
+            n += 1
+        paid[PAY_SPENT] = n
+        return code
+
+    def find_selectors(self, game: Game) -> None:
+        """See who makes the choices of an effect, for each seat."""
+        from ...envs.pettingzoo import SeededSelectors
+
+        S, B = pointer(self.bridge.block), pointer(self.bridge.synced)
+        resolver = game.ability_resolver
+        self.selector = resolver.target_selector
+        self.selectors = found = getattr(self.selector, "__self__", None)
+        S[S_SELECTS] = S[S_SELECTS + 1] = OTHERWISE
+        several, asks = resolver.multi_target_selector, 0
+        if type(found) is SeededSelectors and (
+            self.selector == found.target
+            and game.ex_burst_selector == found.ex_burst
+            and game.optional_selector == found.optional
+            and game.discard_selector == found.discard
+        ):
+            for seat in (0, 1):
+                S[S_SELECTS + seat] = CHOICES.get(found.seat_modes[seat], OTHERWISE)
+            if several is None:
+                if found.uses_heuristic:
+                    asks |= ASKS_SEVERAL
+            elif several != found.multi_target:
+                asks |= ASKS_SEVERAL
+        if game.search_choice_selector is not None:
+            asks |= ASKS_SEARCH
+        if game.trigger_order_selector is not None:
+            asks |= ASKS_ORDER
+        S[S_ASKS] = asks
+        for place in (S_SELECTS, S_SELECTS + 1, S_ASKS):
+            B[place] = S[place]
 
     def apart(self, game: Game, action: Any, trusted: bool) -> None:
         """Leave a whole move to the engine."""
@@ -262,8 +343,29 @@ class BlockPlay(Asked):
         if not written:
             if action is None:
                 action = decoded(code, cards)
+            elif type(action) is ActivateAbility and action.payment is None:
+                action = replace(action, payment=self.sources(True))
+            self.rewind(game)
             engine_act(game, action, seat)
+            self.end_tape(game)
         self.settled(game, written)
+
+    def rewind(self, game: Game) -> None:
+        """The engine plays a step that the block had begun: it draws the same random
+        numbers."""
+        if self.drawn:
+            self.selectors.rng = Tape(self.drawn, self.selectors.rng)
+        if self.shuffled:
+            game.rng = Tape(self.shuffled, game.rng)
+
+    def end_tape(self, game: Game) -> None:
+        """After :meth:`rewind`: random numbers are drawn as usual again."""
+        if self.drawn:
+            self.selectors.rng = self.selectors.rng.end()
+            self.drawn = []
+        if self.shuffled:
+            game.rng = game.rng.end()
+            self.shuffled = []
 
     def settled(self, game: Game, written: bool) -> None:
         """``Game._run_priority``: settle, then hand out priority until somebody
@@ -274,9 +376,6 @@ class BlockPlay(Asked):
         self.n, self.listed = 0, None
         while True:
             if not written:
-                if not settled and game.ability_resolver.stack:
-                    game._settle_triggers()
-                    settled = True
                 try:
                     self.write(game, False)
                 except NotFlat:
@@ -292,7 +391,9 @@ class BlockPlay(Asked):
                 self.count(1, DONE)
             else:
                 if not self.step(1, 0, 0):
+                    self.rewind(game)
                     game._settle_triggers()
+                    self.end_tape(game)
                     settled, written = True, False
                     continue
                 if is_over(S):
@@ -313,10 +414,13 @@ class BlockPlay(Asked):
             # processes read.
             settled = not S[S_PASSED] >> (1 - seat) & 1
             if settled:
-                pass_priority(S, T, seat, pointer(self.who))
+                S[S_PASSED] |= 1 << seat
+                S[S_PRIORITY] = 1 - seat
                 self.count(2, DONE)
             elif not self.step(2, seat, 0):
+                self.rewind(game)
                 game._priority_pass(seat)
+                self.end_tape(game)
                 written = False
         self.behind = self.current = True
         if not self.lazy:
@@ -334,25 +438,28 @@ class BlockPlay(Asked):
         except NotFlat:
             self.renew(self.bridge)
             raise
+        if game.ability_resolver.target_selector is not self.selector:
+            self.find_selectors(game)
 
     def step(self, what: int, a: int, b: int) -> bool:
         """Play a step (``STEPS``) on the block. If it is one for the engine, take
         it back, bring the objects up to date and return False."""
         S, T = pointer(self.bridge.block), pointer(self.bridge.printings.table)
         who = pointer(self.who)
-        if S[S_NLOG] > LOG_MAX // 2:  # room for what this step says
-            self.behind = True
+        if S[S_NLOG] > LOG_MAX // 2 or S[S_NNOTES] > NOTES_MAX // 2:
+            self.behind = True  # no room for what this step says
             self.refresh(self.game)
-        kept = ROOM.pop() if ROOM else array("i", bytes(4 * S_SIZE))
-        copy_state(kept, self.bridge.block)
-        self.steady = 0
+        room = ROOM.pop() if ROOM else new_room()
+        kept, D, R = pointer(room[0]), pointer(room[1]), pointer(room[2])
+        copy_block(kept, S)
+        R[0] = self.steady = 0
         answers(self)
         if what == 0:
-            answer = act(S, T, a, b, who)
+            answer = act(S, D, T, R, a, b, pointer(self.paid), who)
         elif what == 1:
-            answer = settle(S, T, who)
+            answer = settle(S, D, T, R, who)
         else:
-            answer = pass_priority(S, T, a, who)
+            answer = pass_priority(S, T, R, a, who)
         answer = self.checked(answer)
         if S[S_OVERFLOW]:
             answer = LEFT_OVERFLOW
@@ -360,10 +467,14 @@ class BlockPlay(Asked):
         if answer == DONE:
             if S[S_NEXT_UID] != self.bridge.next_uid:
                 self.bridge.meet()
-            ROOM.append(kept)
+            if self.drawn:
+                self.drawn = []
+            if self.shuffled:
+                self.shuffled = []
+            ROOM.append(room)
             return True
-        copy_state(self.bridge.block, kept)
-        ROOM.append(kept)
+        copy_block(S, kept)
+        ROOM.append(room)
         self.bridge.forget()
         self.bridge.read(self.game)
         return False
@@ -486,16 +597,11 @@ class BlockPlay(Asked):
                 action = agent.choose_payment(game, PLAYS[code & CARD])
                 code, cards = self.numbers(game, action)
         elif kind == DO_ABILITY:
-            action = self.action(seat, code)
-            if self.choose_payment(game, seat, code, agent):
-                payment = self.sources(not self.quiet)  # the log says which CP
-                action = ActivateAbility(
-                    action.ability_id, action.source, None, payment
-                )
-            else:
+            action = self.action(seat, code)  # not paid yet: ``paid`` says how
+            if not self.choose_payment(game, seat, code, agent):
                 self.refresh(game)
                 action = agent.choose_payment(game, action)
-            code = 0
+                code = self.numbers(game, action)[0]
         self.current = False
         self.play(game, action, seat, code, cards, True)
         return steps
@@ -659,6 +765,8 @@ class BlockPlay(Asked):
         if self.error is not None:
             return 0
         try:
+            if what >= ASK_PICK:
+                return self.lot(what, a)
             if self.steady < 2:
                 self.bridge.read(self.game)
                 self.steady *= 2
@@ -667,8 +775,31 @@ class BlockPlay(Asked):
             self.error = error
             return 0
 
+    def lot(self, what: int, count: int) -> int:
+        """A random number: one of ``count``, or whether a coin shows heads."""
+        if what == ASK_COIN:
+            chance = self.selectors.rng.random()
+            self.drawn.append(chance)
+            return 1 if chance < 0.5 else 0
+        if what == ASK_PICK:
+            rng, drawn = self.selectors.rng, self.drawn
+        else:
+            rng, drawn = self.game.rng, self.shuffled
+        size = count.bit_length()
+        number_ = count
+        while number_ >= count:
+            number_ = rng.getrandbits(size)
+            drawn.append(number_)
+        return number_
+
     def told(self, game: Game, what: int, a: int, b: int) -> int:
-        """``a`` is the place of a permanent or a player in the block."""
+        """``a`` is the place of a permanent or a player in the block, or 0."""
+        if what == ASK_STATE_TRIGGER:
+            return 1 if state_triggers(game) else 0
+        if what == ASK_BREAK_RULE:
+            return 1 if damage_breaks(game) else 0
+        if what == ASK_MUST_ATTACK:
+            return 1 if game._compulsory_attackers() else 0
         state: GameState = game.state
         S = pointer(self.bridge.block)
         seat = (a - S_PLAYERS) // P_SIZE
@@ -679,12 +810,6 @@ class BlockPlay(Asked):
             return 1 if game._light_dark_play_allowed(player, player.hand[b]) else 0
         if what == ASK_LOCKED:
             return 1 if abilities_locked(game, seat) else 0
-        if what == ASK_STATE_TRIGGER:
-            return 1 if state_triggers(game) else 0
-        if what == ASK_BREAK_RULE:
-            return 1 if damage_breaks(game) else 0
-        if what == ASK_MUST_ATTACK:
-            return 1 if game._compulsory_attackers() else 0
         permanent: Permanent = self.bridge.permanents[S[a + F_UID]]
         if what == ASK_KEYWORD:
             return 1 if has_keyword(permanent, KEYWORDS[b], state.turn, game) else 0

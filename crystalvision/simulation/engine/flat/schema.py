@@ -17,12 +17,33 @@ DAMAGE_MAX = 16
 REMOVED_MAX = 100
 FIELD_MAX = 16  # rows of Forwards, of Backups and of Monsters
 DEALT_MAX = 64
-LOG_MAX = 64
+LOG_MAX = 128
 CP_MAX = 32  # of one payment
 PRINTINGS_MAX = 1 << 13
 COPIES_MAX = 1 << 11  # cards in one game
 ABILITIES_MAX = 4
 NAMES_MAX = 4
+STACK_MAX = 12  # on the stack
+PENDING_MAX = 16  # auto-abilities that wait to be put there
+MEMBERS_MAX = 5  # of a party that is blocked
+PICKS_MAX = 4  # choices of one effect
+CHOSEN_MAX = 12  # targets of one effect
+CASTS_MAX = 16  # Summons of one turn
+NOTES_MAX = 64
+GONE_MAX = 8
+LOCALS_MAX = 24  # variables of a program
+LISTS_MAX = 128  # numbers in its lists
+FRAMES_MAX = 3  # programs inside of each other
+#: Handlers of a script, in the order of ``Q_ON``
+HANDLERS = (
+    "enter_field character_enter attack attack_2 attack_phase_start block block_2 "
+    "blocked damage_opponent receive_damage opponent_receive_damage summon_cast "
+    "leave_field broken backup_broken damaged_forward_break_zone main_phase_1_start "
+    "play ex_burst delayed_break chosen chosen_by_opponent ally_chosen_by_opponent "
+    "forwards_chosen_by_opponent"
+).split()
+#: Texts that the rules use themselves; the table numbers all others after them
+TEXTS = ("", "hand", "deck", "break_zone", "removed_from_game", "damage_zone")
 
 
 def _merged(*parts: dict[str, int]) -> dict[str, int]:
@@ -77,6 +98,8 @@ def layout() -> dict[str, int]:
         "SHIELD",  # turn its next damage becomes 0
         "REMOVAL",  # turn it is removed instead of put into the Break Zone
         "MUST_BLOCK",  # uid of the attacker it must block
+        "KEYWORDS",  # those it has until the end of the turn
+        "ONCE",  # effects of it that were used and can be once per turn: bits
     )
     zone = FIELD_MAX * permanent["F_SIZE"]
     player = _fields(
@@ -94,7 +117,58 @@ def layout() -> dict[str, int]:
         ("REMOVED", REMOVED_MAX),
         ("FIELD", 3 * zone),
     )
-    entry = _fields("L_", "TURN", "CODE", "A", "B", "C")
+    entry = _fields("L_", "TURN", "CODE", "A", "B", "C", "BY")
+    # What an auto-ability saw happen
+    event = _fields(
+        "EV_",
+        "WHAT",  # EVENT_..., 0 for none
+        "PLAYER",
+        "UID",
+        "CARD",
+        "ZONE",  # a text: where it went, or came from
+        "FLAGS",
+        "CAUSE",  # why it broke: how the effect counts, and whose it is
+        "CAUSER",  # or who controls what entered, or the attacker that was blocked
+        "NMEMBERS",  # the attackers of a block, the first one first
+        ("MEMBERS", MEMBERS_MAX),
+    )
+    # A Summon or ability that is on the stack or about to be put there
+    waiting = _fields(
+        "E_",
+        "SERIAL",  # another number for every one in a game
+        "KIND",
+        "SEAT",  # who controls it
+        "CARD",
+        "UID",  # of the permanent it comes from, NONE for a Summon
+        "HANDLER",  # its record in the printing table
+        "ABILITY",  # which activated ability of the card it is
+        "SPECIAL",
+        "X",
+        "POWER",  # of the Forward that paid for it
+        ("EVENT", event["EV_SIZE"]),
+        "DECLARED",  # whether the targets below were chosen as it was put there
+        "CANCELLED",
+        "NPICKS",
+        ("PICKS", PICKS_MAX),  # how many targets, and flags
+        "NCHOSEN",
+        ("CHOSEN", 2 * CHOSEN_MAX),  # uid and card of each, pick after pick
+    )
+    # A temporary effect on a permanent, for the lists of the engine
+    note = _fields("NOTE_", "WHAT", "UID", "CARD", "SEAT", "VALUE")
+    # A running program
+    frame = _fields(
+        "R_",
+        ("ENTRY", waiting["E_SIZE"]),
+        "HOW",  # how its effects count: BY_...
+        "MODE",  # whether it only chooses: LIVE, FIRST or RECORDS
+        "STATUS",  # why it ends
+        "RESULT",
+        "CURSOR",  # the pick that is next
+        "USED",  # the target that is
+        "NLISTS",
+        ("LOCALS", LOCALS_MAX),
+        ("LISTS", LISTS_MAX),
+    )
     # What ``core.payments`` counts, and the payment that it was asked for
     paid = _fields(
         "PAY_",
@@ -115,6 +189,7 @@ def layout() -> dict[str, int]:
         "SPECIAL",  # place in hand, as DISCARD
         "SACRIFICE",
         "DISCARD",
+        "SPENT",  # how many CP follow in the payment that is written down
         "WAY",  # which of the CP expires, if any: number WAY of those that may
         ("MADE", CP_MAX),  # the Element of each CP while payments are counted
         ("CP", CP_MAX),  # the same of the payment that is written down
@@ -127,7 +202,6 @@ def layout() -> dict[str, int]:
         "STEP",
         "PRIORITY",  # seat that holds priority
         "PASSED",  # bit per seat that passed
-        "NSTACK",
         "INTENT",
         ("INTENT_ACTION", 2),
         "ATTACKER",  # uid
@@ -137,27 +211,75 @@ def layout() -> dict[str, int]:
         "DISCARDING",  # the turn player has to discard to the hand limit
         "WINNER",
         "DRAWN",
-        "CASTS",  # Summons cast this turn
         "PYTHON_EFFECTS",  # effects that only the engine's Python lists hold
         "NEXT_UID",
+        "NEXT_SERIAL",
         "OVERFLOW",
         "QUIET",  # nobody reads the log
+        "COPY",  # what happens here did not: only targets are chosen
         # Rules of this game
         "DAMAGE_LIMIT",
         "HAND_LIMIT",
         "MAX_BACKUPS",
         "MAX_TURNS",
         "EX_AT_LIMIT",
-        # Who dealt damage to whom this turn: pairs of uids
+        ("SELECTS", 2),  # how each seat makes the choices of an effect
+        "ASKS",  # bits of the choices that somebody else makes
+        # How many there are of what follows
+        "NSTACK",
+        "NPENDING",
+        "NCASTS",
         "NDEALT",
-        ("DEALT", 2 * DEALT_MAX),
-        # Log entries since the caller last took them
+        "NNOTES",
+        "NGONE",
+        "TAKEN",  # as many of those that are gone were taken over
         "NLOG",
+        ("STACK", STACK_MAX * waiting["E_SIZE"]),
+        ("PENDING", PENDING_MAX * waiting["E_SIZE"]),
+        ("CASTS", 2 * CASTS_MAX),  # Summons cast this turn: seat and card
+        ("DEALT", 2 * DEALT_MAX),  # who took damage this turn, and from whom: uids
+        # What the objects of the game do not know yet: notes, permanents as they left
+        # the field (the last GONE_MAX, in turns) and log entries
+        ("NOTES", NOTES_MAX * note["NOTE_SIZE"]),
+        ("GONE", GONE_MAX * permanent["F_SIZE"]),
         ("LOG", LOG_MAX * entry["L_SIZE"]),
+        ("EVENT", event["EV_SIZE"]),  # what is happening, while it is
         ("PLAYERS", 2 * player["P_SIZE"]),
     )
     ability = _fields(
-        "A_", "FLAGS", "WINDOW", "NEED", "COUNT", "COST", "DAMAGE", "NAME"
+        "A_", "FLAGS", "WINDOW", "NEED", "COUNT", "COST", "DAMAGE", "NAME", "HANDLER"
+    )
+    handler = _fields(
+        "H_",
+        "PROGRAM",  # its first node, 0 if only Lua can run it
+        "KIND",  # ``LuaCardRegistry.target_choice``
+        "CHOICES",  # how many it makes, at most: 0, 1 or more
+        "KEY",  # its place in HANDLERS, or after them the number of an ability
+    )
+    node = _fields("N_", "OP", "A", "B", "C", "D", "NEXT")
+    # Which permanents may be chosen. NONE: it does not matter
+    spec = _fields(
+        "SP_",
+        "ZONES",  # bits
+        "SCOPE",  # 0 both players, 1 the controller, 2 the opponent
+        "COUNT",
+        "UP_TO",
+        "MIN",  # cost
+        "MAX",
+        "DULL",
+        "DAMAGED",
+        "ATTACKING",
+        "BLOCKING",
+        "NOT_SELF",
+        "ELEMENTS",  # bits
+        "NOT_ELEMENTS",
+        "CATEGORIES",  # bits, as in the row of a printing
+        "CATEGORIES_2",
+        "NAMES",  # where they are: how many, then each
+        "NOT_NAMES",
+        "JOBS",
+        "ANY",  # the first of several others, one of which must also hold
+        "NEXT",
     )
     printing = _fields(
         "Q_",
@@ -174,8 +296,18 @@ def layout() -> dict[str, int]:
         "ORDER",  # its Elements in printed order: index + 1, four bits each
         "CP_ORDER",
         "PRICE",  # its printed cost, which COST may exceed
+        "MORE",  # more flags
+        "TITLE",  # its name as a text
+        "TYPE",  # as a text
+        "JOB",  # as a name
+        ("CATEGORIES", 2),  # bits
+        "WATCHES",  # what kind of card triggers its enter_field besides itself
+        "FILTER",  # which one triggers its character_enter: SP_...
+        "AIM",  # what heuristics do with its effects: HARMS, HELPS or neither
+        "AIMS_AT",  # zones as bits
         "NNAMES",
         "NABILITIES",
+        ("ON", len(HANDLERS)),  # handlers: records of this table, 0 for none
         ("NAMES", NAMES_MAX),
         ("ABILITIES", ABILITIES_MAX * ability["A_SIZE"]),
     )
@@ -184,7 +316,33 @@ def layout() -> dict[str, int]:
         "SAYS_UNBLOCKED SAYS_BLOCKER_GONE SAYS_TAKES SAYS_TAKES_PARTY SAYS_MEMBER "
         "SAYS_BREAKS SAYS_DAMAGE SAYS_WINS SAYS_BOTH_LOSE SAYS_MUST_DISCARD "
         "SAYS_DISCARDS SAYS_TURN_LIMIT SAYS_ATTACK_ENDS SAYS_ATTACK_GONE "
-        "SAYS_NOT_LEGAL"
+        "SAYS_NOT_LEGAL "
+        # About a Summon or ability
+        "SAYS_ON_STACK SAYS_RESOLVES SAYS_REMOVED SAYS_CHOOSES SAYS_NO_TARGET "
+        "SAYS_NONE_CHOSEN SAYS_NOT_VALID SAYS_CANCELLED SAYS_STOPPED SAYS_BURST "
+        # What an effect does; the names of L_CARD and L_BY come first
+        "SAYS_DEALS SAYS_GIVES SAYS_SETS SAYS_DULLS SAYS_ACTIVATES SAYS_FREEZES "
+        "SAYS_DESTROYS SAYS_GRANTS SAYS_FINDS SAYS_FINDS_NONE "
+        "SAYS_RETURNS SAYS_TO_HAND SAYS_FROM_HAND SAYS_DRAWS SAYS_CANNOT_DRAW "
+        "SAYS_USES SAYS_PAID SAYS_FOR_COST SAYS_BACKUP_FOR_COST SAYS_LEAVES "
+        "SAYS_REMOVED_CARD"
+    )
+    nodes = _numbered(
+        "V_NOTHING V_CONSTANT V_LOCAL V_SET V_DO V_IF V_RETURN V_EACH V_CALL "
+        "V_NOT V_AND V_OR V_GIVEN V_CHOICE V_ELSE V_EQUAL V_LESS V_AT_MOST "
+        "V_ADD V_SUBTRACT V_MULTIPLY V_LENGTH "
+        "V_SEAT V_EVENT V_EVENT_SOURCE V_EVENT_PLAYER V_EVENT_ZONE V_EVENT_TITLE "
+        "V_EVENT_BROKEN V_WAS_BACKUP V_WAS_FORWARD V_PARTY "
+        "V_SOURCE V_FORWARDS V_CONTROLS V_CAST V_IS_BLOCKING V_SOURCE_ATTACKS "
+        "V_SOURCE_BLOCKS V_ATTACKER V_BLOCKER V_HAS_BLOCKER V_DAMAGE_TAKEN V_MY_TURN "
+        "V_X V_PAID_POWER V_HAND V_LIST_FORWARDS V_HAS_TARGET V_LIST V_COUNT "
+        "V_POWER V_COST V_IS_ACTIVE V_IS_DULL V_IS_FORWARD V_ON_FIELD V_HAS_NAME "
+        "V_HAS_ELEMENT V_SAME V_CHOOSE V_CHOOSE_SOME "
+        # What changes the game follows
+        "V_ACTS V_DRAW V_ACTIVATE_BACKUPS V_SWEEP V_MAY_DISCARD V_DISCARD "
+        "V_DISCARD_FROM V_MAY V_ONCE V_SEARCH V_RETURN_CARD V_DAMAGE V_GAIN_POWER "
+        "V_SET_POWER V_SUPPRESS V_UNBREAKABLE V_SHIELD V_DULL V_ACTIVATE V_FREEZE "
+        "V_DESTROY V_RETURN V_GRANT"
     )
     kinds = _numbered(
         "DO_PLAY DO_ATTACK DO_PARTY DO_ABILITY DO_PASS DO_END_TURN DO_BLOCK "
@@ -194,12 +352,15 @@ def layout() -> dict[str, int]:
     left = (
         "LEFT_SUMMON LEFT_ABILITY LEFT_STACK LEFT_TRIGGER LEFT_EX_BURST "
         "LEFT_BLOCK_RULE LEFT_DAMAGE_RULE LEFT_FIELD_RULE LEFT_RARE LEFT_EFFECTS "
-        "LEFT_COST LEFT_LIMIT LEFT_OVERFLOW"
+        "LEFT_COST LEFT_LIMIT LEFT_OVERFLOW LEFT_SCRIPT LEFT_CHOICE LEFT_PROTECTED "
+        "LEFT_CHOSEN"
     ).split()
     questions = _numbered(
         "ASK_KEYWORD ASK_POWER ASK_ELEMENTS ASK_ATTACK ASK_COST ASK_LIGHT_DARK "
         "ASK_ABILITY ASK_CONDITION ASK_GRANTED ASK_LOCKED ASK_STATE_TRIGGER "
-        "ASK_BREAK_RULE ASK_MUST_ATTACK"
+        "ASK_BREAK_RULE ASK_MUST_ATTACK "
+        # Random numbers
+        "ASK_PICK ASK_SHUFFLE ASK_COIN"
     )
     return _merged(
         # "no turn", "nobody", "no such card"
@@ -226,7 +387,7 @@ def layout() -> dict[str, int]:
         # PASSING: all that RARE and MINOR stand for ends with this turn.
         _bits(
             "DULL FROZEN TEMPORARY_FORWARD FORWARD_EXPIRES SKIPS_ACTIVATION "
-            "TRIGGER_PENDING NO_AUTO GRANTED RARE MINOR PASSING"
+            "TRIGGER_PENDING NO_AUTO GRANTED RARE MINOR PASSING NOTED"
         ),
         # Flags of a printing
         _bits(
@@ -236,16 +397,65 @@ def layout() -> dict[str, int]:
             "BLOCK_RULE DAMAGE_RULE BREAK_RULE ENTRY_RULE ACTIVATION_RULE "
             "POWER_GRANTS STATE_TRIGGER"
         ),
+        # More of them, about the effects of cards
+        _bits(
+            "FORCE_TARGET UNSELECTABLE PROTECTS UNRETURNABLE REMOVES_BROKEN "
+            "OWN_SUMMONS EVERY_ATTACK EVERY_LEAVE ENTER_FILTER ALL_JOBS JOB_RULE"
+        ),
+        # Keywords until the end of the turn; HASTE, BRAVE and FIRST_STRIKE are as
+        # in a printing
+        {
+            "CANNOT_ATTACK": 1 << 8,
+            "CANNOT_BLOCK": 1 << 9,
+            "UNCHOSEN": 1 << 10,
+            "UNCHOSEN_BY_OPPONENT": 1 << 11,
+            "UNCHOSEN_BY_SUMMONS": 1 << 12,
+        },
         # Events a printing's script reacts to. ANY: also those of other cards
         _bits(
             "ON_ENTER ON_ANY_ENTER ON_ATTACK ON_ANY_ATTACK ON_ATTACK_PHASE "
             "ON_BLOCK ON_BLOCKED ON_DAMAGE_OPPONENT ON_LEAVE ON_ANY_LEAVE "
-            "ON_RECEIVE_DAMAGE ON_OPPONENT_DAMAGE ON_MAIN_1"
+            "ON_RECEIVE_DAMAGE ON_OPPONENT_DAMAGE ON_MAIN_1 ON_SUMMON ON_CHOSEN"
         ),
+        # What can happen, and flags of it
+        _numbered(
+            "EVENT_ENTERS EVENT_ATTACKS EVENT_ATTACK_PHASE EVENT_BLOCKS "
+            "EVENT_DAMAGES EVENT_DAMAGED EVENT_SUMMON EVENT_LEAVES EVENT_MAIN_1",
+            1,
+        ),
+        _bits("BROKEN WAS_BACKUP WAS_MONSTER WAS_FORWARD AS_PARTY"),
+        # What waits on the stack. OPAQUE: only the engine knows what it is
+        _numbered("OPAQUE IS_SUMMON IS_ABILITY IS_TRIGGER"),
+        # How the damage of an effect counts
+        _numbered("BY_NOTHING BY_SUMMON BY_ABILITY BY_SPECIAL"),
+        # A pick: how many targets, and flags
+        {"PICKED": 255, "NOTIFIES": 256, "UNFULFILLED": 512, "SNAPSHOT": 1024},
+        {"UNDECLARED": 2048},
+        # Parts of what an ability costs, for the log
+        _numbered(
+            "PAID_CP PAID_SPECIAL PAID_CARD PAID_BACKUP PAID_DULL PAID_SOURCE "
+            "PAID_REMOVED"
+        ),
+        # How a program runs, and how it ended
+        _numbered("LIVE FIRST RECORDS"),
+        _numbered("RUNS RETURNED CHOSE ACTED CANCELS"),
+        # Whether a handler chooses targets (``LuaCardRegistry.target_choice``)
+        _numbered("CHOOSES_NOT CHOOSES_ANY CHOOSES_ONCE CHOOSES_ELSEWHERE"),
+        # How a seat chooses. OTHERWISE: only the engine can ask it
+        _numbered("TAKES_FIRST DRAWS_LOTS AIMS OTHERWISE"),
+        _bits("ASKS_SEARCH ASKS_ORDER ASKS_SEVERAL"),
+        _numbered("NEITHER HARMS HELPS"),
+        _numbered(
+            "NOTE_POWER NOTE_OVERRIDE NOTE_KEYWORD NOTE_SUPPRESSED NOTE_UNBREAKABLE "
+            "NOTE_SHIELD NOTE_ONCE",
+            1,
+        ),
+        {f"ON_{name}_handler".upper(): i for i, name in enumerate(HANDLERS)},
+        {f"TEXT_{name}".upper(): i for i, name in enumerate(TEXTS) if name},
         # Flags of an activated ability
         _bits(
             "TURN_ONLY ONCE DULLS X_COST SPECIAL SACRIFICE_BACKUP DISCARD ODD "
-            "CONDITION OTHER_BACKUP"
+            "CONDITION OTHER_BACKUP SPENDS_SOURCE REMOVES_SOURCE"
         ),
         # Actions: the kind in the top byte, then what it is about
         {name: value << 24 for name, value in kinds.items()},
@@ -254,15 +464,35 @@ def layout() -> dict[str, int]:
         {name: -2 - i for i, name in enumerate(left)},
         questions,
         log,
+        nodes,
         permanent,
         {"ZONE": zone},
         player,
         entry,
+        event,
+        waiting,
+        note,
+        frame,
         paid,
         state,
         ability,
+        handler,
+        node,
+        spec,
         printing,
         {
+            "STACK_MAX": STACK_MAX,
+            "PENDING_MAX": PENDING_MAX,
+            "MEMBERS_MAX": MEMBERS_MAX,
+            "PICKS_MAX": PICKS_MAX,
+            "CHOSEN_MAX": CHOSEN_MAX,
+            "CASTS_MAX": CASTS_MAX,
+            "NOTES_MAX": NOTES_MAX,
+            "GONE_MAX": GONE_MAX,
+            "LOCALS_MAX": LOCALS_MAX,
+            "LISTS_MAX": LISTS_MAX,
+            "FRAMES_MAX": FRAMES_MAX,
+            "WATCHES_ALL": 4,  # besides FORWARD, BACKUP, MONSTER and SUMMON
             "DECK_MAX": DECK_MAX,
             "HAND_MAX": HAND_MAX,
             "HAND_BITS": 31,  # hand cards that fit into the bits of a number

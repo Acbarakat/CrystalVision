@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("pettingzoo")
 pytest.importorskip("lupa")
 
-from crystalvision.simulation.engine import state  # noqa: E402
+from crystalvision.simulation.engine import compiled, state  # noqa: E402
 from crystalvision.simulation.engine.cards import load_card_database  # noqa: E402
 from crystalvision.simulation.engine.flat import blocks  # noqa: E402
 from crystalvision.simulation.engine.flat import declare  # noqa: E402
@@ -27,8 +27,6 @@ from crystalvision.simulation.engine.clone import clone, fingerprint  # noqa: E4
 from crystalvision.simulation.engine.rules import Game  # noqa: E402
 from crystalvision.simulation.engine.scripting import get_registry  # noqa: E402
 from crystalvision.simulation.engine.state import Permanent  # noqa: E402
-
-FLAT = Path(blocks.__file__).parent
 
 
 @pytest.fixture(scope="module")
@@ -145,7 +143,7 @@ def test_every_field_of_a_permanent_is_in_the_block(busy):
         after = ours.write(busy)
         assert blocks.differences(before, after), name
         row = at.S_PLAYERS + at.P_FIELD + at.F_FLAGS
-        rare = at.RARE | at.MINOR | at.GRANTED
+        rare = at.RARE | at.MINOR | at.GRANTED | at.NOTED
         if after[row] & rare:
             flags.append(name)
         else:  # the value itself: it comes back
@@ -394,12 +392,15 @@ def test_an_unknown_log_entry_is_an_error(printings):
         messages.lines(block, printings, ("A", "B"))
 
 
-def test_the_core_only_uses_numbers():
+@pytest.mark.parametrize("name", compiled.NUMERIC)
+def test_the_rules_only_use_numbers(name):
     """What ``declare.declarations`` relies on: positional parameters, and only
-    names of the schema besides its own."""
-    source = (FLAT / "core.py").read_text(encoding="utf-8")
-    functions = {n.name for n in ast.parse(source).body if hasattr(n, "name")}
-    known = {*schema.layout(), *functions, "range", "ask"}
+    names of the schema besides those of these modules."""
+    known = {*schema.layout(), "range", "ask_engine", "copy_block"}
+    for module in compiled.NUMERIC:
+        source = compiled._path(module, ".py").read_text(encoding="utf-8")
+        known |= {n.name for n in ast.parse(source).body if hasattr(n, "name")}
+    source = compiled._path(name, ".py").read_text(encoding="utf-8")
     for function in ast.parse(source).body:
         if not isinstance(function, ast.FunctionDef):
             continue
@@ -416,6 +417,19 @@ def test_the_core_only_uses_numbers():
             if isinstance(n, ast.Constant) and not isinstance(n.value, int)
         ]
         assert len(texts) == (ast.get_docstring(function) is not None)
+
+
+def test_the_c_side_of_the_rules():
+    source = (
+        "from .asking import ask as ask_engine\nfrom .core import *\n"
+        "from .arrays import (\n    copy_block,\n    equal,\n)\n\n"
+        "def find(S, uid):\n    f = 1\n    return f\n\n"
+        "def say(S, a):\n    S[a] = 1\n"
+    )
     declared = declare.declarations(source)
-    assert "cdef int find(int* S, int uid) noexcept" in declared
-    assert "cdef void say(int* S, int code, int a, int b, int c)" in declared
+    assert "from .asking cimport ask as ask_engine\nfrom .core cimport *" in declared
+    assert "from .arrays cimport copy_block, equal\n" in declared
+    assert "@cython.locals(f=int)\ncdef int find(int* S, int uid) noexcept" in declared
+    assert "cdef void say(int* S, int a) noexcept" in declared
+    lines = declare.numeric(source).splitlines()
+    assert lines[1:7] == [""] * 6 and lines[8] == "def find(S, uid):"

@@ -72,7 +72,7 @@ def prepare(directory: Path) -> dict[str, Path]:
     for name in NUMERIC:
         source = _path(name, ".py").read_text(encoding="utf-8")
         target(name, ".pxd").write_text(declare.declarations(source), "utf-8")
-        target(name, ".py").write_text(declare.core(source), encoding="utf-8")
+        target(name, ".py").write_text(declare.numeric(source), encoding="utf-8")
     for name in HELPERS:
         shutil.copy(_path(name, ".pyx"), target(name, ".pyx"))
     folders = {path.parent for path in root.rglob("*.p*")} | {root, root.parent}

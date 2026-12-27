@@ -23,7 +23,12 @@ from crystalvision.simulation.engine.actions import (  # noqa: E402
 from crystalvision.simulation.engine.agents import RandomAgent  # noqa: E402
 from crystalvision.simulation.engine.cards import load_card_database  # noqa: E402
 from crystalvision.simulation.engine.clone import clone, fingerprint  # noqa: E402
-from crystalvision.simulation.engine.flat import core, play, shadow  # noqa: E402
+from crystalvision.simulation.engine.flat import (  # noqa: E402
+    core,
+    play,
+    shadow,
+    turns,
+)
 from crystalvision.simulation.engine.flat import layout as at  # noqa: E402
 from crystalvision.simulation.engine.flat.bridge import Bridge  # noqa: E402
 from crystalvision.simulation.engine.flat.printings import NotFlat  # noqa: E402
@@ -342,6 +347,7 @@ def test_what_ends_with_the_turn_ends_on_the_block(kind, expires, passes):
     changed = game.state.players[0].forwards[0]
     changed.once_per_turn_used["x"] = turn
     changed.temporary_keywords["Haste"] = turn + (expires or 0)
+    changed.damaged_by.append((turn, changed))
     changed.effect_records.append(
         AppliedEffect(
             kind=kind, expires_turn=None if expires is None else turn + expires
@@ -350,7 +356,9 @@ def test_what_ends_with_the_turn_ends_on_the_block(kind, expires, passes):
     bridge = Bridge()
     bridge.write(game)
     row = at.S_PLAYERS + at.P_FIELD
-    assert bool(bridge.block[row + at.F_FLAGS] & at.PASSING) == passes
+    flags = bridge.block[row + at.F_FLAGS]
+    assert bool(flags & (at.RARE | at.MINOR)) != passes and flags & at.NOTED
+    assert bridge.block[row + at.F_KEYWORDS] == (at.HASTE if passes else 0)
     ours, theirs = clone(env), clone(env)
     theirs._block_play = None
     counts = ours._block_play.counts = {}
@@ -558,7 +566,7 @@ def test_an_error_in_a_question_is_raised(monkeypatch):
 
     monkeypatch.setattr(play, "has_keyword", broken)
     monkeypatch.setattr(
-        core, "may_attack", lambda *a: core.ask(at.ASK_KEYWORD, a[2], at.HASTE)
+        core, "may_attack", lambda *a: core.ask(a[0], at.ASK_KEYWORD, a[2], at.HASTE)
     )
     with pytest.raises(RuntimeError, match="from a script"):
         _play(env, 200)
@@ -579,7 +587,9 @@ def test_an_answer_that_is_no_number_leaves_the_step_to_the_engine(monkeypatch):
         raise NotFlat("half a point of power")
 
     monkeypatch.setattr(play, "number", half)
-    monkeypatch.setattr(core, "usable", lambda *a: core.ask(at.ASK_POWER, a[7], 0))
+    monkeypatch.setattr(
+        core, "usable", lambda *a: core.ask(a[0], at.ASK_POWER, a[7], 0)
+    )
     _both(env, Attack(0))
     assert env._block_play.counts[3, at.LEFT_LIMIT]
 
@@ -587,8 +597,11 @@ def test_an_answer_that_is_no_number_leaves_the_step_to_the_engine(monkeypatch):
 @pytest.mark.python_engine
 def test_the_shadow_check_notices_a_wrong_core(monkeypatch):
     """A core that lets a permanent enter dull."""
-    enter = core.enter
-    monkeypatch.setattr(core, "enter", lambda S, T, p, c, f: enter(S, T, p, c, at.DULL))
+
+    def dull(S, T, p, card, _flags):
+        return core.enter(S, T, p, card, at.DULL)
+
+    monkeypatch.setattr(turns, "enter", dull)
     bench.warm_up()
     with pytest.raises(shadow.Different, match=r"Different: .*'dull', True"):
         shadow.play(shadow.Shadow(), ["random"], 1)
