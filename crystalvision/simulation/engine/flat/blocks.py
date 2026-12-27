@@ -110,7 +110,7 @@ def describe(block: array) -> dict[str, object]:
     names = {
         name: value
         for name, value in vars(at).items()
-        if name.startswith("S_") and value < at.S_NDEALT
+        if name.startswith("S_") and value < at.S_NNOTES
     }
     known: dict[str, object] = {
         name: block[position] for name, position in names.items()
@@ -119,7 +119,8 @@ def describe(block: array) -> dict[str, object]:
         known[name] = place(block[names[name]])
     party = block[at.S_PARTY : at.S_PARTY + block[at.S_NPARTY]]
     known["S_PARTY"] = [place(uid) for uid in party]
-    known["S_NEXT_UID"] = None
+    known["S_NEXT_UID"] = known["S_NEXT_SERIAL"] = None
+    known["S_SELECTS"] = known["S_ASKS"] = None  # who chooses is not in a game's state
     if block[at.S_INTENT] != at.TO_ATTACK:
         known["S_INTENT_ACTION"] = None
     pairs = block[at.S_DEALT : at.S_DEALT + 2 * block[at.S_NDEALT]]
@@ -127,6 +128,18 @@ def describe(block: array) -> dict[str, object]:
     dealt = [pair for pair in dealt if pair[0] != "gone"]
     known["dealt"] = sorted(dealt, key=lambda pair: str(pair[0]))
     known["S_NDEALT"] = len(dealt)
+    known["watches"] = [
+        (place(watch[0]), watch[1], place(watch[2]), watch[3])
+        for i in range(block[at.S_NWATCHES])
+        for watch in [block[at.S_WATCHES + i * at.WATCH_SIZE :][: at.WATCH_SIZE]]
+    ]
+    known["casts"] = list(block[at.S_CASTS :][: 2 * block[at.S_NCASTS]])
+    for name, start, count in (
+        ("stack", at.S_STACK, block[at.S_NSTACK]),
+        ("pending", at.S_PENDING, block[at.S_NPENDING]),
+    ):
+        entries = [block[start + i * at.E_SIZE :][: at.E_SIZE] for i in range(count)]
+        known[name] = [describe_entry(entry, place) for entry in entries]
     for seat in (0, 1):
         p = at.S_PLAYERS + seat * at.P_SIZE
         for name, count, start in (
@@ -147,6 +160,27 @@ def describe(block: array) -> dict[str, object]:
                 row[at.F_MUST_BLOCK] = place(row[at.F_MUST_BLOCK])
                 rows.append(row)
             known[f"{name} of {seat}"] = rows
+    return known
+
+
+def describe_entry(entry: array, place) -> dict[str, object]:
+    """What an entry of the stack says."""
+    known: dict[str, object] = {
+        name: entry[value]
+        for name, value in vars(at).items()
+        if name.startswith("E_") and value < at.E_SIZE and name != "E_SERIAL"
+    }
+    known["E_UID"] = place(entry[at.E_UID])
+    event = list(entry[at.E_EVENT : at.E_EVENT + at.EV_SIZE])
+    members = event[at.EV_MEMBERS :][: event[at.EV_NMEMBERS]]
+    event[at.EV_UID] = place(event[at.EV_UID])
+    if event[at.EV_WHAT] == at.EVENT_BLOCKS:
+        event[at.EV_CAUSER] = place(event[at.EV_CAUSER])
+    known["E_EVENT"] = event[: at.EV_MEMBERS], [place(uid) for uid in members]
+    known["E_MODES"] = list(entry[at.E_MODES :][: entry[at.E_NMODES]])
+    known["E_PICKS"] = list(entry[at.E_PICKS :][: entry[at.E_NPICKS]])
+    chosen = entry[at.E_CHOSEN :][: 2 * entry[at.E_NCHOSEN]]
+    known["E_CHOSEN"] = [(place(a), b) for a, b in zip(chosen[::2], chosen[1::2])]
     return known
 
 

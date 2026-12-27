@@ -4,13 +4,12 @@ cimport cython
 
 from ..cards cimport Card
 from ..rules cimport Game
-from ..state cimport GameState, Permanent, PlayerState
-from .arrays cimport copy_state, pointer
+from ..state cimport GameState, Permanent
+from .arrays cimport copy_block, pointer
 from .asking cimport Asked
 from .bridge cimport Bridge
 from .core cimport (
     ability_payments,
-    act,
     calm,
     card_payments,
     count_kind,
@@ -22,11 +21,11 @@ from .core cimport (
     last_chance,
     legal,
     monster_abilities,
-    pass_priority,
     payments,
-    settle,
 )
+from .effects cimport condition, settle
 from .layout cimport *
+from .turns cimport act, pass_priority
 
 
 cdef class BlockPlay(Asked):
@@ -45,6 +44,10 @@ cdef class BlockPlay(Asked):
     cdef bint quiet
     cdef object error
     cdef public object counts
+    cdef object selector
+    cdef object selectors
+    cdef list drawn
+    cdef list shuffled
 
     cpdef object renew(self, Bridge like)
     cpdef object refresh(self, Game game)
@@ -55,6 +58,12 @@ cdef class BlockPlay(Asked):
     cpdef object apply(self, Game game, object action, bint trusted=*)
     cdef object apart(self, Game game, object action, bint trusted)
     cdef tuple numbers(self, Game game, object action)
+    @cython.locals(paid=cython.p_int, code=int, n=int)
+    cdef int write_payment(self, Game game, object action) except? -1
+    @cython.locals(S=cython.p_int, B=cython.p_int, asks=int, seat=int, place=int)
+    cdef object find_selectors(self, Game game)
+    cdef object rewind(self, Game game)
+    cdef object end_tape(self, Game game)
     cdef object play(self, Game game, object action, int seat, int code, int cards, bint trusted)
     @cython.locals(written=bint)
     cdef object move(self, Game game, object action, int seat, int code, int cards)
@@ -73,7 +82,7 @@ cdef class BlockPlay(Asked):
     @cython.locals(S=cython.p_int, hand=int, count=int, cards=int, i=int, left=int, place=int)
     cdef int random_discards(self, Game game, int seat, object rng, int most) except -1
     cdef int write(self, Game game, bint renew) except -1
-    @cython.locals(S=cython.p_int, T=cython.p_int, who=cython.p_int, answer=int)
+    @cython.locals(S=cython.p_int, T=cython.p_int, who=cython.p_int, kept=cython.p_int, D=cython.p_int, R=cython.p_int, room=tuple, answer=int)
     cdef bint step(self, int what, int a, int b) except -1
     cdef int checked(self, int answer) except? -1
     cdef int count(self, int step, int answer) except -1
@@ -91,11 +100,17 @@ cdef class BlockPlay(Asked):
     cpdef object actions(self)
     @cython.locals(S=cython.p_int, chosen=int, z=int, i=int, j=int, printing=int, key=int)
     cdef object action(self, int seat, int code)
+    @cython.locals(known=int)
     cdef int answer(self, int what, int a, int b) noexcept
-    @cython.locals(state=GameState, S=cython.p_int, seat=int, player=PlayerState, permanent=Permanent, z=int, i=int)
+    @cython.locals(S=cython.p_int, T=cython.p_int, R=cython.p_int, room=tuple, known=int)
+    cdef int condition(self, int f, int j) except? -1
+    @cython.locals(chance=double, drawn=list, size=int, number_=int)
+    cdef int lot(self, int what, int count) except? -1
+    @cython.locals(state=GameState, S=cython.p_int, seat=int, permanent=Permanent, z=int, i=int)
     cdef int told(self, Game game, int what, int a, int b) except? -1
 
 
+cpdef tuple new_room()
 @cython.locals(found=int, last=int, place=int)
 cpdef int bits(object places, bint ordered) except -1
 @cython.locals(i=int)

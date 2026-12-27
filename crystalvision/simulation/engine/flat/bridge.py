@@ -26,9 +26,9 @@ from ..rules import Game
 from ..state import PERMANENT, GameState, Permanent, PlayerState
 from .arrays import (
     common,
-    copy_part,
+    copy_block,
     copy_player,
-    copy_state,
+    copy_rest,
     equal,
     identity,
     pointer,
@@ -49,6 +49,8 @@ from .blocks import (
 from .layout import *  # noqa: F403
 from .messages import lines
 from .printings import NotFlat, Printings, current_printings
+from .programs import KEYWORDS, LOSABLE
+from .waiting import Waiting, apply_note
 
 
 def number(value: Any) -> int:
@@ -110,7 +112,9 @@ class Bridge:
         "uids",
         "next_uid",
         "floats",
-        "casts",
+        "waiting",
+        "noted",
+        "since",
         "logged",
         "quiet",
     )
@@ -136,7 +140,11 @@ class Bridge:
         self.uids: dict[int, int] = {}
         self.next_uid = 1
         self.floats: dict[int, float] = {}  # uid -> a bonus that is no int
-        self.casts: list = []  # ``Game.cast_history`` before this turn ended
+        self.waiting = Waiting(self)
+        #: uid -> the lists of a permanent before the notes of the block, which began
+        #: in the turn ``since``
+        self.noted: dict[int, tuple[dict, list, dict, dict]] = {}
+        self.since = 0
         self.logged = 0  # log lines before those that the block has
         self.quiet = False  # leave out log lines: nobody reads them
 
@@ -164,18 +172,24 @@ class Bridge:
     def remember(self, uid: int, permanent: Permanent) -> None:
         self.permanents[uid] = permanent
         self.uids[identity(permanent)] = uid
-        self.next_uid = uid + 1
+        if uid >= self.next_uid:
+            self.next_uid = uid + 1
 
     def meet(self) -> None:
-        """Make the permanents that ``core.py`` put on the field. The block may
-        refer to one after it has left again."""
-        S = pointer(self.block)
+        """Make the permanents that ``core.py`` put on the field, even if they have
+        left again: the block may still refer to them."""
+        S, first = pointer(self.block), self.next_uid
+        for i in range(S[S_NGONE] - S[S_TAKEN]):
+            f = S_GONE + (S[S_TAKEN] + i) % GONE_MAX * F_SIZE
+            if S[f + F_UID] >= first:
+                card = self.cards[(S[f + F_CARD] & CARD) // COPY]
+                self.remember(S[f + F_UID], Permanent(card))
         for seat in range(2):
             for z in range(3):
                 p = S_PLAYERS + seat * P_SIZE
                 f = p + P_FIELD + z * ZONE
                 for _ in range(S[p + P_NFIELD + z]):
-                    if S[f + F_UID] >= self.next_uid:
+                    if S[f + F_UID] >= first:
                         card = self.cards[(S[f + F_CARD] & CARD) // COPY]
                         self.remember(S[f + F_UID], Permanent(card))
                     f += F_SIZE
@@ -188,6 +202,7 @@ class Bridge:
             self.next_uid -= 1
             permanent = self.permanents.pop(self.next_uid)
             del self.uids[identity(permanent)]
+        self.waiting.forget(self.block[S_NEXT_SERIAL])
 
     def renew_printings(self) -> None:
         """Take the current printing table. It is another one when the scripts were
@@ -196,6 +211,7 @@ class Bridge:
         if table is not self.printings:
             self.printings, self.cards, self.codes = table, [None], {}
             self.zones = [None] * 10
+            self.waiting.clear()
 
     # ------------------------------------------------------------------
     # From the objects to the block
@@ -237,8 +253,10 @@ class Bridge:
                 z += 1
         self.write_references(S, state)
         self.write_numbers(S, state, game)
+        self.waiting.write(S, state, game.ability_resolver.stack)
         S[S_NEXT_UID] = self.next_uid
-        copy_state(self.synced, self.block)
+        S[S_NNOTES] = S[S_NGONE] = S[S_TAKEN] = S[S_NLOG] = 0
+        copy_block(pointer(self.synced), S)
         self.begin(game)
         return self.block
 
@@ -247,8 +265,13 @@ class Bridge:
         taken back."""
         S, B = pointer(self.block), pointer(self.synced)
         S[S_NLOG] = B[S_NLOG] = 0
+        S[S_NNOTES] = B[S_NNOTES] = 0
+        if self.noted:
+            self.noted = {}
+        self.since = S[S_TURN]
         self.logged = len(game.state.log)
-        self.casts = game.cast_history
+        if not S[S_NSTACK] and not S[S_NPENDING]:
+            self.waiting.clear()
 
     def write_cards(self, S, zone, which, count, start, most) -> None:
         """A zone of cards. The deck is written bottom card first, so that a draw
@@ -318,9 +341,10 @@ class Bridge:
         # that one is in use, and the core then leaves the move to the engine.
         if permanent.granted_triggers:
             flags |= GRANTED
+        if permanent.granted_abilities:
+            flags |= ABILITIES
         if (
             permanent.next_damage_reduction
-            or permanent.lost_keywords
             or permanent.granted_abilities
             or permanent.granted_uses_left
             or permanent.damage_multipliers
@@ -340,14 +364,31 @@ class Bridge:
         ):
             flags |= MINOR
         # These are most of them, and most of these end with the turn.
+        S[f + F_KEYWORDS] = S[f + F_LOST] = S[f + F_ONCE] = 0
         keywords, records = permanent.temporary_keywords, permanent.effect_records
-        if keywords or records or permanent.once_per_turn_used:
-            if not flags & (RARE | MINOR) and passing(keywords, records, turn):
-                flags |= PASSING
-            if keywords:
-                flags |= RARE
-            if records or permanent.once_per_turn_used:
+        lost = permanent.lost_keywords
+        if keywords or records or lost or permanent.once_per_turn_used:
+            known, others = 0, flags & (RARE | MINOR)
+            for name in lost:
+                if name not in LOSABLE or lost[name] != turn:
+                    flags |= RARE
+                    others = RARE
+                else:
+                    S[f + F_LOST] |= LOSABLE[name]
+            for name in keywords:
+                if name not in KEYWORDS or keywords[name] != turn:
+                    flags |= RARE
+                else:
+                    known |= KEYWORDS[name]
+            S[f + F_KEYWORDS] = known
+            if permanent.once_per_turn_used:
+                used = permanent.once_per_turn_used
+                S[f + F_ONCE] = self.printings.once_bits(used, turn)
+            if not passing(keywords, records, turn):
                 flags |= MINOR
+            elif flags & RARE and not others:
+                flags |= PASSING
+            flags |= NOTED
         S[f + F_FLAGS] = flags
 
     def write_references(self, S, state: GameState) -> None:
@@ -391,7 +432,6 @@ class Bridge:
         for seat in state.response_passed:
             passed |= 1 << seat
         S[S_PASSED] = passed
-        S[S_NSTACK] = len(state.stack)
         intent = state.intent
         S[S_INTENT] = INTENTS[intent[0]] if intent else NONE
         if intent and intent[0] == "attack":
@@ -399,13 +439,29 @@ class Bridge:
         S[S_DISCARDING] = state.hand_discard_pending
         S[S_WINNER] = number(state.winner)
         S[S_DRAWN] = state.draw
-        S[S_CASTS] = len(game.cast_history)
-        S[S_PYTHON_EFFECTS] = (
-            len(game.turn_effects)
-            + len(game.delayed_break_watches)
-            + len(game.end_of_turn_effects)
-            + len(game.ability_resolver.stack)
-        )
+        if len(game.cast_history) > CASTS_MAX:
+            raise NotFlat("Too many Summons in one turn")
+        n = 0
+        for turn, seat, card in game.cast_history:
+            if turn != state.turn:
+                raise NotFlat("A Summon of another turn is remembered")
+            S[S_CASTS + 2 * n] = seat
+            S[S_CASTS + 2 * n + 1] = self.code(card)
+            n += 1
+        S[S_NCASTS] = n
+        if len(game.delayed_break_watches) > WATCHES_MAX:
+            raise NotFlat("Too many cards wait for others to break")
+        n, w = 0, S_WATCHES
+        for turn, target, seat, source, name in game.delayed_break_watches:
+            if turn != state.turn or name != source.card.code:
+                raise NotFlat("A card waits for another in an unusual way")
+            S[w], S[w + 1] = self.uid(target), seat
+            S[w + 2], S[w + 3] = self.uid(source), self.code(source.card)
+            w += WATCH_SIZE
+            n += 1
+        S[S_NWATCHES] = n
+        S[S_TURN_EFFECTS] = len(game.turn_effects)
+        S[S_END_EFFECTS] = len(game.end_of_turn_effects)
         S[S_OVERFLOW] = 0
         S[S_QUIET] = self.quiet
         rules = game.rules
@@ -429,8 +485,31 @@ class Bridge:
         has no place in the block, so all else stays as it is."""
         state: GameState = game.state
         S, B = pointer(self.block), pointer(self.synced)
-        if not equal(S, B, 0, S_DEALT):
+        if S[S_NEXT_UID] > self.next_uid:
+            self.meet()
+        if not equal(S, B, 0, S_NSTACK):
             self.read_numbers(S, B, state, game)
+        n = S[S_NCASTS]
+        if n != B[S_NCASTS] or not equal(S, B, S_CASTS, 2 * n):
+            game.cast_history = [
+                (
+                    state.turn,
+                    S[S_CASTS + 2 * i],
+                    self.cards[S[S_CASTS + 2 * i + 1] // COPY],
+                )
+                for i in range(n)
+            ]
+        if S[S_NNOTES] or B[S_NNOTES]:
+            self.read_notes(S, B)
+        n = S[S_NWATCHES]
+        if n != B[S_NWATCHES] or not equal(S, B, S_WATCHES, n * WATCH_SIZE):
+            watches = game.delayed_break_watches = []
+            for i in range(n):
+                watches.append(self.watch(S, state, S_WATCHES + i * WATCH_SIZE))
+        for i in range(S[S_NGONE] - S[S_TAKEN]):
+            f = S_GONE + (S[S_TAKEN] + i) % GONE_MAX * F_SIZE
+            self.read_permanent(S, self.permanents[S[f + F_UID]], f)
+        S[S_TAKEN] = S[S_NGONE]
         for seat in range(2):
             player: PlayerState = state.players[seat]
             p = S_PLAYERS + seat * P_SIZE
@@ -452,13 +531,26 @@ class Bridge:
             self.read_cards(S, B, zone, w + 4, p + P_NREMOVED, p + P_REMOVED)
             copy_player(B, S, p)
         self.read_dealt(S, B, state)
+        self.waiting.read(S, B, state, game)
+        self.read_log(S, B, state)
+        copy_rest(B, S)
+
+    def read_log(self, S, B, state: GameState) -> None:
+        """What the block says beyond the last time."""
         if S[S_NLOG] != B[S_NLOG]:
             if B[S_NLOG]:
                 del state.log[self.logged :]
             if S[S_NLOG]:
                 names = tuple([player.name for player in state.players])
                 state.log.extend(lines(self.block, self.printings, names))
-        copy_part(B, S, 0, S_LOG)
+
+    def empty_log(self, game: Game) -> None:
+        """Make room for more to say. All else in ``game`` stays behind."""
+        state: GameState = game.state
+        S, B = pointer(self.block), pointer(self.synced)
+        self.read_log(S, B, state)
+        S[S_NLOG] = B[S_NLOG] = 0
+        self.logged = len(state.log)
 
     def read_field(self, S, B, zone, count, f) -> bool:
         """The permanents of a zone, and what is different in them. Returns whether
@@ -468,10 +560,7 @@ class Bridge:
             return False
         rows = []
         for _ in range(n):
-            permanent: Permanent | None = self.permanents.get(S[f + F_UID])
-            if permanent is None:
-                self.meet()
-                permanent = self.permanents[S[f + F_UID]]
+            permanent: Permanent = self.permanents[S[f + F_UID]]
             if not equal(S, B, f, F_SIZE):
                 self.read_permanent(S, permanent, f)
             rows.append(permanent)
@@ -537,13 +626,63 @@ class Bridge:
         p.state_trigger_pending = flags & TRIGGER_PENDING != 0
         p.auto_abilities_suppressed = flags & NO_AUTO != 0
         p.must_block_attacker = self.permanents.get(S[f + F_MUST_BLOCK])
-        if not flags & (RARE | MINOR):  # what was PASSING has ended
+        if not flags & (RARE | MINOR | NOTED):  # what was PASSING has ended
             if p.temporary_keywords:
                 p.temporary_keywords = {}
             if p.effect_records:
                 p.effect_records.clear()
             if p.once_per_turn_used:
                 p.once_per_turn_used.clear()
+            if p.lost_keywords:
+                p.lost_keywords = {}
+
+    def read_notes(self, S, B) -> None:
+        """What effects did to permanents, in the lists that these have for it. Usually
+        there are more notes than before."""
+        n, first, turn = S[S_NNOTES], B[S_NNOTES], S[S_TURN]
+        if n < first or turn != B[S_TURN]:
+            first = -1
+        if first < 0 or not equal(S, B, S_NOTES, first * NOTE_SIZE):
+            first = 0
+            for uid, lists in self.noted.items():
+                permanent: Permanent = self.permanents[uid]
+                if turn != self.since:  # what there was has ended
+                    lists = ({}, [], {}, {})
+                permanent.temporary_keywords = dict(lists[0])
+                permanent.effect_records = list(lists[1])
+                permanent.once_per_turn_used = dict(lists[2])
+                permanent.lost_keywords = dict(lists[3])
+        for i in range(first, n):
+            f = S_NOTES + i * NOTE_SIZE
+            uid = S[f + NOTE_UID]
+            permanent = self.permanents[uid]
+            if uid not in self.noted:
+                self.noted[uid] = (
+                    dict(permanent.temporary_keywords),
+                    list(permanent.effect_records),
+                    dict(permanent.once_per_turn_used),
+                    dict(permanent.lost_keywords),
+                )
+                if turn != self.since:
+                    permanent.temporary_keywords = {}
+                    permanent.effect_records = []
+                    permanent.once_per_turn_used = {}
+                    permanent.lost_keywords = {}
+            apply_note(
+                permanent,
+                self.cards[S[f + NOTE_CARD] // COPY],
+                S[f + NOTE_SEAT],
+                S[f + NOTE_WHAT],
+                S[f + NOTE_VALUE],
+                turn,
+                self.printings,
+            )
+
+    def watch(self, S, state: GameState, w) -> tuple:
+        """What ``Game.register_break_watch`` keeps."""
+        source: Permanent = self.permanents[S[w + 2]]
+        target = self.permanents[S[w]]
+        return state.turn, target, S[w + 1], source, source.card.code
 
     def read_dealt(self, S, B, state: GameState) -> None:
         """Who dealt damage to whom this turn. Usually there are more pairs than
@@ -582,5 +721,3 @@ class Bridge:
         state.hand_discard_pending = S[S_DISCARDING] != 0
         state.winner = kept(None, S[S_WINNER])
         state.draw = S[S_DRAWN] != 0
-        if S[S_CASTS] != B[S_CASTS]:
-            game.cast_history = self.casts if S[S_CASTS] else []

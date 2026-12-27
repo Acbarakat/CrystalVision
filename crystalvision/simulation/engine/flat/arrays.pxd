@@ -16,14 +16,20 @@ cdef inline object identity(object instance):
     return PyLong_FromVoidPtr(<void*> instance)
 
 
-cdef inline int copy_state(object to, object block) except -1:
-    cdef int* a = pointer(to)
-    cdef int* b = pointer(block)
-    memcpy(a, b, (S_DEALT + 2 * b[S_NDEALT]) * sizeof(int))
-    copy_part(a, b, S_NLOG, 1 + b[S_NLOG] * L_SIZE)
-    copy_player(a, b, S_PLAYERS)
-    copy_player(a, b, S_PLAYERS + P_SIZE)
-    return 0
+cdef inline void copy_block(int* to, int* block) noexcept:
+    copy_rest(to, block)
+    copy_part(to, block, S_LOG, block[S_NLOG] * L_SIZE)
+    copy_player(to, block, S_PLAYERS)
+    copy_player(to, block, S_PLAYERS + P_SIZE)
+
+
+cdef inline void copy_rest(int* to, int* block) noexcept:
+    copy_part(to, block, 0, S_STACK + block[S_NSTACK] * E_SIZE)
+    copy_part(to, block, S_PENDING, block[S_NPENDING] * E_SIZE)
+    copy_part(to, block, S_CASTS, 2 * block[S_NCASTS])
+    copy_part(to, block, S_DEALT, 2 * block[S_NDEALT])
+    copy_part(to, block, S_NOTES, block[S_NNOTES] * NOTE_SIZE)
+    copy_part(to, block, S_GONE, min(block[S_NGONE], GONE_MAX) * F_SIZE)
 
 
 cdef inline void copy_player(int* to, int* block, int p) noexcept:

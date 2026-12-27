@@ -51,6 +51,7 @@ cdef class CardScript(ScriptCache):
     cdef readonly tuple choice_lines
     cdef readonly tuple also_named
     cdef readonly bint printing_override
+    cdef readonly str source
 
 
 @cython.final
