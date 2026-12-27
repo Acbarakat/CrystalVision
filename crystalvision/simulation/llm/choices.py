@@ -25,6 +25,7 @@ from ..engine.abilities import (
     PermanentRef,
     plain_markup,
     sequential_target_selection,
+    target_budget,
 )
 from ..engine.cards import Card
 from ..engine.rules import Game
@@ -170,27 +171,50 @@ class _Choices:
             return chooser(game, controller, source, refs, min_count, max_count)
         chosen: list[PermanentRef] = []
         remaining = list(refs)
+        budget = target_budget()
+        limit = "" if budget is None else f", with a total cost of {budget} or less"
+
+        def cost(picked) -> int:
+            return sum(game.resolve_permanent(r).card.cost for r in picked)
+
+        def option(ref) -> str:
+            text = permanent_option(game, controller, ref)
+            return text if budget is None else f"{text} | cost {cost([ref])}"
+
         while remaining and len(chosen) < max_count:
             need = min_count - len(chosen)
             if need >= len(remaining):  # every remaining target is required
                 chosen.extend(remaining)
                 break
-            options = [permanent_option(game, controller, r) for r in remaining]
+            options = [option(r) for r in remaining]
             can_stop = need <= 0
             if can_stop:
                 options.append("Done choosing targets")
             header = (
                 f"Choose target {len(chosen) + 1} "
-                f"(choose {min_count} to {max_count} in total"
+                f"(choose {min_count} to {max_count} in total{limit}"
                 + (f"; already chosen: {len(chosen)}" if chosen else "")
+                + (f", total cost {cost(chosen)}" if chosen and limit else "")
                 + ")"
             )
             index = self.ask(controller, header, options, source)
             if index is None:  # opt-in fallback: the engine's first-legal default
-                return tuple(chosen) + tuple(remaining[: max_count - len(chosen)])
+                for ref in remaining:
+                    if len(chosen) < max_count and (
+                        budget is None or cost([*chosen, ref]) <= budget
+                    ):
+                        chosen.append(ref)
+                break
             if can_stop and index == len(remaining):
                 break
             chosen.append(remaining.pop(index))
+            if budget is not None and cost(chosen) > budget:
+                self.agent(controller).over_budget(
+                    f"{source_text(source).split(' - ')[0]}: the chosen targets have "
+                    f"a total cost of {cost(chosen)}, over the limit of {budget}"
+                )
+                chosen.pop()  # opt-in fallback: keep what fits, and stop
+                break
         return tuple(chosen)
 
     # -- cards ------------------------------------------------------------------

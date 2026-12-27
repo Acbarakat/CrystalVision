@@ -23,7 +23,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.output_parsers import StrOutputParser
 
-from ..engine.abilities import ActivateAbility
+from ..engine.abilities import ActivateAbility, TargetBudgetError
 from ..engine.actions import Action, PlayCard
 from ..engine.agents import RandomAgent
 from ..engine.rules import Game
@@ -135,6 +135,10 @@ class LLMChoiceError(RuntimeError):
     Raised by a strict :class:`LLMAgent` (no ``fallback``); the message says
     why (backend error, unusable reply, budget, observation failure).
     """
+
+
+class LLMTargetBudgetError(LLMChoiceError, TargetBudgetError):
+    """The model chose targets over a total cost limit (2-077L)."""
 
 
 class FallbackAgent:
@@ -909,13 +913,20 @@ class LLMAgent:
             ]
         return self._failed()
 
-    def _failed(self) -> None:
+    def over_budget(self, reason: str) -> None:
+        """Usable replies whose targets together break a total cost limit: an
+        illegal output like an unusable reply, but the model is not asked again."""
+        self.last_error = reason
+        self.stats["invalid"] += 1
+        self._failed(LLMTargetBudgetError)
+
+    def _failed(self, error: type[LLMChoiceError] = LLMChoiceError) -> None:
         """Record a failed decision: raise, or None to use the opt-in fallback."""
         message = f"LLM decision failed: {self.last_error}"
         logger.warning(message)
         if self.fallback is None:
             self.stats["failed"] += 1
-            raise LLMChoiceError(message)
+            raise error(message)
         self.stats["fallback"] += 1
         return None
 
