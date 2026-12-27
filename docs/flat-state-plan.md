@@ -771,7 +771,7 @@ of 3 to 10 runs:
 | network v snapshot | 90 ms | 92 ms |
 | guided ISMCTS50 v snapshot | 8.0 s | 8.1 s |
 
-Searches with the first two settings came out 2% to 4% slower. Runs of one version differ
+ISMCTS10 and ISMCTS50 searches came out 2% to 4% slower. Runs of one version differ
 by up to 8%, so that may be chance. Command-line games, recorded games, replays and frames
 take the same time as on `main`.
 
