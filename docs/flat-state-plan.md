@@ -565,9 +565,10 @@ engines.
 Random games seldom bring together what a card needs, so the shadow check has a new
 workload, `cards`: every card with a script, one after the other, each on a board that
 suits it. In 3,000 of these games, 710 of the 739 programs ran. It found one difference
-that is on `main` too: two cards of one name can stay on the field if one of them cannot be broken, and
-the block did not look at them again when the next card entered. That is fixed and has a
-test. A second new test compares the rows of every card with the engine's own answers.
+that is on `main` too: two cards of one name can stay on the field if one of them cannot
+be broken, and the block did not look at them again when the next card entered. That is
+fixed and has a test. A second new test compares the rows of every card with the
+engine's own answers.
 
 ```bash
 python -m crystalvision.simulation.engine.flat.shadow --workloads cards --games 1000
