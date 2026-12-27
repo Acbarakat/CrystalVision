@@ -6,20 +6,21 @@ to the original version (f987977). The one exception is opt-in:
 
 The target was a tenth of the time and a tenth of the memory. With the
 [compiled engine](#the-compiled-engine) and [games on the block](#games-on-the-block)
-searches and random games take a tenth of the time. The other games do not yet, and
-memory is far from it:
+searches and random games take far less than that. Snapshot games come close, the other
+games do not yet, and memory is far from it:
 
-- searches are **10.6x to 11.7x faster**, random games **10.4x to 10.8x**, linear-Q
-  snapshot games **6.0x to 6.8x**, and rendered frames 13x;
-- games with a network player are **2.3x** (raw network) and **2.6x** (guided
+- searches are **52x to 54x faster**, random games **41x to 47x**, linear-Q snapshot
+  games **8.7x to 9.4x**, and rendered frames 13x;
+- games with a network player are **2.4x** (raw network) and **2.3x** (guided
   search) faster one at a time, and **3.6x** and **5.0x** with batching;
 - command-line games are **6.1x** faster, recorded games **4.6x** and replays **4.1x**;
-- a process without torch needs **2.1x to 2.5x less memory**, a pool of 12
-  workers **3.0x to 5.1x less**, and a game in progress **1.9x less**.
+- a process without torch needs **1.9x to 2.5x less memory**, a pool of 12
+  workers **3.0x to 5.1x less**, and a game in progress **2.0x less**.
 
 The changes before the compiled engine (#129) made games 1.6x to 2.8x faster, the
 compiled engine and the smaller savings with it another 1.2x to 2.1x, and games on
-the block 1.6x to 2.4x, but only up to 1.2x with a network player.
+the block 9x to 10x for searches and random games and 3x for snapshot games, but only up
+to 1.2x with a network player.
 [What is left](#what-is-left-on-the-way-to-10x) says what the rest would take.
 
 ## Results
@@ -30,9 +31,10 @@ cores in WSL, Python 3.12.3):
 - **original:** f987977, before any of this work;
 - **before:** 24cd2ae, `main` just before the compiled engine;
 - **now:** the compiled engine, tuned build, before games moved to the block. What
-  that adds is measured in the plan, for [phase 2](flat-state-plan.md#phase-2-result)
-  and [phase 3](flat-state-plan.md#phase-3-result). The numbers at the top include
-  both, except for frames, batching and pools.
+  that adds is measured in the plan, for [phase 2](flat-state-plan.md#phase-2-result),
+  [phase 3](flat-state-plan.md#phase-3-result) and
+  [phase 4](flat-state-plan.md#phase-4-result). The numbers at the top include all of
+  it, except for frames, batching and pools.
 
 Six processes ran at a time, each on a physical core of its own, with the
 versions mixed. Short games are medians of three runs. Single runs were within
@@ -94,12 +96,10 @@ the process has to itself.
 | 10 | 1025 | 1946 | 4440 | **4.3x** | 49 MB | 24 MB | 23 MB |
 | 100 | 949 | 2383 | 4693 | **4.9x** | 71 MB | 35 MB | 34 MB |
 
-On the block, 100 games make about 5,000 decisions per second. One game in progress
-takes 149 KB of Python memory instead of 285 KB (measured with 100 live games after
-60 decisions each), but a new game takes 68 KB instead of 54 KB. Without the block
-these were 103 KB and 35 KB: a game now has its objects and its block. Of the 149 KB,
-37 are objects of card scripts that Lua has not collected yet
-([more](#many-games-in-one-process)). On the Python engine the numbers are 169 KB and
+On the block, 100 games make about 7,000 decisions per second. One game in progress
+takes 141 KB of Python memory instead of 285 KB (measured with 100 live games after
+60 decisions each), but a new game takes 94 KB instead of 54 KB. Without the block
+these were 103 KB and 35 KB: a game now has its objects and its block. On the Python engine the numbers are 169 KB and
 78 KB, because every copy of a card in a deck has a larger attribute dictionary there.
 
 ### A pool of workers
@@ -239,8 +239,9 @@ python -m crystalvision.simulation.learning.bench compare python.jsonl compiled.
 
 With the compiled engine, games of the environment (`FFTCGAECEnv`: every player,
 search and training run) play most steps of a move on one block of numbers instead
-of Python objects. The engine still plays what needs a card script or a rare rule.
-The [plan](flat-state-plan.md#phase-2-result) says how, how it was checked and what it
+of Python objects, card scripts included. The engine still plays what needs a rare rule,
+or something in a script that the block does not know yet. The
+[plan](flat-state-plan.md#phase-2-result) says how, how it was checked and what it
 gains. Games that call `Game.apply` themselves (the command line, the interface,
 recorded games and replays) do not use it yet.
 
@@ -260,17 +261,32 @@ the game are then brought up to date only when somebody asks for `env.game`, so:
 | Value | Games of the environment |
 | --- | --- |
 | `auto` (default) | on the block with the compiled engine, on objects with the Python one |
-| `on` | on the block; in Python this takes 1.2 to 1.4 times as long and is only good for checks |
+| `on` | on the block; in Python this is 1.1x faster in random games and searches and 1.15x slower in snapshot games |
 | `off` | on objects |
 
-After a change to the rules, check that both still play the same moves:
+After a change to the rules or to card scripts, check that both still play the same
+moves:
 
 ```bash
 python -m crystalvision.simulation.engine.flat.shadow --games 20
 python -m crystalvision.simulation.engine.flat.shadow --workloads any --games 200
+python -m crystalvision.simulation.engine.flat.shadow --workloads cards --games 1000
 ```
 
-A script key that the block does not know leaves every game with that card to the
+A new card script needs no second version. `engine/flat/programs.py` reads the Lua file
+and makes a program of each function. If a function uses something it does not know, the
+engine runs it in Lua as before, only slower. This lists the reasons:
+
+```python
+from crystalvision.simulation.engine.cards import load_card_database
+from crystalvision.simulation.engine.flat.printings import current_printings
+
+printings = current_printings()
+printings.number(load_card_database().get("1-007R"))
+print(printings.no_program)
+```
+
+A script *key* that the block does not know leaves every game with that card to the
 engine, and a test names the key.
 
 What to know when changing the engine:
@@ -370,6 +386,7 @@ Two limits remain for a server:
 | Heuristic payments are scored before they are built, so only the chosen one is | `engine/heuristics.py`, `engine/agents.py` |
 | Features are collected in Python lists and become one array at the end | `learning/encoder.py`, `learning/features.py`, `learning/phase1_features.py` |
 | Most steps of a move in the environment are played on one block of numbers, and so are the choices and payments of random players | `engine/flat/` ([plan](flat-state-plan.md)) |
+| Card scripts are read once and become programs of numbers and rows, so Lua hardly runs during a game | `engine/flat/lua.py`, `programs.py`, `field_abilities.py`, `effects.py` |
 | Objects are brought up to date only when somebody asks for the game | `envs/pettingzoo.py`, `engine/flat/play.py` |
 | A copy for a simulation leaves out what the simulation never reads | `envs/pettingzoo.py` (`replaced_in_simulations`) |
 | Snapshot players do not value a move that is the only legal one, unless the game is logged | `learning/linear_q.py`, `learning/phase1.py` |
@@ -391,20 +408,18 @@ Two limits remain for a server:
 
 ## What is left on the way to 10x
 
-Searches and random games are there. For the others, the [plan](flat-state-plan.md)
+Searches and random games are past it. For the others, the [plan](flat-state-plan.md)
 moves the rest of the game to the block:
 
-- **Card scripts.** About half of the time of a search goes to the triggers, Summons
-  and abilities that the engine still plays on objects, half of that to Lua. This is
-  phase 4 of the plan.
-- **Snapshot players.** About 40% of their time goes to the features they compute from
-  objects. This is phase 5.
+- **Snapshot players.** Moves only take a fifth of the time of their games. About 40%
+  goes to the features they compute and to the objects they compute them from. This is
+  phase 5.
 - **Recorded games, replays, the command line and the interface** play on objects,
   because they call `Game.apply` themselves. This is phase 5 too.
 - **Memory.** Python with numpy and the card database takes about 50 MB before
   the first game, so a tenth of the original 136 MB is out of reach for one
   process. Many games per process and forked workers share it: a live game adds
-  about 0.15 MB, a worker 15 to 23 MB. A live game has its objects and its block
+  about 0.14 MB, a worker 15 to 23 MB. A live game has its objects and its block
   now. It gets much smaller only when the objects go.
 - **torch.** One process with a network player spends nearly all its memory on
   it. Batching moves that to one process for all games.

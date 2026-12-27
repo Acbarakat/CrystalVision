@@ -77,8 +77,10 @@ CR 15.1.1.3.1-.2) is distinct from "put into the Break Zone"; a global
 **Owner decision (2026-12-05): go with Lua** to keep the engine and card
 definitions separate. Implemented so far: `lupa` is in the simulation group,
 and card scripts live in `crystalvision/simulation/cards/*.lua`, loaded by
-`engine/scripting.py` with hot reload. Scripts declare keywords and simple
-event handlers:
+`engine/scripting.py` with hot reload. With the compiled engine, most of them also run
+as numbers instead of Lua, which is made from the same file
+([Speed](speed.md#games-on-the-block)). Scripts declare keywords and simple event
+handlers:
 
 ```lua
 -- 1-142R Lightning

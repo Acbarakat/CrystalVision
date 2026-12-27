@@ -332,6 +332,8 @@ def test_discard_frees_a_copy_without_the_garbage_collector():
 
 
 def test_declaring_targets_leaves_no_copy_of_the_game_behind(monkeypatch):
+    # The engine makes copies for that; on the block it hardly ever does.
+    monkeypatch.setenv("CRYSTALVISION_BLOCK_PLAY", "off")
     made = []
 
     def counting(obj, memo=None):

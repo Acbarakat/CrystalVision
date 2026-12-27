@@ -10,7 +10,10 @@ go to the block and back at any decision. With [phase 2](#phase-2-result), games
 the environment play on the block when the engine is compiled. The plain Python
 engine stays on its objects, because the block makes it slower. With
 [phase 3](#phase-3-result), agents and simulations choose, pay and play on the block
-too, and searches and random games pass 10x. Next is phase 4, the card scripts.
+too, and searches and random games pass 10x. With [phase 4](#phase-4-result), most card
+scripts run on the block: searches are more than 50x faster than the original, random
+games more than 40x and snapshot games about 9x. Next is phase 5, the loops of the
+players.
 
 ## Summary
 
@@ -482,6 +485,110 @@ in step, 10% to the code around the block, and 5% each to copies and to the sear
 itself. The first two shrink in phase 4. In snapshot games, the features of the player
 take about 40%, which is phase 5.
 
+### Phase 4 result
+
+Most of what the cards do now happens on the block. `rules.py` and `abilities.py` are
+unchanged.
+
+- **Programs from the Lua scripts.** The Lua files stay the only source of what a card
+  does. `lua.py` reads a script, `programs.py` turns each of its functions into a
+  program of numbers, and compiled code runs that. 739 of the 971 functions have a
+  program. The others run in Lua as before, so a new script always works. It is only
+  slower while it uses something that `programs.py` does not know.
+- **Field abilities as rows.** What a script says in a table (power, keywords,
+  protection, damage and costs) becomes rows of the printing table. The block nearly
+  never has to ask the engine about them any more.
+- **What surrounds them.** The stack, auto-abilities, EX Bursts, choosing targets,
+  effects that end with the turn, and everything that happens as a permanent leaves the
+  field are on the block.
+- **`core.py` is five files now:** `board.py`, `core.py`, `damage.py`, `effects.py` and
+  `turns.py`.
+
+| Steps played on the block | Random, phase 3 | Now | Snapshot, phase 3 | Now | Decks from all sets, now |
+| --- | --- | --- | --- | --- | --- |
+| The action itself | 87% | over 99% | 90% | over 99% | 97% |
+| Passes | 87% | over 99% | 90% | over 99% | 96% |
+| Rule processes, lists of legal actions, payments | 99% | over 99% | 99% | over 99% | 99% |
+
+**Speed, compiled.** Time per game with tuned builds and a core for each process, on the
+same games. The times for `main` (phase 3) and now are medians of three runs, of 750
+random or snapshot games, 10 ISMCTS10, 150 network and 5 other games. The last column
+comes from one more run together with the original.
+
+| Players | Original | `main` | Now | Than `main` | Than the original |
+| --- | --- | --- | --- | --- | --- |
+| ISMCTS10 v snapshot | 19.7 s | 1.96 s | 0.43 s | **4.6x** | **52x** |
+| ISMCTS50 v snapshot | 101 s | 9.65 s | 1.98 s | **4.9x** | **54x** |
+| ISMCTS50, heuristic sub-decisions | 127 s | 11.9 s | 2.47 s | **4.8x** | **52x** |
+| ISMCTS50 v2, arm A2 | | 8.71 s | 5.82 s | **1.50x** | |
+| ISMCTS50 v2, arm A3 | | 3.40 s | 1.53 s | **2.2x** | |
+| random v random | 119 ms | 13.4 ms | 2.8 ms | **4.8x** | **41x** |
+| random, heuristic sub-decisions | 137 ms | 13.5 ms | 2.9 ms | **4.7x** | **47x** |
+| snapshot v snapshot | 78.8 ms | 12.7 ms | 8.4 ms | **1.51x** | **9.4x** |
+| snapshot, heuristic sub-decisions | 73.3 ms | 13.4 ms | 8.4 ms | **1.60x** | **8.7x** |
+| network v snapshot | 207 ms | 104 ms | 93.9 ms | 1.10x | 2.4x |
+| guided ISMCTS50 v snapshot | 14.8 s | 7.24 s | 6.79 s | 1.07x | 2.3x |
+
+Searches and random games gain far more than the plan expected of this phase (17x to 28x
+and 14x to 22x). It assumed that a function of a card gets twice as fast. But as long as
+Lua ran, a game had to go to the objects and back for each of them, and that is gone too.
+Snapshot games are where the plan expected them (7x to 10x). They and arms A2 and A3
+compute their features from objects, which is phase 5.
+
+100 games in one process, moved in turn with random moves, now make 7,000 decisions per
+second instead of 4,900. Command-line games, recorded games, replays and frames take as
+long as on `main`: they play on objects.
+
+**The plain Python engine** still plays on objects, and is as fast as on `main`. On the
+block it is now 1.1x faster in random games and searches, but 1.15x slower in snapshot
+games, so `auto` still means on with the compiled engine only.
+
+**Memory.** A process needs 68 to 73 MB, up to 6 MB more than on `main`: machine code,
+programs and rows. That is **1.9x to 2.5x** less than the original. A game in progress
+takes 141 KB instead of 149 KB, **2.0x** less than the original. That is still objects
+and block side by side, which phases 5 and 6 can end.
+
+**Exactness.**
+
+| Check | Size | Different |
+| --- | --- | --- |
+| Traced games against `main`, compiled engine | 950 games, 2,666 searches | **0** |
+| Traced games against `main`, Python engine, block off and on | 1,800 games, 2,180 searches | **0** |
+| Every move on the engine and on the block, new random and snapshot games | 898,956 moves | **0** |
+| The same for ISMCTS10 games, simulated moves included | 3,247,016 moves | **0** |
+| The same for random decks from all sets | 3,600 games, 387,090 moves | **0** |
+| The same for boards that suit each card with a script | 6,000 games, 106,063 moves | **0** |
+
+All of them ran on the final version of the rules. The full test suite passes on both
+engines.
+
+Random games seldom bring together what a card needs, so the shadow check has a new
+workload, `cards`: every card with a script, one after the other, each on a board that
+suits it. In 3,000 of these games, 710 of the 739 programs ran. It found one difference
+that is on `main` too: two cards of one name can stay on the field if one of them cannot be broken, and
+the block did not look at them again when the next card entered. That is fixed and has a
+test. A second new test compares the rows of every card with the engine's own answers.
+
+```bash
+python -m crystalvision.simulation.engine.flat.shadow --workloads cards --games 1000
+```
+
+**The two known bugs.**
+
+- #136 (a search deletes another copy of the card) does not happen in games any more:
+  since #73 every copy in a deck is an object of its own. It only shows when a test puts
+  one object into a zone twice. A new test keeps it that way.
+- #134 (2-077L stops a game under heuristic targeting) is still there. Its cause is in
+  `abilities.py`, which stays frozen until this phase is over.
+
+**What is left.** In a search, a quarter of the time goes to copies, 15% to the code
+around the block, 12% to keeping block and objects in step, and 10% each to listing
+actions and to the search itself. Lua takes under 2%. In snapshot games, all moves
+together take a fifth of the time. The features of the player take a quarter, and
+bringing the objects up to date for them an eighth. That is phase 5. With decks from all
+sets, 4% of the steps still go to the engine. Most of these come from cards that become
+Forwards, look at the top of the deck, or choose cards in the Break Zone.
+
 ### Other kinds of games
 
 | Kind | Before the rewrite | After the rewrite |
@@ -504,15 +611,16 @@ output: 1 of 430 moves differed.
 
 | | Original | Today | After the rewrite |
 | --- | --- | --- | --- |
-| One live game | 285 KB | 149 KB | about 15–25 KB (**11–19x**) |
-| One process without a network | 132–181 MB | 58–71 MB | about 50–60 MB (**about 3x**) |
+| One live game | 285 KB | 141 KB | about 15–25 KB (**11–19x**) |
+| One process without a network | 132–181 MB | 67–73 MB | about 50–60 MB (**about 3x**) |
 | Extra worker in a pool (private) | 50–60 MB | 15–16 MB | about the same |
 
 - A live game keeps its objects next to the block until nothing needs them. Until
-  then it takes more, not less: it was 103 KB before phase 2. Of the 149 KB, the block
-  and what belongs to it take about 45, and script objects that wait for Lua's garbage
-  collector 37. The rest is the state, the cards of the decks, the log and the random
-  generators. All of that shrinks in phases 5 and 6.
+  then it takes more, not less: it was 103 KB before phase 2. Of the 141 KB, the block,
+  the copy that says what has changed and the lists of actions take about 55, and
+  script objects that wait for Lua's garbage collector 5 (37 before phase 4). The rest
+  is the state, the cards of the decks, the log and the random generators. All of that
+  shrinks in phases 5 and 6.
 - A process cannot get 10x smaller while it uses Python (11 MB), numpy (14 MB),
   gymnasium (11 MB) and the card database (5 MB). A server that skips numpy and
   gymnasium could save about 25 MB of that.
