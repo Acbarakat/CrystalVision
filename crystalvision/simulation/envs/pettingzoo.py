@@ -50,6 +50,7 @@ from __future__ import annotations
 from array import array
 from dataclasses import replace
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 from typing import Sequence
 
 import gymnasium
@@ -195,8 +196,7 @@ class SeededSelectors:
         self.payment_modes = _per_seat(
             payment_modes, "random", PAYMENT_MODES, "payment_modes"
         )
-        self.seed = seed
-        self.rng = random.Random(seed)
+        self.reseed(seed)
 
     @classmethod
     def from_spec(cls, seed: int | None, spec=None) -> SeededSelectors:
@@ -231,7 +231,19 @@ class SeededSelectors:
 
     def reseed(self, seed: int | None) -> None:
         self.seed = seed
-        self.rng = random.Random(seed)
+        self._rng: random.Random | None = None if seed is not None else random.Random()
+
+    @property
+    def rng(self) -> random.Random:
+        """The random numbers. They are only made when somebody draws one: that is 2.5 KB
+        per game, and most games have no use for them."""
+        if self._rng is None:
+            self._rng = random.Random(self.seed)
+        return self._rng
+
+    @rng.setter
+    def rng(self, value: random.Random) -> None:
+        self._rng = value
 
     def target(self, game, controller, source, targets):
         if not targets:
@@ -494,6 +506,24 @@ def reveal_seats(reveal_all) -> frozenset[int]:
     )
 
 
+def _new_books() -> dict:
+    """PettingZoo's bookkeeping of a game that has just begun."""
+    return {
+        "agents": list(PLAYERS),
+        "rewards": dict.fromkeys(PLAYERS, 0),
+        "_cumulative_rewards": dict.fromkeys(PLAYERS, 0),
+        "terminations": dict.fromkeys(PLAYERS, False),
+        "truncations": dict.fromkeys(PLAYERS, False),
+        "infos": {agent: {} for agent in PLAYERS},
+    }
+
+
+@lru_cache(maxsize=64)
+def _shared_names(names: tuple[str, ...]) -> tuple[str, ...]:
+    """The same tuple for equal ones."""
+    return names
+
+
 class FFTCGAECEnv(AECEnv):
     """Two-player FFTCG environment for PettingZoo's AEC API."""
 
@@ -643,7 +673,7 @@ class FFTCGAECEnv(AECEnv):
         on, which then works as before. The objects of the game are other ones then.
 
         Returns False if that is not possible now: nothing has changed in that case."""
-        if "_game" not in self.__dict__:
+        if self.rests:
             return True
         game, player = self._game, self._block_play
         if game is None:
@@ -653,31 +683,48 @@ class FFTCGAECEnv(AECEnv):
         resting = (player if plays else BlockPlay()).rest(game)
         if resting is None:
             return False
-        self._resting = resting, plays
-        del self._game, self._block_play
+        self._game = self._block_play = None
         if not over:  # else nobody lists them again
             self._choices = self._settled = None
+        attributes = self.__dict__
+        for name, value in _new_books().items():
+            if attributes[name] == value:
+                del attributes[name]
+        names = _shared_names(tuple(attributes))
+        self.__dict__ = {
+            "_resting": (resting, plays, names, tuple(attributes.values()))
+        }
         return True
 
     @property
     def rests(self) -> bool:
         """Whether that is so now."""
-        return "_game" not in self.__dict__
+        return "_resting" in self.__dict__
 
     def __getattr__(self, name: str):
-        """What :meth:`rest` has put away."""
-        if name != "_game" and name != "_block_play" or "_resting" not in self.__dict__:
-            raise AttributeError(f"{type(self).__name__!r} has no attribute {name!r}")
-        resting, plays = self._resting
-        del self._resting
+        """Whatever :meth:`rest` has put away. This is only called for what is not
+        there."""
+        if "_resting" in self.__dict__:
+            self._wake()
+            if name in self.__dict__:
+                return self.__dict__[name]
+        raise AttributeError(f"{type(self).__name__!r} has no attribute {name!r}")
+
+    def _wake(self) -> None:
+        """Be again as before :meth:`rest`."""
+        changed = self.__dict__
+        resting, plays, names, values = changed.pop("_resting")
+        attributes = _new_books()
+        attributes.update(zip(names, values))
+        attributes.update(changed)
+        self.__dict__ = attributes
         player = BlockPlay()
         player.wake(resting)
         self._game = resting.game
-        self._block_play = player
-        if not plays:
+        if plays:
+            self._block_play = player
+        else:
             player.refresh(self._game)
-            self._block_play = None
-        return self.__dict__[name]
 
     @property
     def _actions(self) -> list:

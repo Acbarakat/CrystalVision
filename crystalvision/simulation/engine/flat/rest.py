@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import zlib
 from array import array
+from functools import lru_cache
 from typing import Any
 
 from ..cards import Card
@@ -169,6 +170,12 @@ def cards(S, D, P, at, start, count, there) -> int:
 # Cards. Games share them: within one game two copies of a card are two objects, but
 # another game may have the same two.
 # ----------------------------------------------------------------------
+@lru_cache(maxsize=256)
+def same_codes(decks: tuple) -> tuple:
+    """The codes of the cards in both decks: one object for all games that have them."""
+    return decks
+
+
 def printed(printings: Any, those: list) -> bytes:
     """Which cards ``those`` are, but for the first, which is None: for each its
     printing, and ``COPY`` times how many of the same come before it."""

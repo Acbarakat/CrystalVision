@@ -47,8 +47,10 @@ cdef class Bridge:
     cdef public int logged
     cdef public bint quiet
     cdef public object printed
+    cdef public bint shared
     cdef public Resting asleep
 
+    @cython.locals(game=Game)
     cpdef object rest(self, Resting resting)
     @cython.locals(permanent=Permanent)
     cpdef object wake(self, Resting resting)

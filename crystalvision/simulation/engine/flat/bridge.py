@@ -50,7 +50,7 @@ from .layout import *  # noqa: F403
 from .messages import lines
 from .printings import NotFlat, Printings, current_printings
 from .programs import KEYWORDS, LOSABLE
-from .rest import Resting, cards_of, empty_state, printed
+from .rest import Resting, cards_of, empty_state, printed, same_codes
 from .waiting import Waiting, apply_note
 
 
@@ -119,6 +119,7 @@ class Bridge:
         "logged",
         "quiet",
         "printed",
+        "shared",
         "asleep",
     )
 
@@ -153,8 +154,10 @@ class Bridge:
         self.since = 0
         self.logged = 0  # log lines before those that the block has
         self.quiet = False  # leave out log lines: nobody reads them
-        #: which cards those in ``cards`` are, if other games have the same ones
+        #: which cards those in ``cards`` are, once the game has rested, and whether
+        #: other games have the same ones
         self.printed: bytes | None = None
+        self.shared = False
         #: What the game was before :meth:`open` made its cards and its state anew
         self.asleep: Resting | None = None
 
@@ -231,17 +234,20 @@ class Bridge:
     # A game between two moves (``rest.py``)
     # ------------------------------------------------------------------
     def rest(self, resting: Resting) -> None:
-        """Write down what the cards of the game are. ``resting.kept``: what stays."""
+        """Write down which cards the game has. ``resting.kept``: what stays."""
         resting.printings = self.printings
         if self.asleep is not None:
             resting.printed = self.asleep.printed
             if resting.kept:
                 resting.cards = self.asleep.cards
-        elif self.printed is not None and len(self.printed) == 4 * len(self.codes):
-            resting.printed = self.printed
         else:
-            resting.printed = printed(self.printings, self.cards)
-            if resting.kept:
+            if self.printed is None or len(self.printed) != 4 * len(self.codes):
+                game = resting.game
+                game.deck_codes = same_codes(game.deck_codes)
+                self.printed = printed(self.printings, self.cards)
+                self.shared = False
+            resting.printed = self.printed
+            if resting.kept and not self.shared:
                 resting.cards = self.cards, self.codes
 
     def wake(self, resting: Resting) -> None:
@@ -256,11 +262,11 @@ class Bridge:
     def open(self, game: Game) -> None:
         """The cards of a game that has rested, and a state in which nothing is yet."""
         resting, self.asleep = self.asleep, None
-        if resting.cards is not None:
-            self.cards, self.codes = resting.cards
-        else:
+        self.printed, self.shared = resting.printed, resting.cards is None
+        if self.shared:
             self.cards, self.codes = cards_of(self.printings, resting.printed)
-            self.printed = resting.printed
+        else:
+            self.cards, self.codes = resting.cards
         game.state = empty_state(game.names)
 
     # ------------------------------------------------------------------

@@ -16,9 +16,10 @@ alone. A twin of it gets the same moves and plays them with ``play.py``. After e
 move the two must have the same legal actions. After some, chosen at random, all else
 must be the same too: state, log, random numbers and who has seen which card. The
 twin's objects are only brought up to date then. After others it is only asked for the
-number of its actions and for their features, and plays its next move by number. It never starts again from the
-engine's game, so one lost number is found sooner or later. Its block must also be
-what a new block of its game would be. The first difference is an error.
+number of its actions and for their features, and plays its next move by number. Before
+some moves it rests (``rest.py``). It never starts again from the engine's game, so one
+lost number is found sooner or later. Its block must also be what a new block of its game
+would be. The first difference is an error.
 
 Where two random policies play a game out, a second copy does so at once with
 ``BlockPlay.random_moves``. It must end after as many steps, with the same game and
@@ -66,6 +67,7 @@ PAYMENTS = len(STEPS)
 FIELD = {"Forward": "forwards", "Backup": "backups", "Monster": "monsters"}
 COMPARED = 0.3  # of the moves are followed by a full comparison
 COUNTED = 0.3  # by one that does not list the actions of the twin
+RESTED = 0.3  # before so many moves the twin rests
 MOVES_MAX = 5000  # in a game of ``records``
 REASONS = {value: name for name, value in vars(at).items() if name.startswith("LEFT_")}
 
@@ -111,6 +113,7 @@ class Shadow:
         #: Games that a copy has already played out: ``_Ahead`` by environment
         self.ahead: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
         self.played_out = 0
+        self.rests = self.restless = 0  # how often a twin rested, or could not
         self.rng = random.Random(0)
 
     def twin_of(self, env) -> FFTCGAECEnv:
@@ -122,6 +125,13 @@ class Shadow:
             twin._block_play.counts = self.steps
             self.twins[env] = env.game, twin
         return twin
+
+    def rest(self, twin) -> None:
+        """Let the twin rest, and wake it."""
+        rested = twin.rest()
+        self.rests += rested
+        self.restless += not rested
+        twin._block_play.counts = self.steps
 
     def compare(self, env, twin) -> None:
         """Raise :class:`Different` unless both environments are the same."""
@@ -295,6 +305,8 @@ def shadowed(shadow: Shadow):
             applied = original(env, index)
             twin.payment_agent = _SamePayment(payments.action)
             try:
+                if shadow.rng.random() < RESTED:
+                    shadow.rest(twin)
                 twin.advance(index)
                 shadow.compare(env, twin)
                 ahead = shadow.ahead.get(env)
@@ -450,7 +462,7 @@ class CardGames:
                 (player.deck, deck),
             ):
                 zone[:] = [copy.copy(each) for each in cards]
-        env._actions = env.game.legal_actions()
+        env._actions = env._decision_actions()
         env.agent_selection = env.possible_agents[env.game.decision_player]
         return env
 
@@ -586,6 +598,7 @@ def main() -> None:
         "games played out at once: the same "
         f"({'compiled' if compiled.active() else 'in Python'})"
     )
+    print(f"The games on the block rested {shadow.rests} times, not {shadow.restless}")
     for step, name in enumerate((*STEPS, "payments")):
         counts = {a: n for (what, a), n in shadow.steps.items() if what == step}
         total = sum(counts.values()) or 1
