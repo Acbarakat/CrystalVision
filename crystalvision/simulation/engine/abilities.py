@@ -2091,9 +2091,8 @@ class LuaEffectContext:
             sum(self.game.resolve_permanent(ref).card.cost for ref in selected)
             > int(budget)
         ):
-            raise ValueError(
-                f"Chosen targets must have a total cost of {int(budget)} or less"
-            )
+            # The selector was not told the budget: ask again, one at a time.
+            selected = self._choose_within_budget(refs, int(budget), max_count)
         # Every chosen Character fires its "when chosen" auto-abilities.
         self._record_pick(selected, True)
         return selected
@@ -2103,12 +2102,14 @@ class LuaEffectContext:
     ) -> tuple[PermanentRef, ...]:
         """Sequential picks whose total printed cost stays within ``budget``.
 
-        Uses ``target_selector`` one pick at a time (``None`` stops), offering
-        only targets that still fit; the chooser may stop at any point.
+        Uses ``target_selector`` one pick at a time (``None`` stops), or
+        ``multi_target_selector`` for at most one, offering only targets that
+        still fit; the chooser may stop at any point.
         """
         chosen: list[PermanentRef] = []
         spent = 0
         selector = self.game.ability_resolver.target_selector
+        several = self.game.ability_resolver.multi_target_selector
         while len(chosen) < max_count:
             fitting = tuple(
                 ref
@@ -2118,7 +2119,12 @@ class LuaEffectContext:
             )
             if not fitting:
                 break
-            picked = selector(self.game, self.controller, self.source_card, fitting)
+            asked = (self.game, self.controller, self.source_card, fitting)
+            if several is None:
+                picked = selector(*asked)
+            else:
+                picks = several(*asked, 0, 1) or (None,)
+                picked = picks[0] if len(picks) == 1 else picks
             if picked is None:
                 break
             if picked not in fitting:
