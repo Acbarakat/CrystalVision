@@ -241,9 +241,14 @@ def proven() -> bool:
     return not json.loads(path.read_text())["different"]
 
 
+def available() -> bool:
+    """Whether there is a compiled network that can run here."""
+    return _forward is not None and _forward.supported()
+
+
 def main() -> int:
     """Compare and keep the result."""
-    if _forward is None or not _forward.supported():
+    if not available():
         print("Network players use torch: there is no compiled network here.")
         return 0
     version = _torch_version()

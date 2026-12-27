@@ -334,14 +334,15 @@ def _evaluator_for(player: Player):
 
 @register_kind("network")
 def _network_policy(player: Player, seed: int):
-    """#122 distillation network, raw policy (argmax, no search; needs torch)."""
+    """#122 distillation network, raw policy (argmax, no search). It needs the
+    compiled engine or torch (``inference.py``)."""
     return NetworkPolicy(None, seed, evaluator=_evaluator_for(player))
 
 
 @register_kind("guided")
 def _guided_policy(player: Player, seed: int):
     """#122 Stage 2 network-guided SO-ISMCTS (Gumbel root, ``verify=True``;
-    needs torch). ``exploration`` is unused: below the root it is PUCT."""
+    compiled engine or torch). ``exploration`` is unused: below the root it is PUCT."""
     from . import guided
 
     return guided.GuidedISMCTSPolicy(

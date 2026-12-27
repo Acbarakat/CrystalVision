@@ -1,8 +1,9 @@
 """One process pool for every run that plays many games (issue #128).
 
 A worker needs the card database, the Lua scripts, the starter decks and,
-for network players, torch and the weights. Loaded by each worker, that is
-about a second and 50 MB (700 MB with torch) per process. :func:`game_pool`
+for network players, the weights (and torch where the compiled network does
+not run). Loaded by each worker, that is about a second and 50 MB (700 MB
+with torch) per process. :func:`game_pool`
 loads it once in the parent and forks, so the workers share those pages and
 each one adds only what its own games change.
 """

@@ -43,7 +43,8 @@ Everything here is numpy only; torch is not needed to encode.
 
 If a game is played on its block, and nobody has asked for the list of legal actions,
 the same arrays are made of ``env.position(seat)`` (``engine/flat/facts.py``), without
-looking at the objects of the game.
+looking at the objects of the game. They then come packed, in a :class:`Position`, which
+can be read like the dict.
 """
 
 # ruff: noqa: F405

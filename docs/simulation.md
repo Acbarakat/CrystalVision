@@ -447,7 +447,9 @@ Expert Iteration, Stages 1–3. The modules live in
   the analysis and the stop rule (iteration 2 only if iteration 1 passed).
 
 `torch` is optional (Poetry group `torch`). Without it everything imports, the
-encoder works, and the network tests skip. The ladder has a `network` player
+encoder works, and the network tests skip. With the
+[compiled engine](speed.md#the-compiled-network), network players play without it too, much
+faster and with the same moves. The ladder has a `network` player
 kind for checkpoints in `learning/weights/`, and a `guided` kind for the
 guided search with such a checkpoint (`guided50_heur`).
 

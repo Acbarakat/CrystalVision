@@ -6,24 +6,27 @@ to the original version (f987977). The one exception is opt-in:
 
 The target was a tenth of the time and a tenth of the memory. With the
 [compiled engine](#the-compiled-engine) and [games on the block](#games-on-the-block)
-every kind of game without a network takes a tenth of the time or less. A game that waits
-for its next move takes less than a tenth of the memory. Games with a network player and
-the memory of a whole process do not get there:
+every kind of game takes a tenth of the time or less. A game that waits for its next move
+takes less than a tenth of the memory, and a process with a network player about a tenth.
+The memory of any other process does not get there:
 
-- searches are **44x to 54x faster**, random games **39x to 41x**, linear-Q snapshot
-  games **15x to 16x**, and rendered frames 13x;
+- searches without a network are **44x to 54x faster** (and a little more since that was
+  measured), random games **39x to 41x**, linear-Q snapshot games **15x to 16x**, and
+  rendered frames 13x;
 - command-line games are **47x** faster, recorded games **11x** and replays **10x**;
-- games with a network player are **2.4x** (raw network) and **2.3x** (guided
-  search) faster one at a time, and **3.6x** and **5.0x** with batching;
+- games with a network player are **17x** (raw network) and **25x** (guided search)
+  faster on one CPU core, with the same moves. [Batching on a GPU](#batched-network-players-opt-in)
+  adds little to that now;
 - a game in progress takes **24x to 44x less memory** between two moves, and 2.1x less
   while it is played. A process with 1,000 games takes 61 MB instead of 366 MB;
-- a process without torch needs **1.9x to 2.5x less memory**, and a pool of 12
-  workers **3.0x to 5.1x less**.
+- a process with a network player needs **10x less memory**, because it does not load
+  torch any more; any other process **1.9x to 2.5x less**, and a pool of 12 workers
+  **3.0x to 5.1x less**.
 
 The changes before the compiled engine (#129) made games 1.6x to 2.8x faster, the
 compiled engine and the smaller savings with it another 1.2x to 2.1x, and games on
-the block 8x to 10x for searches and random games and 5x for snapshot games, but only up
-to 1.2x with a network player.
+the block 8x to 10x for searches and random games and 5x for snapshot games. Games with a
+network player gained most from [the compiled network](#the-compiled-network).
 [What is left](#what-is-left-on-the-way-to-10x) says what the rest would take.
 
 ## Results
@@ -37,8 +40,9 @@ cores in WSL, Python 3.12.3):
   that adds is measured in the plan, for [phase 2](flat-state-plan.md#phase-2-result),
   [phase 3](flat-state-plan.md#phase-3-result), [phase 4](flat-state-plan.md#phase-4-result),
   [phase 5](flat-state-plan.md#phase-5-result) and
-  [phase 6](flat-state-plan.md#phase-6-result). The numbers at the top include all of
-  it, except for batching and pools.
+  [phase 6](flat-state-plan.md#phase-6-result), and for
+  [network players](flat-state-plan.md#network-players) after that. The numbers at the top
+  include all of it, except for pools.
 
 Six processes ran at a time, each on a physical core of its own, with the
 versions mixed. Short games are medians of three runs. Single runs were within
@@ -74,8 +78,7 @@ Peak memory (RSS) of one process that loads everything itself:
 The compiled engine needs 5 to 9 MB more per process than the Python one did
 before it: that is its machine code. Forked workers share it, so a
 [pool](#a-pool-of-workers) does not grow. Network players spend nearly all of
-their memory on torch; see [below](#how-to-run-fast) for the smaller CPU-only
-build.
+their memory on torch, which they [no longer load](#the-compiled-network): 73 to 76 MB now.
 
 Without a build, the same code runs on the Python engine: 1.7x to 3.6x faster
 than the original, and 1.1x to 1.3x faster than before.
@@ -150,8 +153,8 @@ PYTHONPATH=$PWD python -P crystalvision/simulation/learning/bench.py time --out 
 
 Give each process a physical core of its own (`taskset -c 2`, `-c 4`, ...): two
 that share a core slow each other down, and the ratio is then wrong by up to a
-third. Repeat short games. The first run with a network player can be much slower
-than the next, because torch comes from the disk.
+third. Repeat short games. The first run with a network player that uses torch can be much
+slower than the next, because torch comes from the disk.
 
 ### Proving that nothing changed
 
@@ -193,12 +196,12 @@ that it left the live game unchanged.
 - **Search players that only need the move** can set `early_stop=True` on
   `ISMCTSPolicy`, as the ladder does. The chosen move is the same; the
   recorded visit counts are not, so it stays off by default.
-- **One torch thread per worker** (`cpu_inference_mode`, already the default for
-  network players): the workers already fill the cores.
-- **Install the CPU-only torch build** where games are only played, not trained
-  on. A process with a network player then needs 318 MB instead of 651 MB. The
-  20 network and guided games traced with torch 2.11.0+cpu match those played
-  with the CUDA build.
+- **Build the compiled engine for network players too.** They then play without torch
+  ([the compiled network](#the-compiled-network)), which took two thirds of their time and
+  most of their memory. A machine that only plays does not need torch at all.
+- **Where torch is used**, give it one thread per worker (`cpu_inference_mode`, already the
+  default for network players): the workers already fill the cores. The CPU-only build of
+  torch is enough for games, and needs 318 MB instead of 651 MB.
 - **Do not import pandas in a worker.** `load_deck_codes` reads a deck file
   without it; `load_deck` is for analysis code. pandas with pyarrow costs about
   60 MB per process.
@@ -212,8 +215,9 @@ that it left the live game unchanged.
 ## The compiled engine
 
 The same Python files can be compiled to C with Cython. Every game stays
-identical, and is 1.4x to 1.7x as fast as on the Python engine (1.1x with a
-network player). Build it once per checkout:
+identical, and is 1.4x to 1.7x as fast as on the Python engine, before what
+[games on the block](#games-on-the-block) and [the compiled network](#the-compiled-network)
+add. Build it once per checkout:
 
 ```bash
 poetry install --with simulation,compiled     # Cython; needs gcc or clang too
@@ -270,8 +274,9 @@ the game are then brought up to date only when somebody asks for `env.game`, so:
   PettingZoo;
 - ask `env.count_actions()` if you need no more than the number of actions, and
   `decision_features(env, seat)` or `decision_phis(env, seat)` for the features of all of
-  them (`learning/features.py`, `learning/phase1_features.py`). As long as nobody asks for
-  `env.legal_actions`, no action becomes an object.
+  them (`learning/features.py`, `learning/phase1_features.py`), and
+  `encode_decision(env, seat)` for the input of a network (`learning/encoder.py`). As long as
+  nobody asks for `env.legal_actions`, no action becomes an object.
 
 A program without an environment gains with `engine/loop.py`. `play(game, agents, limit)`
 runs a whole game between two agents. For a loop of your own, `Loop(game)` has
@@ -327,11 +332,44 @@ What to know when changing the engine:
 - To make a card in play another card, call `permanent.replace_card(card)`.
 - Lua runs as before, through the same `LuaEffectContext`.
 
+### The compiled network
+
+A network player asked torch for one position at a time. The network is small, so more than
+90% of that time went into starting a hundred small operations, not into arithmetic. With
+the compiled engine, `learning/_forward.pyx` does the same arithmetic itself: **every bit of
+the result is that of torch** on one CPU thread, about ten times as fast, and the process never loads
+torch.
+
+This needs a CPU with AVX2 and FMA, and a network of the size that `distill.py` trains. The
+last step of a build compares 192 random positions, in batches of many sizes, with the torch
+that is installed. If one bit differs, or without all this, network players use torch as
+before. This says which it is, and why:
+
+```bash
+python -m crystalvision.simulation.learning.inference
+```
+
+`CRYSTALVISION_NETWORK` chooses:
+
+| Value | Network players |
+| --- | --- |
+| `auto` (default) | the compiled network if it gives the bits of the installed torch, else torch |
+| `torch` | always torch |
+| `compiled` | the compiled network, or an error that says why it cannot be used |
+
+A guided search asks for several positions at once where the order does not matter: the
+actions at the root that Gumbel's method compares in one round have simulations of their own.
+The network is faster with several positions side by side, and the results are the same.
+
 ## Batched network players (opt-in)
 
-A network player spends most of a decision inside the network. On a GPU,
-evaluating many positions takes about as long as one, so `learning/batching.py`
-plays many games side by side and answers their network requests together.
+`learning/batching.py` plays many games side by side and evaluates their positions together
+on a GPU.
+
+**It is hardly worth it any more.** Since the network is compiled, most of the time goes into
+the games themselves, which a GPU does not play. On this machine it saves about a tenth of the
+time in a guided search and nothing with a raw network, and takes 1.2 GB of memory and a GPU.
+Larger networks would change that, because their arithmetic costs more.
 
 **The moves are not guaranteed to be those of the normal evaluator.** Batches are
 padded and use other matrix kernels, which changes the last bits of the logits
@@ -350,23 +388,29 @@ for index, record in batching.play_batched(play, tasks, [checkpoint], workers=4)
 `ladder.play_one`. Players made by the ladder or by `distill.py` find the shared
 evaluator by themselves; other code asks `evaluation.provided(checkpoint)`.
 
-- `workers=0` plays in this process. Games take turns and a pass runs when all
-  of them wait for one, so a run repeats exactly on the same device.
+- `workers=0` plays in this process. Games take turns in a fixed order, so a run repeats
+  exactly on the same device. On a GPU, one half of them plays while the network has the
+  positions of the other half.
 - With `workers=N`, one more process owns the model and the GPU, and the game
   processes never load torch. Which positions share a pass then depends on
   timing.
 - A game server can keep one `batching.InferenceServer` and give each game
   process a `RemoteEvaluator`; any number of simultaneous games and searches
   then share one copy of the model.
+- Install `greenlet` for this. Without it each game is a thread, and changing between
+  threads makes a guided game about 20% slower. The games are the same.
 
-`python -m crystalvision.simulation.learning.bench batched` measures it. With the
-compiled engine and an RTX 4090, model loading included in the batched times:
+`python -m crystalvision.simulation.learning.bench batched` measures it. Time per game with an
+RTX 4090, model loading included in the batched times:
 
-| Players | Original | Now, one at a time on the CPU | Side by side, one process | Four game processes and a server |
+| Players | Exact, one process | Batched, one process | Exact, four processes | Batched, four processes and a server |
 | --- | --- | --- | --- | --- |
-| network v snapshot | 201 ms per game | 104 ms | 56 ms (**3.6x**) | 25 ms |
-| guided ISMCTS50 v snapshot | 17.1 s per game | 7.3 s | 3.4 s (**5.0x**) | 1.1 s |
-| Memory in total | 0.75 GB | 0.68 GB | 1.2 GB | 1.3 to 1.4 GB |
+| network v snapshot | 12 ms | 11 ms | 3.7 ms | 3.9 ms |
+| guided ISMCTS50 v snapshot | 0.81 s | 0.70 s | 0.22 s | 0.19 to 0.20 s |
+| Memory in total | 0.08 GB | 1.3 GB | 0.33 GB | 1.45 GB |
+
+Each row has the same games for one process, and for four. Before the network was compiled,
+one process took 56 ms and 2.9 s with batching.
 
 CUDA itself takes about 0.5 GB, once. In a check of 430 positions, one move
 differed from the normal evaluator's.
@@ -459,6 +503,11 @@ Two limits remain for any server:
 | A search does not re-check the legality of an action it took from the engine's own list | `Game.apply(trusted=True)` |
 | Finished copies are taken apart at once, and Python collects garbage less often during a search | `clone.discard`, `engine/memory.py` |
 | The network's operations are called directly for a single decision, and zone features are cached | `learning/network.py`, `learning/encoder.py` |
+| The network's arithmetic is compiled, bit for bit that of torch, for up to eight positions side by side | `learning/_forward.pyx`, `learning/inference.py` |
+| The input of the network comes from the block, in three packed arrays | `engine/flat/facts.py`, `learning/encoder.py` (`Position`) |
+| A search copies only the block, uses its copies again, and makes a random generator only when something draws from it | `learning/ismcts.py`, `engine/flat/play.py` (`start_again`), `engine/agents.py` |
+| A guided search asks for the positions of several root actions at once | `learning/guided.py` |
+| Batched games are greenlets, and play while the GPU works | `learning/batching.py`, `learning/network.py` |
 | Deck files are read without pandas; workers are forked from one loaded parent | `simulation/decks.py`, `learning/pool.py` |
 | Permanents use slots; environment spaces are built only when read | `engine/state.py`, `envs/pettingzoo.py` |
 | A script that offers a single kind of target is asked on the real game, up to that offer; only the rest still run on a copy (1,600 copies became 72 in 80 random games) | `engine/rules.py` (`declare_targets`), `engine/abilities.py` (`ChoiceProbe`) |
@@ -496,7 +545,7 @@ Two limits remain for any server:
 
 ## What is left on the way to 10x
 
-Every kind of game without a network is there. What remains:
+Every kind of game is there. What remains:
 
 - **Recorded games and replays** are just there. Three quarters of their time goes to
   the state digest after each step, a quarter to SHA-256 alone. Less would take another
@@ -507,8 +556,8 @@ Every kind of game without a network is there. What remains:
   the first game, so a tenth of the original 136 MB is out of reach for one
   process. Many games per process and forked workers share it: a game that waits adds
   6.5 to 12 KB, a worker 15 to 23 MB.
-- **torch.** One process with a network player spends nearly all its memory on
-  it. Batching moves that to one process for all games.
+- **torch.** A process that trains, or that uses batching itself, still loads it, and it is
+  nearly all of its memory. Games with the compiled network do not.
 - **Fewer simulated decisions**, with shorter rollouts or a leaf evaluator. That
   changes the player, so it needs its own strength test. Arm A3 of #121 is one
   such player: 6.4 s per game instead of 17.6 s, with its strength in

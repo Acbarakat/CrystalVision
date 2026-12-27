@@ -30,9 +30,9 @@ of games in one process or several. That was the last phase.
   snapshot games about 10x, records and replays 15x or more. These are
   projections. The largest unknown was how much faster *applying* an action gets.
   Phase 0 measured it: about 100x where no card script is involved.
-- **What will not reach 10x.** Games with a network player, unless batching is
-  allowed for them, because the network itself takes most of the time. Memory of
-  a whole process also stays short of 10x; memory per live game gets there.
+- **What will not reach 10x.** Memory of a whole process; memory per live game gets there.
+  Games with a network player were not expected to, because the network itself takes most
+  of the time. They did in the end, with [a compiled network](#network-players).
 - **PR #131.** Merge it first and build on it.
 
 ## Where the time goes now
@@ -808,23 +808,91 @@ knows, and storage are part of #23. Choices while an effect resolves are still m
 sub-decision policy, for players outside too. No old code could go: the plain Python engine,
 the window and the moves that the block cannot play still use all of it.
 
+### Network players
+
+The plan left them out: torch took 61% to 68% of the time in their games, and only batching on
+a GPU, which can change a move, seemed to help. After phase 6 they were measured part by part.
+`rules.py` and `abilities.py` are unchanged.
+
+| Part of a game on `main` | network v snapshot | guided ISMCTS50 v snapshot |
+| --- | --- | --- |
+| The network (torch) | 68% | 61% |
+| Building its input | 13% | 11% |
+| Batches and tensors | 5.5% | 5% |
+| The game itself, and the search | 9% | 19.5% |
+
+- **The network** (`learning/_forward.pyx`). More than 90% of the time in torch was the fixed
+  cost of starting each operation, not arithmetic. The compiled network does the same
+  additions and multiplications in the same order as torch, so
+  [every bit is the same](speed.md#the-compiled-network). One position takes 0.18 ms instead of
+  about 2 ms. Side by side it takes 0.13 ms, because the kernels of torch work on six rows
+  at a time, and rows of several positions can share them.
+- **Its input** comes from the block (`encoder.encode_position`), in three packed arrays that
+  the network, a batch or a server take as they are. NumPy arrays are made only when somebody
+  asks for them.
+- **Searches** (all of them, not only guided ones) copy only the block. A copy that never
+  needed objects is used again for the next simulation. Random generators are made when
+  something draws from them. Actions have numbers in the tree instead of tuples.
+- **Several positions at once.** In one round of Gumbel's method, each action at the root has
+  simulations that do not depend on those of the others. They take turns, so the network gets
+  up to eight positions at a time. The tree is the same.
+- **Batching on a GPU.** Batched games are greenlets instead of threads, one half plays while
+  the GPU works for the other half, and a batch is one piece of memory all the way.
+
+| Time per game | Original | `main` | Now | Faster than original |
+| --- | --- | --- | --- | --- |
+| network v snapshot, exact | 201 ms | 72 to 82 ms | 12 ms | **17x** |
+| guided ISMCTS50 v snapshot, exact | 17.0 s | 5.8 s | 0.67 s | **25x** |
+| network v snapshot, batched, one process | | 56 ms | 11 ms | 18x |
+| guided ISMCTS50 v snapshot, batched, one process | | 2.9 s | 0.70 s | about 29x |
+| Memory of an exact process | 730 to 747 MB | 670 to 681 MB | 73 to 76 MB | **10x less** |
+
+These are from an idle machine, with builds that are not tuned. The batched guided games are
+other ones than the exact ones; on the same games exact play takes 0.81 s. A second
+measurement, with tuned builds that took turns on one core while the computer was in use,
+gave 17x and 26x. Searches without a network
+became 1.1x to 1.4x faster than on `main`; random and snapshot games stayed as they were.
+Those two were only measured on the busy computer, so they are rough.
+
+**Exactness.**
+
+| Check | Size | Different |
+| --- | --- | --- |
+| Traced games against `main`, compiled engine, block on and off | 1,900 games, 5,332 searches | **0** |
+| Traced games against `main`, Python engine, block off and on | 1,900 games, 5,332 searches | **0** |
+| More games against `main`, compiled engine: results and search statistics | 6,675 games, 175 of them with a search | **0** |
+| Compiled network against torch, every bit, alone and side by side | 192 positions in each build | **0** |
+| Input from the block against input from the objects, random decks from all sets | 79,182 positions | **0** |
+| Every move on the engine and on the block | 79,133 moves | **0** |
+
+The full test suite passes on both engines.
+
+**What the GPU adds now.** Little: about a tenth of the time in a guided search, nothing with
+a raw network ([table](speed.md#batched-network-players-opt-in)). Of the 0.45 ms that a
+position of a guided search costs, about 0.13 ms are the network, and a batch still has to be
+packed, sent and read. The rest is the game and the search, spread over many small parts:
+the input, the moves, the copies and the tree.
+
+**A bug that was there before.** When the block has to leave a step to the engine, it takes
+back what it did. The compiled engine did not bring back the entries of break watches ("when
+it is put into the Break Zone this turn") that the step had changed. No checked game showed
+it; it is fixed, and copies that are used again rely on that.
+
 ### Other kinds of games
 
-| Kind | Before the rewrite | Planned | Now (phase 5) |
+| Kind | Before the rewrite | Planned | Now |
 | --- | --- | --- | --- |
 | Recorded game | 4.0x | 16–29x | **11x** |
 | Verified replay | 3.8x | 15–27x | **10x** |
 | Human game, command line | 5.7x | at least 15x for the engine's part | **47x** |
 | Human game, pygame frame | 19x | same; drawing is the rest | unchanged; 13x when measured again |
-| Network v snapshot, exact | 1.8x | **about 2.5x at most** | 2.4x |
-| Guided search v snapshot, exact | 2.1x | **about 3.3x at most** | 2.3x |
-| Network v snapshot, batched | 2.7x | about 10–16x | not measured again |
-| Guided search v snapshot, batched | 5x | about 7.5–13x | not measured again |
+| Network v snapshot, exact | 1.8x | **about 2.5x at most** | **17x** ([after phase 6](#network-players)) |
+| Guided search v snapshot, exact | 2.1x | **about 3.3x at most** | **25x** |
+| Network v snapshot, batched | 2.7x | about 10–16x | 18x |
+| Guided search v snapshot, batched | 5x | about 7.5–13x | about 29x |
 
-The network alone takes 104 of 157 ms in a network game. Exact results need the
-same one-at-a-time calculation on the CPU, so the engine cannot help there.
-Batching is already in PR #131, but it changes the last digits of the network's
-output: 1 of 430 moves differed.
+The limits for exact play assumed that torch has to do the arithmetic. Batching changes the
+last digits of the network's output: 1 of 430 moves differed.
 
 ### Memory
 

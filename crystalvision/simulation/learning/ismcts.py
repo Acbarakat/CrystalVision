@@ -8,9 +8,11 @@ the model, so it needs no training and no hand-made features.
 
 One iteration:
 
-1. **Clone** the live env with :func:`engine.clone.clone`, which never
-   touches the original game (closure- and Lua-aware deep copy). The copy
-   starts with an empty log; the search never reads the log.
+1. **Copy** the live env with ``env.copy_to_simulate()``, which never touches
+   the original game. If the game is played on its block, that is all that is
+   copied, and the copy of an earlier iteration is used again where possible
+   (``env.start_again``). The copy starts with an empty log; the search never
+   reads the log.
 2. **Determinize** for the deciding seat (the observer) with
    :func:`determinize`. Under ``reveal=forget`` the observer knows its own
    Hand and the public zones only, so the copy redistributes, uniformly at
