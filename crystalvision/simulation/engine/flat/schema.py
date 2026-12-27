@@ -12,6 +12,7 @@ from __future__ import annotations
 # Room for the most cards the rules can put there; every write checks it.
 DECK_MAX = 100
 HAND_MAX = 100
+HAND_BITS = 31  # hand cards that fit into the bits of a number
 BREAK_MAX = 100
 DAMAGE_MAX = 16
 REMOVED_MAX = 100
@@ -200,6 +201,35 @@ def layout() -> dict[str, int]:
         "WAY",  # which of the CP expires, if any: number WAY of those that may
         ("MADE", CP_MAX),  # the Element of each CP while payments are counted
         ("CP", CP_MAX),  # the same of the payment that is written down
+    )
+    # What a player knows when it scores its choices (``facts.py``): the state, seen
+    # from its seat, and after that a record for each choice
+    known = _fields(
+        "X_",
+        "DAMAGE_LIMIT",
+        "MY_DAMAGE",
+        "THEIR_DAMAGE",
+        "FORWARDS",  # how many more it has than the opponent
+        "BACKUPS",
+        "HAND",
+        "WENT_FIRST",
+        "MY_TURN",
+        "MY_DECK",
+        "THEIR_DECK",
+        "THEIR_HAND",
+        "KNOWN",  # how many of the opponent's hand it may know, and of these Summons
+        "SUMMONS",
+        "NHAND",
+        ("CARDS", HAND_BITS),  # the printings in its hand
+        "NCHOICES",
+    )
+    choice = _fields(
+        "W_",
+        "KIND",  # DO_..., DO_PARTY for all parties together
+        "TYPE",  # of the card that is played; of the end of a turn: 1 if it could attack
+        "COST",  # of the card that is played or discarded
+        "MARGIN",  # its power beyond that of the strongest active Forward of the other side
+        "INDEX",  # of the card in hand
     )
     state = _fields(
         "S_",
@@ -472,7 +502,9 @@ def layout() -> dict[str, int]:
         "ASK_CONDITION ASK_STATE_TRIGGER "
         "ASK_BREAK_RULE ASK_MUST_ATTACK ASK_JOB "
         # Random numbers
-        "ASK_PICK ASK_SHUFFLE ASK_COIN"
+        "ASK_PICK ASK_SHUFFLE ASK_COIN "
+        # Choices in the record of a game: what is the next, and what was chosen
+        "ASK_TOLD ASK_NOTE_TARGET ASK_NOTE_ANSWER"
     )
     return _merged(
         # "no turn", "nobody", "no such card"
@@ -579,9 +611,16 @@ def layout() -> dict[str, int]:
         _numbered("RUNS RETURNED CHOSE ACTED CANCELS"),
         # Whether a handler chooses targets (``LuaCardRegistry.target_choice``)
         _numbered("CHOOSES_NOT CHOOSES_ANY CHOOSES_ONCE CHOOSES_ELSEWHERE"),
-        # How a seat chooses. OTHERWISE: only the engine can ask it
-        _numbered("TAKES_FIRST DRAWS_LOTS AIMS OTHERWISE"),
-        _bits("ASKS_SEARCH ASKS_ORDER ASKS_SEVERAL ASKS_MODE"),
+        # How a seat chooses. REPEATS: as in the record of the game; OTHERWISE: only
+        # the engine can ask it
+        _numbered("TAKES_FIRST DRAWS_LOTS AIMS REPEATS OTHERWISE"),
+        # KEEPS_CARDS: nobody is asked, and then "you may discard" means no;
+        # NOTES_CHOICES: the game is recorded
+        _bits(
+            "ASKS_SEARCH ASKS_ORDER ASKS_SEVERAL ASKS_MODE KEEPS_CARDS NOTES_CHOICES"
+        ),
+        # ``play.CHOICES_OF``
+        _numbered("TARGET_CHOICE BURST_CHOICE OPTIONAL_CHOICE DISCARD_CHOICE"),
         _numbered("NEITHER HARMS HELPS"),
         _numbered(
             "NOTE_POWER NOTE_OVERRIDE NOTE_KEYWORD NOTE_SUPPRESSED NOTE_UNBREAKABLE "
@@ -612,6 +651,8 @@ def layout() -> dict[str, int]:
         note,
         frame,
         paid,
+        known,
+        choice,
         state,
         ability,
         handler,
@@ -638,7 +679,7 @@ def layout() -> dict[str, int]:
             "WATCHES_ALL": 4,  # besides FORWARD, BACKUP, MONSTER and SUMMON
             "DECK_MAX": DECK_MAX,
             "HAND_MAX": HAND_MAX,
-            "HAND_BITS": 31,  # hand cards that fit into the bits of a number
+            "HAND_BITS": HAND_BITS,
             "BREAK_MAX": BREAK_MAX,
             "DAMAGE_MAX": DAMAGE_MAX,
             "REMOVED_MAX": REMOVED_MAX,

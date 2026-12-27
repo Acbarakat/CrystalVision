@@ -21,3 +21,11 @@ cdef class Phase1Featurizer:
 
 @cython.locals(hand=dict, mine=double, theirs=double, value=double, row=int, column=int)
 cdef object _fill(double[:, ::1] out, list rows, object actions, Phase1Featurizer featurizer)
+
+
+from ..engine.flat.arrays cimport pointer
+from ..engine.flat.layout cimport *
+
+
+@cython.locals(X=cython.p_int, slots=cython.p_int, n=int, hand=int, i=int, j=int, printing=int, slot=int, count=int, row=int, w=int, kind=int, full=double, mine=double, theirs=double)
+cpdef object fill_cards(double[:, ::1] out, object facts, object printings)

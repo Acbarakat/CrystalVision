@@ -547,19 +547,43 @@ def choose_one(G, T, R, at):
     """What the ``target_selector`` of the controller picks: a uid."""
     r = R[0]
     first, n = r + R_LISTS + at + 1, R[r + R_LISTS + at]
-    how = G[S_SELECTS + R[r + E_SEAT]]
+    how, place = G[S_SELECTS + R[r + E_SEAT]], 0
     if how == OTHERWISE:
+        place = -1
+    elif how == REPEATS:
+        place = ask_engine(ASK_TOLD, TARGET_CHOICE, n)
+    elif how == DRAWS_LOTS:
+        place = ask_engine(ASK_PICK, n, 0)
+    elif how == AIMS:
+        place = aimed(G, T, R, at)
+    if place < 0:
         stop(R, LEFT_CHOICE)
         return NONE
-    if how == DRAWS_LOTS:
-        return R[first + ask_engine(ASK_PICK, n, 0)]
-    aim = polarity(G, T, R)
-    if how == TAKES_FIRST or aim == NEITHER:
-        return R[first]
+    uid = R[first + place]
+    if G[S_ASKS] & NOTES_CHOICES:
+        ask_engine(ASK_NOTE_TARGET, place, find(G, uid))
+    return uid
+
+
+def aimed(G, T, R, at):
+    """What ``heuristics.pick_target`` picks: a place in the list."""
+    r, aim = R[0], polarity(G, T, R)
+    if aim == NEITHER:
+        return 0
     found = ranked(G, T, R, at, aim == HELPS, True)
     if not R[r + R_LISTS + found]:
         found = ranked(G, T, R, at, 2, False)
-    return R[r + R_LISTS + found + 1]
+    place = 0
+    while R[r + R_LISTS + at + 1 + place] != R[r + R_LISTS + found + 1]:
+        place += 1
+    return place
+
+
+def answered(G, what, answer):
+    """What a player answered, for the record of the game if there is one."""
+    if G[S_ASKS] & NOTES_CHOICES:
+        ask_engine(ASK_NOTE_ANSWER, what, answer)
+    return answer
 
 
 def choose_several(G, T, R, at, least, most):
@@ -586,7 +610,16 @@ def choose_several(G, T, R, at, least, most):
     found = new_list(R)
     first, left = r + R_LISTS + at + 1, R[r + R_LISTS + at]
     for _ in range(most):
-        k = ask_engine(ASK_PICK, left, 0) if how == DRAWS_LOTS else 0
+        k = 0
+        if how == DRAWS_LOTS:
+            k = ask_engine(ASK_PICK, left, 0)
+        elif how == REPEATS:
+            k = ask_engine(ASK_TOLD, TARGET_CHOICE, left)
+            if k < 0:
+                stop(R, LEFT_CHOICE)
+                return at
+        if G[S_ASKS] & NOTES_CHOICES:
+            ask_engine(ASK_NOTE_TARGET, k, find(G, R[first + k]))
         add(R, found, R[first + k])
         left -= 1
         for i in range(k, left):
@@ -675,16 +708,27 @@ def choose_some(S, G, T, R, spec):
 
 
 def discarded(S, G, T, R, seat):
-    """The place in hand of the card that ``seat`` discards."""
+    """The place in hand of the card that ``seat`` discards, ``NONE`` if they name none."""
     how, p = G[S_SELECTS + seat], S_PLAYERS + seat * P_SIZE
-    n = S[p + P_NHAND]
-    if R[R[0] + R_MODE] != LIVE or how == TAKES_FIRST:
+    n, place = S[p + P_NHAND], 0
+    if R[R[0] + R_MODE] != LIVE:
         return 0
-    if how == DRAWS_LOTS:
-        return ask_engine(ASK_PICK, n, 0)
-    if how == OTHERWISE:
+    if how == TAKES_FIRST:
+        place = NONE if G[S_ASKS] & KEEPS_CARDS else 0
+    elif how == DRAWS_LOTS:
+        place = ask_engine(ASK_PICK, n, 0)
+    elif how == REPEATS:
+        place = ask_engine(ASK_TOLD, DISCARD_CHOICE, n)
+    elif how == AIMS:
+        place = cheapest(S, T, p, n)
+    if how == OTHERWISE or place == -1:
         stop(R, LEFT_CHOICE)
         return 0
+    return answered(G, DISCARD_CHOICE, place)
+
+
+def cheapest(S, T, p, n):
+    """What ``heuristics.pick_discard`` picks from the ``n`` cards in hand."""
     least, ties = -NONE, 0
     for i in range(n):
         cost = T[(S[p + P_HAND + i] & PRINTING) * Q_SIZE + Q_PRICE]
@@ -700,15 +744,20 @@ def discarded(S, G, T, R, seat):
     return 0
 
 
-def discard_one(S, G, T, R, seat, says):
-    """``seat`` discards a card because of an effect."""
+def discard_one(S, G, T, R, seat, says, may):
+    """``seat`` discards a card because of an effect, if they want to or must."""
     p = S_PLAYERS + seat * P_SIZE
     index = discarded(S, G, T, R, seat)
     if R[R[0] + R_STATUS] != RUNS:
-        return
+        return 0
+    if index == NONE:
+        if may:
+            return 0
+        index = 0
     card = take(S, p + P_NHAND, p + P_HAND, index)
     put(S, p + P_NBREAK, p + P_BREAK, BREAK_MAX, card)
     say(S, says, seat, card, 0)
+    return 1
 
 
 def only_hurts_itself(S, T, card, seat):
@@ -730,15 +779,17 @@ def accepts(S, G, T, R):
     r = R[0]
     if R[r + R_MODE] != LIVE:
         return 1
-    how = G[S_SELECTS + R[r + E_SEAT]]
-    if how == TAKES_FIRST:
-        return 1
+    how, may = G[S_SELECTS + R[r + E_SEAT]], 1
     if how == DRAWS_LOTS:
-        return ask_engine(ASK_COIN, 0, 0)
-    if how == OTHERWISE:
+        may = ask_engine(ASK_COIN, 0, 0)
+    elif how == REPEATS:
+        may = ask_engine(ASK_TOLD, OPTIONAL_CHOICE, 0)
+    elif how == AIMS:
+        may = not only_hurts_itself(S, T, R[r + E_CARD], R[r + E_SEAT])
+    if how == OTHERWISE or may < 0:
         stop(R, LEFT_CHOICE)
         return 0
-    return not only_hurts_itself(S, T, R[r + E_CARD], R[r + E_SEAT])
+    return answered(G, OPTIONAL_CHOICE, may)
 
 
 # ----------------------------------------------------------------------
@@ -1044,17 +1095,16 @@ def deal(S, T, R, f, amount):
 def change(S, T, R, op, uid, x):
     """What an effect does to one permanent."""
     r = R[0]
-    f, by, seat = find(S, uid), R[r + E_CARD], R[r + E_SEAT]
+    f, by, seat, gone = find(S, uid), R[r + E_CARD], R[r + E_SEAT], False
     if not f:
-        # It has left the field. Only the log would tell what an effect did to it.
+        # It has left the field, but effects still change it, and an attacker or the
+        # source of an ability is still looked at.
         if op == V_DESTROY or op >= V_PUT_IN_BREAK or op == V_RETURN:
             return 0
-        g = last_known(S, uid)
-        if not g or op == V_DAMAGE or op == V_ONCE:
+        f, gone = last_known(S, uid), True
+        if not f or op == V_DAMAGE or op == V_ONCE:
             stop(R, LEFT_LIMIT)
             return 0
-        say_change(S, op, by, S[g + F_CARD] & CARD, x)
-        return 0
     card = S[f + F_CARD] & CARD
     if op == V_DAMAGE:
         deal(S, T, R, f, x)
@@ -1076,7 +1126,7 @@ def change(S, T, R, op, uid, x):
         S[f + F_SHIELD] = S[S_TURN]
         note(S, NOTE_SHIELD, f, by, seat, 0)
     elif op == V_DULL:
-        if kept_from(S, T, R, f, NOT_DULLED):
+        if not gone and kept_from(S, T, R, f, NOT_DULLED):
             tell(S, SAYS_NOT_DULLED, by, card, 0, 0)
             return 0
         S[f + F_FLAGS] |= DULL
@@ -1182,7 +1232,7 @@ def depart(S, T, R, f, zone, says, broken, cause, causer):
 def seen_leaving(S, T, R, uid):
     """What cards do that waited for this permanent to break: ``on_delayed_break``,
     at once (``Game._resolve_break_watches``)."""
-    r = 0
+    r, left = 0, DONE
     for _ in range(S[S_NWATCHES]):
         w = S_WATCHES
         for i in range(S[S_NWATCHES]):
@@ -1209,14 +1259,12 @@ def seen_leaving(S, T, R, uid):
         R[r + E_HANDLER] = T[q + Q_ON + ON_DELAYED_BREAK_HANDLER]
         if not R[r + E_HANDLER]:
             continue
-        if not T[R[r + E_HANDLER] + H_PROGRAM]:
-            return LEFT_SCRIPT
-        left = perform(S, T, R)
+        left = perform(S, T, R) if T[R[r + E_HANDLER] + H_PROGRAM] else LEFT_SCRIPT
         if left:
-            return left
+            break
     if r:
-        close_frame(R)
-    return DONE
+        close_frame(R)  # also where a script is left: the effect around it stops too
+    return left
 
 
 def watch(S, R, uid):
@@ -1360,12 +1408,16 @@ def watches_damaged(S, T, who, n):
 # ----------------------------------------------------------------------
 def burst(S, T, R, seat, card):
     """The EX Burst of a card that ``seat`` took as damage, if they use it."""
-    q, how = (card & PRINTING) * Q_SIZE, S[S_SELECTS + seat]
-    if how == OTHERWISE:
+    q, how, may = (card & PRINTING) * Q_SIZE, S[S_SELECTS + seat], 1
+    if how == DRAWS_LOTS:
+        may = ask_engine(ASK_COIN, 0, 0)
+    elif how == REPEATS:
+        may = ask_engine(ASK_TOLD, BURST_CHOICE, 0)
+    elif how == AIMS:
+        may = not only_hurts_itself(S, T, card, seat)
+    if how == OTHERWISE or may < 0:
         return LEFT_EX_BURST
-    if how == DRAWS_LOTS and not ask_engine(ASK_COIN, 0, 0):
-        return DONE
-    if how == AIMS and only_hurts_itself(S, T, card, seat):
+    if not answered(S, BURST_CHOICE, may):
         return DONE
     summon = T[q + Q_KIND] == SUMMON
     handler = T[q + Q_ON + (ON_PLAY_HANDLER if summon else ON_EX_BURST_HANDLER)]
@@ -1755,10 +1807,12 @@ def act_on(S, G, T, R, op, a, b):
             tell(S, SAYS_ACTIVATES, R[r + E_CARD], S[f + F_CARD], 0, 0)
         return NONE
     if op == V_MAY_DISCARD or op == V_DISCARD:
-        if S[p + P_NHAND] == 0 or op == V_MAY_DISCARD and R[r + R_MODE] != LIVE:
+        if S[p + P_NHAND] == 0:
             return 0
-        discard_one(S, G, T, R, seat, SAYS_FROM_HAND)
-        return 1
+        may = op == V_MAY_DISCARD
+        if may and R[r + R_MODE] != LIVE:
+            return 0
+        return discard_one(S, G, T, R, seat, SAYS_FROM_HAND, may)
     if op == V_TOP_TO_BOTTOM:
         if S[p + P_NDECK] and accepts(S, G, T, R) == 1:
             card = take(S, p + P_NDECK, p + P_DECK, S[p + P_NDECK] - 1)
@@ -1809,7 +1863,7 @@ def act_on(S, G, T, R, op, a, b):
             for _ in range(x):
                 if S[S_PLAYERS + other * P_SIZE + P_NHAND] == 0:
                     break
-                discard_one(S, G, T, R, other, SAYS_DISCARDS)
+                discard_one(S, G, T, R, other, SAYS_DISCARDS, False)
                 if R[r + R_STATUS] != RUNS:
                     return NONE
                 count += 1

@@ -6,8 +6,10 @@ public zones), scaled to roughly [-1, 1] so weights are comparable.
 for a game, the second flips every turn.
 """
 
+# ruff: noqa: F405
 from __future__ import annotations
 
+from array import array
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -22,6 +24,8 @@ from ..engine.actions import (
     Pass,
     PlayCard,
 )
+from ..engine.flat.arrays import pointer
+from ..engine.flat.layout import *  # noqa: F403
 from ..envs.pettingzoo import (
     DiscardOne,
     PartyAdd,
@@ -158,6 +162,52 @@ def action_rows(game: Game, seat: int, actions, base=None) -> list[list[float]]:
             if isinstance(action, DiscardOne):
                 phi[18] = mine.hand[action.hand_index].cost / 7.0
     return rows
+
+
+def fill_rows(out, facts: array) -> None:
+    """:func:`action_rows` of what ``env.facts`` says, written into ``out``, which is
+    all 0."""
+    X = pointer(facts)
+    w, lose = X_SIZE, float(X[X_DAMAGE_LIMIT])
+    for row in range(X[X_NCHOICES]):
+        out[row, 0] = 1.0
+        out[row, 1] = X[X_MY_DAMAGE] / lose
+        out[row, 2] = X[X_THEIR_DAMAGE] / lose
+        out[row, 3] = X[X_FORWARDS] / 5.0
+        out[row, 4] = X[X_BACKUPS] / 5.0
+        out[row, 5] = X[X_HAND] / 10.0
+        out[row, 6] = X[X_WENT_FIRST]
+        out[row, 7] = X[X_MY_TURN]
+        kind = X[w + W_KIND]
+        out[row, 18] = X[w + W_COST] / 7.0
+        out[row, 19] = X[w + W_MARGIN] / 10000.0
+        if kind == DO_PLAY:
+            out[row, 8 + min(X[w + W_TYPE], 2)] = 1.0
+        elif kind == DO_ATTACK or kind == DO_PARTY:
+            out[row, 11 if kind == DO_ATTACK else 12] = 1.0
+            out[row, 20] = out[row, 2]
+        elif kind == DO_BLOCK:
+            out[row, 13] = 1.0
+        elif kind == DO_ABILITY:
+            out[row, 14] = 1.0
+        elif kind == DO_DISCARD:
+            out[row, 17] = 1.0
+        else:
+            out[row, 15] = 1.0
+            if kind == DO_END_TURN:
+                out[row, 16] = X[w + W_TYPE]
+        w += W_SIZE
+
+
+def decision_features(env, seat: int) -> np.ndarray:
+    """phi(s, a) of every current action of ``env``, one per row."""
+    facts = env.facts(seat)
+    if facts is None:
+        rows = action_rows(env.game, seat, env.legal_actions)
+        return np.array(rows, dtype=np.float64)
+    out = np.zeros((facts[X_NCHOICES], FEATURE_SIZE), dtype=np.float64)
+    fill_rows(out, facts)
+    return out
 
 
 def action_features(game: Game, seat: int, action, base=None) -> np.ndarray:

@@ -13,16 +13,21 @@ def play_out(env, policies, steps: int, limit: int) -> int:
     """Let ``policies`` play until the game is over or ``limit`` steps were made,
     ``steps`` of them before. Returns the steps so far.
 
-    ``env.advance`` plays the moves, so nobody may read PettingZoo's bookkeeping
-    (``agent_selection``, rewards) afterwards."""
-    first, second = policies
-    random_only = type(first) is type(second) is RandomPolicy
+    ``env.advance`` plays the moves, so of PettingZoo's bookkeeping a policy may only
+    read ``agent_selection``, and nobody any of it afterwards."""
+    first, second = [
+        policy.rng if type(policy) is RandomPolicy else None for policy in policies
+    ]
+    randomly = first is not None or second is not None
     while not env.over and steps < limit:
-        if random_only:
-            steps = env.random_moves(first.rng, second.rng, steps, limit)
+        if randomly:
+            steps = env.random_moves(first, second, steps, limit)
             if env.over or steps >= limit:
                 break
+        if not env.count_actions():
+            break
         seat = env.decision_player
+        env.agent_selection = env.possible_agents[seat]
         env.advance(policies[seat].choose_index(env, seat))
         steps += 1
     return steps

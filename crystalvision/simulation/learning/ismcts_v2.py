@@ -41,7 +41,7 @@ import numpy as np
 from ..envs.pettingzoo import first_player_of
 from .ismcts import ISMCTSPolicy
 from .linear_q import best_indices
-from .phase1_features import Phase1Featurizer
+from .phase1_features import decision_phis
 from .policies import RandomPolicy, play_out
 
 WEIGHTS = Path(__file__).parent / "weights"
@@ -222,13 +222,12 @@ class EpsilonGreedyLinearPolicy:
         return False
 
     def choose_index(self, env, seat: int) -> int:
-        actions = env.legal_actions
-        if len(actions) == 1:
+        count = env.count_actions()
+        if count == 1:
             return 0
         if self.rng.random() < self.epsilon:
-            return self.rng.randrange(len(actions))
-        feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
-        q = feats.phis(actions) @ self.weights
+            return self.rng.randrange(count)
+        q = decision_phis(env, seat) @ self.weights
         best = best_indices(q.tolist())
         return best[self.rng.randrange(len(best))]
 

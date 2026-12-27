@@ -56,7 +56,9 @@ from .actions import (
     PlayCard,
 )
 from .cards import Card, deck_cards, load_card_database
-from .digest import game_text, stable
+from .digest import field_names, game_text, player_text, stable, tuple_text
+from .flat.play import BlockPlay
+from .loop import Loop
 from .rules import Game, GameRules, IllegalAction
 from .state import Permanent
 
@@ -89,6 +91,7 @@ _ACTION_TYPES = {
     )
 }
 _VALUE_TYPES = {cls.__name__: cls for cls in (Payment, PermanentRef)}
+_TYPES = {**_ACTION_TYPES, **_VALUE_TYPES}
 
 
 def _encode_value(value: Any) -> Any:
@@ -96,17 +99,11 @@ def _encode_value(value: Any) -> Any:
         return value
     if isinstance(value, (tuple, list)):
         return [_encode_value(item) for item in value]
-    if dataclasses.is_dataclass(value) and type(value).__name__ in {
-        **_ACTION_TYPES,
-        **_VALUE_TYPES,
-    }:
-        return {
-            "type": type(value).__name__,
-            **{
-                field.name: _encode_value(getattr(value, field.name))
-                for field in dataclasses.fields(value)
-            },
-        }
+    if type(value).__name__ in _TYPES and dataclasses.is_dataclass(value):
+        fields = {"type": type(value).__name__}
+        for name in field_names(type(value)):
+            fields[name] = _encode_value(getattr(value, name))
+        return fields
     raise RecordError(f"Cannot record {type(value).__name__} value {value!r}")
 
 
@@ -116,14 +113,12 @@ def _decode_value(value: Any) -> Any:
     if isinstance(value, dict):
         fields = dict(value)
         name = fields.pop("type", None)
-        cls = {**_ACTION_TYPES, **_VALUE_TYPES}.get(name)
+        cls = _TYPES.get(name)
         if cls is None:
             raise RecordError(f"Unknown action or value type {name!r}")
-        known = {field.name for field in dataclasses.fields(cls)}
-        if set(fields) - known:
-            raise RecordError(
-                f"{name} has unknown field(s) {sorted(set(fields) - known)}"
-            )
+        unknown = fields.keys() - field_names(cls)
+        if unknown:
+            raise RecordError(f"{name} has unknown field(s) {sorted(unknown)}")
         try:
             return cls(**{key: _decode_value(item) for key, item in fields.items()})
         except TypeError as err:
@@ -173,6 +168,8 @@ KINDS: dict[str, _Kind] = {
     "effect_payment": _Kind("game", "effect_payment_selector", "pick", 2),
     "hand": _Kind("game", "hand_selector", "int?"),
 }
+#: Of each kind: who has the selector, and in which attribute
+PLACES = {name: (kind.owner, kind.attr) for name, kind in KINDS.items()}
 _MISSING = object()
 
 
@@ -286,8 +283,13 @@ class StateHasher:
         self._rng_text = ""
         self._rules: GameRules | None = None
         self._rules_text = ""
+        self._drawn: tuple = ()
+        #: Those of a game that is not on a block (``digest.player_text``)
+        self._writers: list = [[[], [], []], [[], [], []]]
 
-    def digest(self, game: Game) -> str:
+    def digest(self, game: Game, player: BlockPlay | None = None) -> str:
+        """``player`` plays the game, if it is played on a block, and knows most of
+        what has not changed since the last digest."""
         log = game.state.log
         if len(log) < self._seen:
             raise RecordError("The game log shrank; it can only grow")
@@ -295,14 +297,21 @@ class StateHasher:
             self._log.update(line.encode("utf-8"))
             self._log.update(b"\n")
         self._seen = len(log)
-        rng_state = game.rng.getstate()
-        if rng_state != self._rng_state:
-            self._rng_state = rng_state
-            self._rng_text = repr(rng_state)
+        drawn = () if player is None or not player.alone else (player, player.draws)
+        if not drawn or drawn != self._drawn:
+            rng_state = game.rng.getstate()
+            if rng_state != self._rng_state:
+                self._rng_state = rng_state
+                self._rng_text = repr(rng_state)
+            self._drawn = drawn
         if game.rules is not self._rules:
             self._rules = game.rules
             self._rules_text = repr(stable(game.rules))
-        text = game_text(game, self._rng_text, self._rules_text)
+        players = None if player is None else player.players_text(game)
+        if players is None:
+            seats = zip(game.state.players, self._writers)
+            players = tuple_text([player_text(*seat) for seat in seats])
+        text = game_text(game, self._rng_text, self._rules_text, players)
         whole = hashlib.sha256(text.encode("utf-8"))
         whole.update(self._log.digest())
         return whole.hexdigest()
@@ -687,16 +696,29 @@ class GameRecorder:
             self._open["choices"].append(encode_choice(name, args, result))
             return result
 
+        recorded._asks = inner
         return recorded
 
-    def _check_selectors(self) -> None:
-        for name, spec in KINDS.items():
-            now = _current(self.game, spec)
-            if name in self._wrapped:
-                ok = now is self._wrapped[name][1]
+    def note(self, made: Iterable[tuple]) -> None:
+        """Choices that whoever plays the game on a block made like the selectors:
+        the kind, the answer and the target."""
+        if self._open is None:
+            return
+        for kind, answer, target in made:
+            choice = {"kind": kind}
+            if target is None:
+                choice["value"] = answer
             else:
-                ok = now is None
-            if not ok:
+                choice["pick"], choice["label"] = answer, _label(target)
+            self._open["choices"].append(choice)
+
+    def _check_selectors(self) -> None:
+        game = self.game
+        resolver = game.ability_resolver
+        for name, (owner, attr) in PLACES.items():
+            now = getattr(resolver if owner == "resolver" else game, attr, None)
+            wrapped = self._wrapped.get(name)
+            if now is not (None if wrapped is None else wrapped[1]):
                 raise RecordError(
                     f"the {name} selector was replaced after the recorder was "
                     "attached; attach the recorder after the UI and agents "
@@ -718,6 +740,10 @@ class GameRecorder:
     def step(self, kind: str, **data: Any):
         return _Step(self, kind, data)
 
+    def playing(self, player: BlockPlay, action: Any, seat: int):
+        """:meth:`step` of an action that ``player`` plays for the engine."""
+        return _Step(self, "action", {"action": action, "player": seat}, player)
+
     def _begin(self, kind: str, data: dict) -> bool:
         if self._open is not None or self.failed is not None:
             return False  # nested (part of the open step) or recording stopped
@@ -732,9 +758,9 @@ class GameRecorder:
         self._log_before = len(self.game.state.log)
         return True
 
-    def _commit(self) -> None:
+    def _commit(self, player: BlockPlay | None) -> None:
         step, self._open = self._open, None
-        step["digest"] = self.hasher.digest(self.game)
+        step["digest"] = self.hasher.digest(self.game, player)
         self.steps.append(step)
 
     def _abort(self, error: BaseException) -> None:
@@ -765,10 +791,19 @@ class GameRecorder:
 class _Step:
     """Context manager around one top-level step (see ``Game._recorded``)."""
 
-    def __init__(self, recorder: GameRecorder, kind: str, data: dict) -> None:
+    __slots__ = ("recorder", "kind", "data", "player", "owner")
+
+    def __init__(
+        self,
+        recorder: GameRecorder,
+        kind: str,
+        data: dict,
+        player: BlockPlay | None = None,
+    ) -> None:
         self.recorder = recorder
         self.kind = kind
         self.data = data
+        self.player = player  # who plays it, if the game is played on a block
         self.owner = False
 
     def __enter__(self) -> None:
@@ -778,7 +813,7 @@ class _Step:
         if not self.owner:
             return
         if exc is None:
-            self.recorder._commit()
+            self.recorder._commit(self.player)
         else:
             self.recorder._abort(exc)
 
@@ -802,6 +837,20 @@ class _Feed:
         # After ``Replay.resume`` the live selectors take over: a replay
         # selector still referenced from the game state forwards to them.
         self.detached = False
+
+    def look(self, ahead: int, kind: str) -> Any:
+        """The answer in the choice after the next ``ahead``, if it is of this kind."""
+        if self.queue is None or ahead >= len(self.queue):
+            return _MISSING
+        choice = self.queue[ahead]
+        if choice["kind"] != kind:
+            return _MISSING
+        return choice.get("pick" if kind == "target" else "value", _MISSING)
+
+    def drop(self, count: int) -> None:
+        """Whoever plays the game on a block has made the next ``count`` choices."""
+        for _ in range(count):
+            self.queue.popleft()
 
     def __deepcopy__(self, memo):
         return self
@@ -859,11 +908,13 @@ class Replay:
         self.revision = 0
         self.hasher = StateHasher()
         self._segment = None
+        self._loop: Loop | None = None  # while :meth:`goto` plays
         self._feed = _Feed(self.game)
         self._check(self.record.initial_digest, "the initial state")
 
     def _check(self, expected: str, where: str) -> None:
-        digest = self.hasher.digest(self.game)
+        player = None if self._loop is None else self._loop.player
+        digest = self.hasher.digest(self.game, player)
         if self.verify and digest != expected:
             raise ReplayError(
                 f"re-simulation diverged at {where}: the state differs from the "
@@ -965,7 +1016,8 @@ class Replay:
                 case "start":
                     self.game.start()
                 case "action":
-                    self.game.apply(
+                    play = self.game if self._loop is None else self._loop
+                    play.apply(
                         decode_action(step["action"]), player_index=step["player"]
                     )
             if feed.queue:
@@ -990,8 +1042,12 @@ class Replay:
             raise RecordError(f"Revision {revision} is outside 0..{self.revisions}")
         if revision < self.revision:
             self._rebuild()
-        while self.revision < revision:
-            self.forward()
+        self._loop = Loop(self.game)
+        try:
+            while self.revision < revision:
+                self.forward()
+        finally:
+            self._loop = None
         return self.game
 
     def back(self) -> Game:

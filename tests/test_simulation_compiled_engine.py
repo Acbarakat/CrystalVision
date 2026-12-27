@@ -314,5 +314,8 @@ def test_compiled_games_equal_python_games():
     for name in compiled.NUMERIC:
         rules = compiled._path(name, ".py").read_text("utf-8")
         in_c.update(re.findall(r"^def (\w+)", rules, re.MULTILINE))
+    for name in compiled.MODULES:
+        types = compiled._path(name, ".pxd").read_text("utf-8")
+        in_c.update(re.findall(r"^cdef (?!class).*?(\w+)\(", types, re.MULTILINE))
     for name, known in results[0][4].items():
         assert set(known) - set(results[1][4][name]) <= in_c, name

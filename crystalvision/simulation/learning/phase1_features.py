@@ -24,14 +24,18 @@ so pure state features (deck fractions, non-play hand counts) shape the
 value estimate, not the argmax.
 """
 
+# ruff: noqa: F405
 from __future__ import annotations
 
+from array import array
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from ..engine.actions import Attack, PartyAttack, PlayCard
+from ..engine.flat.arrays import pointer
+from ..engine.flat.layout import *  # noqa: F403
 from ..envs.pettingzoo import (
     DiscardOne,
     PartyAdd,
@@ -40,7 +44,13 @@ from ..envs.pettingzoo import (
     opponent_hand_known,
 )
 from .decks import DECK_SIZE, OPUS_PREFIX
-from .features import FEATURE_NAMES, FEATURE_SIZE, action_rows, state_values
+from .features import (
+    FEATURE_NAMES,
+    FEATURE_SIZE,
+    action_rows,
+    fill_rows,
+    state_values,
+)
 
 if TYPE_CHECKING:
     from ..engine.rules import Game
@@ -133,3 +143,65 @@ def _fill(out, rows: list, actions, featurizer: Phase1Featurizer) -> None:
         elif isinstance(action, ATTACK_ACTIONS):
             out[row, DECK_START + 2] = featurizer.summons
         row += 1
+
+
+# ----------------------------------------------------------------------
+# The same from the numbers of ``env.facts``
+# ----------------------------------------------------------------------
+UNKNOWN, NOT_THERE = -2, -1
+#: The printing table that was asked last, and the place of each of its cards among the
+#: hand features: NOT_THERE for a card of another set, UNKNOWN until it is looked up
+_slots: tuple[object, array] = (None, array("i"))
+
+
+def slots_of(printings) -> array:
+    global _slots
+    if _slots[0] is not printings:
+        _slots = printings, array("i", [UNKNOWN]) * PRINTINGS_MAX
+    return _slots[1]
+
+
+def fill_cards(out, facts: array, printings) -> None:
+    """The features from ``HAND_START`` on, as :func:`_fill` writes them, into ``out``,
+    where they are all 0."""
+    X, slots = pointer(facts), pointer(slots_of(printings))
+    n, hand = X[X_NCHOICES], X[X_NHAND]
+    for i in range(hand):
+        printing = X[X_CARDS + i]
+        if slots[printing] == UNKNOWN:
+            code = printings.cards[printing].code
+            slots[printing] = _code_index().get(code, NOT_THERE)
+        X[X_CARDS + i] = slots[printing]
+    for i in range(hand):
+        slot, count = X[X_CARDS + i], 0
+        for j in range(hand):
+            count += X[X_CARDS + j] == slot
+        if slot != NOT_THERE:
+            for row in range(n):
+                out[row, HAND_START + slot] = count / 3.0
+    full = float(DECK_SIZE)
+    mine, theirs = X[X_MY_DECK] / full, X[X_THEIR_DECK] / full
+    w = X_SIZE
+    for row in range(n):
+        out[row, DECK_START] = mine
+        out[row, DECK_START + 1] = theirs
+        kind = X[w + W_KIND]
+        if kind == DO_PLAY or kind == DO_DISCARD:
+            slot = X[X_CARDS + X[w + W_INDEX]]
+            if slot != NOT_THERE:
+                out[row, HAND_START + slot] -= 1.0 / 3.0
+        elif kind == DO_ATTACK or kind == DO_PARTY:
+            out[row, DECK_START + 2] = X[X_SUMMONS] / 5.0
+        w += W_SIZE
+
+
+def decision_phis(env, seat: int) -> np.ndarray:
+    """phi(s, a) of every current action of ``env``, one per row."""
+    facts = env.facts(seat)
+    if facts is None:
+        featurizer = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
+        return featurizer.phis(env.legal_actions)
+    out = np.zeros((facts[X_NCHOICES], PHASE1_FEATURE_SIZE), dtype=np.float64)
+    fill_rows(out, facts)
+    fill_cards(out, facts, env.printings)
+    return out

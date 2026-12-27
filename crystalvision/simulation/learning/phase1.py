@@ -48,7 +48,7 @@ from .linear_q import LinearQAgent
 from .phase1_features import (
     ATTACK_ACTIONS,
     PHASE1_FEATURE_SIZE,
-    Phase1Featurizer,
+    decision_phis,
     phase1_feature_names,
 )
 from .policies import RandomPolicy
@@ -136,21 +136,12 @@ class Phase1LinearQAgent(CardTrackingMixin, LinearQAgent):
     def feature_names(cls) -> tuple[str, ...]:
         return phase1_feature_names()
 
-    def q_values(self, env, seat, avg_weights=None):
-        feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
-        phis = feats.phis(env.legal_actions)
-        weights = avg_weights if avg_weights is not None else self.w
-        return phis, phis @ weights
+    def decision_features(self, env, seat):
+        return decision_phis(env, seat)
 
     def _choose(self, env, seat):
-        actions = env.legal_actions
-        if len(actions) == 1:
-            if not env.logged:
-                self.last_features = self.last_q = None
-                return 0
-            feats = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
-            self.last_features = feats.phi(actions[0])
-            self.last_q = float(self.last_features @ self.w)
+        if not env.logged and env.count_actions() == 1:
+            self.last_features = self.last_q = None
             return 0
         return LinearQAgent.choose_index(self, env, seat)
 

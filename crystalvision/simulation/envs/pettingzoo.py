@@ -47,6 +47,7 @@ Learning-agent harness (opt-in; defaults keep the original behaviour):
 
 from __future__ import annotations
 
+from array import array
 from dataclasses import replace
 from collections.abc import Iterable, Mapping
 from typing import Sequence
@@ -68,12 +69,13 @@ from ..engine.clone import copy_attributes, discard
 from ..engine.abilities import ActivateAbility, sequential_target_selection
 from ..engine.actions import DiscardToHandLimit, PartyAttack, PlayCard
 from ..engine.flat.play import BlockPlay, plays_on_block
+from ..engine.flat.printings import Printings
 from ..engine.rules import Game, GameRules
 from ..engine.state import Phase
 
 # Mirrors ``crystalvision.simulation.render`` (not imported: it needs pygame,
 # and observations must work headlessly without it).
-REVEAL_MODES = ("forget", "persist", "all")
+REVEAL_MODES = ("forget", "persist", "all")  # in the order of ``flat/facts.py``
 DEFAULT_REVEAL_MODE = "forget"
 
 MAX_ACTIONS = 1024
@@ -663,6 +665,41 @@ class FFTCGAECEnv(AECEnv):
         return player.hand_card(self._game, seat, index)
 
     # ------------------------------------------------------------------
+    # The current choices as numbers, for whoever scores them without looking at the
+    # objects of the game (``flat/play.py``)
+    # ------------------------------------------------------------------
+    def _numbered(self) -> BlockPlay | None:
+        """The player, if nobody has asked for the list of actions yet."""
+        if (
+            self._choices is not None
+            or self._party_pick is not None
+            or self.action_mode != "base"
+            or not (self.sequential_discards and self.sequential_parties)
+        ):
+            return None
+        return self._block_play
+
+    def count_actions(self) -> int:
+        """``len(self.legal_actions)``."""
+        player = self._numbered()
+        count = 0 if player is None else player.choices(self._picked_discards)
+        return count or len(self._actions)
+
+    def facts(self, seat: int) -> array | None:
+        """What ``seat`` may know about the state and the current choices
+        (``flat/facts.py``), or None if the objects have to say it."""
+        player = self._numbered()
+        if player is None:
+            return None
+        sees = REVEAL_MODES.index(self.reveal_modes[seat])
+        return player.facts(self._game, self._picked_discards, seat, sees)
+
+    @property
+    def printings(self) -> Printings | None:
+        """What the numbers for cards in :meth:`facts` mean."""
+        return self._block_play.bridge.printings
+
+    # ------------------------------------------------------------------
     @property
     def action_spaces(self) -> dict:
         """Action space of every agent."""
@@ -974,6 +1011,18 @@ class FFTCGAECEnv(AECEnv):
         """
         game, player = self._game, self._block_play
         assert game is not None
+        picked = self._picked_discards
+        numbered = self._numbered()
+        if numbered is not None and 0 <= action < numbered.choices(picked):
+            before = len(picked)
+            if numbered.choose(game, action, picked, self.payment_agent):
+                self._party_options = []
+                if picked:
+                    self._picked_discards = []
+                self._list_actions()
+                return True
+            if len(picked) > before:
+                return False
         actions = self._actions
         if action >= len(actions):
             raise ValueError(f"Illegal action index: {action}")
