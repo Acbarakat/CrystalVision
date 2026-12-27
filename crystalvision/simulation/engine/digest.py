@@ -20,6 +20,8 @@ from .state import GameState, Permanent, PlayerState
 
 #: Exact types that :func:`stable` returns unchanged (nearly every value)
 PLAIN = frozenset({type(None), bool, int, float, str})
+#: Those that it makes tuples of
+CONTAINERS = frozenset({list, tuple, set, frozenset, dict})
 
 
 @lru_cache(maxsize=None)
@@ -32,7 +34,7 @@ def stable(value: Any) -> Any:
     if type(value) in PLAIN:
         return value
     if isinstance(value, Enum):
-        return value.value
+        return value._value_
     if isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Card):
@@ -54,16 +56,13 @@ def stable(value: Any) -> Any:
     return type(value).__name__
 
 
-class Written:
-    """A value whose ``repr`` was worked out before."""
-
-    __slots__ = ("text",)
-
-    def __init__(self, text: str) -> None:
-        self.text = text
-
-    def __repr__(self) -> str:
-        return self.text
+def text_of(value: Any) -> str:
+    """``repr(stable(value))``."""
+    if value is None or type(value) in PLAIN:
+        return repr(value)
+    if type(value) in CONTAINERS and not value:
+        return "()"
+    return repr(stable(value))
 
 
 def tuple_text(parts: list) -> str:
@@ -83,45 +82,23 @@ def codes_text(cards: list) -> str:
 
 PERMANENT_FIELDS = tuple([name for name in field_names(Permanent) if name != "card"])
 permanent_values = attrgetter(*PERMANENT_FIELDS)
-# Fields that hold a list or dict, nearly always empty, and the others.
-CONTAINER_FIELDS = tuple(
-    [
-        field.name
-        for field in dataclasses.fields(Permanent)
-        if field.default_factory is not dataclasses.MISSING
-    ]
+#: What the text of a permanent has before each value
+BEFORE_VALUES = tuple(
+    [f"{'), (' if i else '('}{name!r}, " for i, name in enumerate(PERMANENT_FIELDS)]
 )
-SCALAR_FIELDS = tuple([n for n in PERMANENT_FIELDS if n not in CONTAINER_FIELDS])
-permanent_containers = attrgetter(*CONTAINER_FIELDS)
-permanent_scalars = attrgetter(*SCALAR_FIELDS)
-WRITTEN_ONCE = PLAIN - {float}  # 0.0 and -0.0 are equal
 
 
 def permanent_text(permanent: Permanent) -> str:
-    """The text of a permanent, which is looked up if it is a common one.
-
-    The types are part of what is looked up, because equal values can be written
-    differently (1 and True).
-    """
-    if not any(permanent_containers(permanent)):
-        values = permanent_scalars(permanent)
-        types = tuple(map(type, values))
-        if WRITTEN_ONCE.issuperset(types):
-            return usual_text(permanent.card.code, values, types)
-    pairs = [
-        (name, stable(value) if value or type(value) in PLAIN else ())
-        for name, value in zip(PERMANENT_FIELDS, permanent_values(permanent))
-    ]
-    return repr((permanent.card.code, tuple(pairs)))
-
-
-@lru_cache(maxsize=512)  # one text is 1 to 2 KB
-def usual_text(code: str, values: tuple, _types: tuple) -> str:
-    """Of a permanent whose lists and dicts are all empty."""
-    scalars = dict(zip(SCALAR_FIELDS, values))
-    return repr(
-        (code, tuple([(name, scalars.get(name, ())) for name in PERMANENT_FIELDS]))
-    )
+    """``repr`` of the code of its card and of a pair for each other field."""
+    texts = ["(", repr(permanent.card.code), ", ("]
+    for before, value in zip(BEFORE_VALUES, permanent_values(permanent)):
+        texts.append(before)
+        if value or type(value) in PLAIN:
+            texts.append(text_of(value))
+        else:
+            texts.append("()")
+    texts.append(")))")
+    return "".join(texts)
 
 
 def zone_text(zone: list) -> str:
@@ -149,56 +126,55 @@ def game_text(game: Game, rng: str, rules: str, players: str | None = None) -> s
     of the random generator's state and of the summary of the rules, ``players`` that
     of the players if it is known (``flat/text.py``)."""
     state: GameState = game.state
-    rest = (
-        state.turn,
-        state.turn_player,
-        stable(state.phase),
-        stable(state.step),
-        stable(state.attacker),
-        stable(state.blocker),
-        stable(state.party),
-        state.response_player,
-        stable(state.response_passed),
-        tuple(
-            [
-                (
-                    item.kind,
-                    item.controller,
-                    item.label,
-                    stable(item.card),
-                    stable(item.source),
-                    stable(item.targets),
-                    item.special,
-                )
-                for item in state.stack
-            ]
-        ),
-        stable(state.intent),
-        state.hand_discard_pending,
-        state.winner,
-        state.draw,
-        Written(rng),
-        tuple(game._mulligans),
-        game._started,
-        stable(game.delayed_break_watches),
-        tuple([(entry[0], entry[1]) for entry in game.end_of_turn_effects]),
-        stable(game.rule_process_leavers),
-        stable(game.cast_history),
-        stable(game.turn_effects),
-        Written(rules),
-        tuple(
-            [
-                (
-                    item.definition.id,
-                    item.controller,
-                    stable(item.source),
-                    type(item.event).__name__,
-                    stable(item.target),
-                )
-                for item in game.ability_resolver.stack
-            ]
-        ),
-    )
     if players is None:
         players = tuple_text([player_text(player) for player in state.players])
-    return f"({players}, {repr(rest)[1:]}"
+    stack = [
+        (
+            item.kind,
+            item.controller,
+            item.label,
+            stable(item.card),
+            stable(item.source),
+            stable(item.targets),
+            item.special,
+        )
+        for item in state.stack
+    ]
+    triggers = [
+        (
+            item.definition.id,
+            item.controller,
+            stable(item.source),
+            type(item.event).__name__,
+            stable(item.target),
+        )
+        for item in game.ability_resolver.stack
+    ]
+    texts = [
+        players,
+        repr(state.turn),
+        repr(state.turn_player),
+        text_of(state.phase),
+        text_of(state.step),
+        text_of(state.attacker),
+        text_of(state.blocker),
+        text_of(state.party),
+        repr(state.response_player),
+        text_of(state.response_passed),
+        repr(tuple(stack)),
+        text_of(state.intent),
+        repr(state.hand_discard_pending),
+        repr(state.winner),
+        repr(state.draw),
+        rng,
+        repr(tuple(game._mulligans)),
+        repr(game._started),
+        text_of(game.delayed_break_watches),
+        repr(tuple([(entry[0], entry[1]) for entry in game.end_of_turn_effects])),
+        text_of(game.rule_process_leavers),
+        text_of(game.cast_history),
+        text_of(game.turn_effects),
+        rules,
+        repr(tuple(triggers)),
+    ]
+    return tuple_text(texts)

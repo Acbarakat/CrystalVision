@@ -40,7 +40,6 @@ import json
 import os
 import tempfile
 from collections import deque
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, Sequence
@@ -57,7 +56,7 @@ from .actions import (
     PlayCard,
 )
 from .cards import Card, deck_cards, load_card_database
-from .digest import game_text, stable
+from .digest import field_names, game_text, stable
 from .flat.play import BlockPlay
 from .loop import Loop
 from .rules import Game, GameRules, IllegalAction
@@ -92,6 +91,7 @@ _ACTION_TYPES = {
     )
 }
 _VALUE_TYPES = {cls.__name__: cls for cls in (Payment, PermanentRef)}
+_TYPES = {**_ACTION_TYPES, **_VALUE_TYPES}
 
 
 def _encode_value(value: Any) -> Any:
@@ -99,17 +99,11 @@ def _encode_value(value: Any) -> Any:
         return value
     if isinstance(value, (tuple, list)):
         return [_encode_value(item) for item in value]
-    if dataclasses.is_dataclass(value) and type(value).__name__ in {
-        **_ACTION_TYPES,
-        **_VALUE_TYPES,
-    }:
-        return {
-            "type": type(value).__name__,
-            **{
-                field.name: _encode_value(getattr(value, field.name))
-                for field in dataclasses.fields(value)
-            },
-        }
+    if type(value).__name__ in _TYPES and dataclasses.is_dataclass(value):
+        fields = {"type": type(value).__name__}
+        for name in field_names(type(value)):
+            fields[name] = _encode_value(getattr(value, name))
+        return fields
     raise RecordError(f"Cannot record {type(value).__name__} value {value!r}")
 
 
@@ -119,14 +113,12 @@ def _decode_value(value: Any) -> Any:
     if isinstance(value, dict):
         fields = dict(value)
         name = fields.pop("type", None)
-        cls = {**_ACTION_TYPES, **_VALUE_TYPES}.get(name)
+        cls = _TYPES.get(name)
         if cls is None:
             raise RecordError(f"Unknown action or value type {name!r}")
-        known = {field.name for field in dataclasses.fields(cls)}
-        if set(fields) - known:
-            raise RecordError(
-                f"{name} has unknown field(s) {sorted(set(fields) - known)}"
-            )
+        unknown = fields.keys() - field_names(cls)
+        if unknown:
+            raise RecordError(f"{name} has unknown field(s) {sorted(unknown)}")
         try:
             return cls(**{key: _decode_value(item) for key, item in fields.items()})
         except TypeError as err:
@@ -176,6 +168,8 @@ KINDS: dict[str, _Kind] = {
     "effect_payment": _Kind("game", "effect_payment_selector", "pick", 2),
     "hand": _Kind("game", "hand_selector", "int?"),
 }
+#: Of each kind: who has the selector, and in which attribute
+PLACES = {name: (kind.owner, kind.attr) for name, kind in KINDS.items()}
 _MISSING = object()
 
 
@@ -602,7 +596,6 @@ class GameRecorder:
         self.meta: dict = {}
         self.initial_digest = ""
         self.hasher = StateHasher()
-        self.player: BlockPlay | None = None  # who plays the game, on a block
         self.failed: BaseException | None = None
         self._open: dict | None = None
         self._asking = False
@@ -701,13 +694,12 @@ class GameRecorder:
         return recorded
 
     def _check_selectors(self) -> None:
-        for name, spec in KINDS.items():
-            now = _current(self.game, spec)
-            if name in self._wrapped:
-                ok = now is self._wrapped[name][1]
-            else:
-                ok = now is None
-            if not ok:
+        game = self.game
+        resolver = game.ability_resolver
+        for name, (owner, attr) in PLACES.items():
+            now = getattr(resolver if owner == "resolver" else game, attr, None)
+            wrapped = self._wrapped.get(name)
+            if now is not (None if wrapped is None else wrapped[1]):
                 raise RecordError(
                     f"the {name} selector was replaced after the recorder was "
                     "attached; attach the recorder after the UI and agents "
@@ -729,15 +721,9 @@ class GameRecorder:
     def step(self, kind: str, **data: Any):
         return _Step(self, kind, data)
 
-    @contextmanager
     def playing(self, player: BlockPlay, action: Any, seat: int):
         """:meth:`step` of an action that ``player`` plays for the engine."""
-        self.player = player
-        try:
-            with self.step("action", action=action, player=seat):
-                yield
-        finally:
-            self.player = None
+        return _Step(self, "action", {"action": action, "player": seat}, player)
 
     def _begin(self, kind: str, data: dict) -> bool:
         if self._open is not None or self.failed is not None:
@@ -753,9 +739,9 @@ class GameRecorder:
         self._log_before = len(self.game.state.log)
         return True
 
-    def _commit(self) -> None:
+    def _commit(self, player: BlockPlay | None) -> None:
         step, self._open = self._open, None
-        step["digest"] = self.hasher.digest(self.game, self.player)
+        step["digest"] = self.hasher.digest(self.game, player)
         self.steps.append(step)
 
     def _abort(self, error: BaseException) -> None:
@@ -786,10 +772,19 @@ class GameRecorder:
 class _Step:
     """Context manager around one top-level step (see ``Game._recorded``)."""
 
-    def __init__(self, recorder: GameRecorder, kind: str, data: dict) -> None:
+    __slots__ = ("recorder", "kind", "data", "player", "owner")
+
+    def __init__(
+        self,
+        recorder: GameRecorder,
+        kind: str,
+        data: dict,
+        player: BlockPlay | None = None,
+    ) -> None:
         self.recorder = recorder
         self.kind = kind
         self.data = data
+        self.player = player  # who plays it, if the game is played on a block
         self.owner = False
 
     def __enter__(self) -> None:
@@ -799,7 +794,7 @@ class _Step:
         if not self.owner:
             return
         if exc is None:
-            self.recorder._commit()
+            self.recorder._commit(self.player)
         else:
             self.recorder._abort(exc)
 
