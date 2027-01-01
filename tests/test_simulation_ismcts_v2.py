@@ -125,6 +125,21 @@ def test_default_search_is_byte_identical_to_the_pre_121_code(name):
     assert same.stats["leaf_evaluations"] == 0
 
 
+@pytest.mark.parametrize("name", sorted(GOLDEN))
+def test_reused_simulation_copies_keep_the_search_choosers(name, monkeypatch):
+    """The golden searches on a live game in trusted block play, where the search
+    reuses its simulation copies. A reused copy gets the live game's block, and
+    with it who makes the choices: the simulations' own must be installed again."""
+    monkeypatch.setenv("CRYSTALVISION_BLOCK_PLAY", "on")
+    cond, seed, stop, mode = name.split("|")
+    env, seat = _decision(cond, int(seed), int(stop))
+    env.play_trusted()
+    assert env.copy_to_simulate().has_no_objects()  # the search can reuse copies
+    kwargs = {"sim_sub_decisions": "heuristic"} if mode == "heuristic" else {}
+    policy = ismcts.ISMCTSPolicy(iterations=40, seed=11, verify=True, **kwargs)
+    assert _golden_of(policy, env, seat) == GOLDEN[name]
+
+
 # ----------------------------------------------------------------------
 # Rollout policy (A2)
 # ----------------------------------------------------------------------

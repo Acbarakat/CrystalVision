@@ -363,6 +363,9 @@ class ISMCTSPolicy:
             selectors is not None and selectors.needs_reseed
         ):
             selectors.reseed(rng.getrandbits(64))
+            if self.sim_sub_decisions is not None:
+                # A reused copy has the live game's choosers on its block.
+                others = selectors
         agent = (
             RandomAgent(payment_seed)
             if selectors is None
