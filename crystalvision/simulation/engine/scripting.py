@@ -486,9 +486,9 @@ class LuaCardRegistry:
         # once per game from Game.__init__; of the young objects, or of all).
         # Such a collection clears the dead wrappers and runs all their __gc
         # inside one call, so no push can land in between (unless a finalizer
-        # pushes during it; nothing here does). The GC is stopped before any script loads, when no wrapper
-        # can be dead yet. Never use self._runtime.nogc(): leaving it restarts
-        # the GC.
+        # pushes during it; nothing here does). The GC is stopped before any
+        # script loads, when no wrapper can be dead yet. Never use
+        # self._runtime.nogc(): leaving it restarts the GC.
         #
         # NOTE remedy-1 future resolution: this stopgap can be REMOVED when
         # `lupa>=2.9` containing upstream `0b06b96` is released + tested.
