@@ -46,7 +46,6 @@ import copy
 import copyreg
 import dataclasses
 import gc
-import hashlib
 import random
 import types
 from contextlib import contextmanager
@@ -54,6 +53,7 @@ from enum import Enum
 from operator import attrgetter
 from typing import Any
 
+from .sha import sha256
 from .abilities import AbilityResolver
 from .cards import Card
 from .rules import Game
@@ -819,7 +819,7 @@ def _zone_summary(zone) -> tuple:
 
 def fingerprint(game) -> str:
     """SHA-256 over the game's full state (:func:`summary`)"""
-    return hashlib.sha256(repr(summary(game)).encode()).hexdigest()
+    return sha256(repr(summary(game)).encode()).hexdigest()
 
 
 def summary(game) -> tuple:

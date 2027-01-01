@@ -29,7 +29,6 @@ checks that the live game is unchanged) and ``reveal=forget``.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -43,6 +42,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..engine.sha import sha256
 from ..envs.pettingzoo import SUB_DECISION_SPECS
 from . import extended as ext
 from . import ismcts
@@ -185,7 +185,7 @@ class Player:
         elif self.kind == "ismcts_v2":
             body["search"] = _v2_search_settings(self.arm)
         raw = json.dumps(body, sort_keys=True).encode()
-        return hashlib.sha256(raw).hexdigest()[:12]
+        return sha256(raw).hexdigest()[:12]
 
     @property
     def key(self) -> str:
@@ -266,7 +266,7 @@ def _v2_search_settings(arm: str) -> dict:
 
 @lru_cache(maxsize=None)
 def weights_sha256(name: str) -> str:
-    return hashlib.sha256((WEIGHTS / name).read_bytes()).hexdigest()
+    return sha256((WEIGHTS / name).read_bytes()).hexdigest()
 
 
 @lru_cache(maxsize=None)
@@ -785,14 +785,14 @@ def play_chunk(task: dict) -> dict:
 
 
 def _preloads(tasks) -> list:
-    """Loaders for the networks these tasks play with (shared by the pool)."""
-    names = {
-        player.weights
-        for task in tasks
-        for player in (task["a"], task["b"])
-        if player.kind in ("network", "guided")
-    }
-    return [partial(_network_evaluator, name) for name in sorted(names)]
+    """Loaders for the weights these tasks play with (shared by the pool)."""
+    players = [player for task in tasks for player in (task["a"], task["b"])]
+    networks = {p.weights for p in players if p.kind in ("network", "guided")}
+    linear = {(p.weights, p.arm) for p in players if p.kind == "linear_q"}
+    return [
+        *(partial(_network_evaluator, name) for name in sorted(networks)),
+        *(partial(_load_weights, *each) for each in sorted(linear)),
+    ]
 
 
 def tasks_for(cells) -> list[dict]:
@@ -833,7 +833,7 @@ def run(
     played = 0
     last = 0.0
     start = time.perf_counter()
-    with game_pool(workers, preload=_preloads(tasks)) as pool:
+    with game_pool(workers, preload=[_commit_cached, *_preloads(tasks)]) as pool:
         futures = [pool.submit(play_chunk, t) for t in tasks]
         for fut in as_completed(futures):
             done = fut.result()

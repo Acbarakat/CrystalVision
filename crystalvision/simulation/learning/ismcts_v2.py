@@ -30,7 +30,6 @@ space and committed as a JSON file with its fit report.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import random
@@ -38,6 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..engine.sha import sha256
 from ..envs.pettingzoo import first_player_of
 from .ismcts import ISMCTSPolicy
 from .linear_q import best_indices
@@ -183,7 +183,7 @@ class LeafEvaluator:
 
 def leaf_value_sha256(path: Path | str | None = None) -> str:
     path = Path(path) if path is not None else WEIGHTS / LEAF_VALUE_FILE
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return sha256(path.read_bytes()).hexdigest()
 
 
 def load_leaf_evaluator(path: Path | str | None = None, sha256: str | None = None):

@@ -39,7 +39,6 @@ See ``docs/speed.md``.
 from __future__ import annotations
 
 import gc
-import hashlib
 import importlib.util
 import json
 import os
@@ -49,16 +48,13 @@ import statistics
 import sys
 import threading
 import time
-import tracemalloc
 from argparse import ArgumentParser
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
 from crystalvision.simulation.engine.agents import RandomAgent
-from crystalvision.simulation.engine.replay import GameRecorder, Replay, StateHasher
 from crystalvision.simulation.engine.rules import Game
-from crystalvision.simulation.envs.pettingzoo import FFTCGAECEnv, SeededSelectors
+from crystalvision.simulation.envs import pettingzoo
 from crystalvision.simulation.learning import extended as ext
 from crystalvision.simulation.learning import ladder
 from crystalvision.simulation.learning.policies import RandomPolicy
@@ -101,7 +97,11 @@ VOLATILE = {"seconds", "search_seconds", "commit", "pythonhashseed"}
 
 
 def _sha(value) -> str:
-    return hashlib.sha256(repr(value).encode()).hexdigest()[:16]
+    try:
+        from _sha2 import sha256  # hashlib loads OpenSSL, which takes 4 MB
+    except ImportError:  # before Python 3.12
+        from hashlib import sha256
+    return sha256(repr(value).encode()).hexdigest()[:16]
 
 
 def tasks_for(workload: str, games: int, first: int = 0) -> list[tuple]:
@@ -136,6 +136,8 @@ class _TracePolicy:
 
     def choose_index(self, env, seat: int) -> int:
         game = self.holder["game"] = env.game
+        from crystalvision.simulation.engine.replay import StateHasher
+
         hasher = self.holder.setdefault("hasher", StateHasher())
         actions = env.legal_actions
         state = hasher.digest(game)[:16]
@@ -292,6 +294,8 @@ def time_workload(workload: str, games: int, first: int = 0, workers: int = 1) -
     warm_up()
     start = time.perf_counter()
     if workers > 1:
+        from concurrent.futures import ProcessPoolExecutor
+
         with ProcessPoolExecutor(workers, initializer=warm_up) as pool:
             rows = list(pool.map(_timed, tasks))
     else:
@@ -324,7 +328,11 @@ def _cli_game(seed: int, record: bool = False, frame=None):
     decks, pair, _label = ext.game_decks("starter_mix", seed, seed)
     agents = [RandomAgent(seed), RandomAgent(seed + 1)]
     game = Game([decks[pair[0]], decks[pair[1]]], names=pair, seed=seed)
-    recorder = GameRecorder.attach(game) if record else None
+    recorder = None
+    if record:
+        from crystalvision.simulation.engine.replay import GameRecorder
+
+        recorder = GameRecorder.attach(game)
     try:
         from crystalvision.simulation.engine.loop import play as play_loop
     except ImportError:  # an older checkout
@@ -367,6 +375,8 @@ def loops_workload(games: int = 40, frames_games: int = 1) -> dict:
     out["recorded_seconds_per_game"] = seconds / games
     records = [recorder.record() for _game, _steps, recorder in played]
     out["records_digest"] = _sha([record.dumps() for record in records])
+    from crystalvision.simulation.engine.replay import Replay
+
     seconds, _ = clock(lambda: [Replay(record).run() for record in records])
     out["replay_seconds_per_game"] = seconds / games
     try:
@@ -411,6 +421,8 @@ def many_workload(
     warm_up()
     base = ladder.LADDER_SPACE + BENCH_BLOCK * 1_000_000 + 950_000 + first
     envs, policies = [], []
+    # GameEnv is new: this also measures older versions of the package.
+    make_env = getattr(pettingzoo, "GameEnv", None) or pettingzoo.FFTCGAECEnv
     if hosted:
         from crystalvision.simulation.server import GameRegistry
 
@@ -424,11 +436,11 @@ def many_workload(
             if hosted:
                 hosts.append(registry.create(decks, base + i, players).id)
                 continue
-            env = FFTCGAECEnv(
+            env = make_env(
                 decks,
                 seed=base + i,
                 action_mode="base",
-                selectors=SeededSelectors(base + i),
+                selectors=pettingzoo.SeededSelectors(base + i),
             )
             env.reset(seed=base + i)
             envs.append(env)
@@ -463,6 +475,8 @@ def many_workload(
         return [_sha(env.game.state.log) for env in envs]
 
     if traced:
+        import tracemalloc
+
         # A few games first, so caches shared by all games are not counted.
         create()
         play()
@@ -507,6 +521,8 @@ def _server_pool(workers: int):
     try:
         from crystalvision.simulation.learning.pool import game_pool
     except ImportError:
+        from concurrent.futures import ProcessPoolExecutor
+
         return ProcessPoolExecutor(workers, initializer=warm_up)
     return game_pool(workers)
 
@@ -885,6 +901,8 @@ def main(argv=None) -> int:
                 # A fresh process per count, so the memory of one does not
                 # count for the next.
                 row = {}
+                from concurrent.futures import ProcessPoolExecutor
+
                 for traced in (False, True):
                     with ProcessPoolExecutor(1) as pool:
                         job = pool.submit(
@@ -929,6 +947,8 @@ def main(argv=None) -> int:
             for task in tasks:
                 handle.write(json.dumps(trace(task)) + "\n")
         else:
+            from concurrent.futures import ProcessPoolExecutor
+
             with ProcessPoolExecutor(args.workers) as pool:
                 for row in pool.map(trace, tasks):
                     handle.write(json.dumps(row) + "\n")

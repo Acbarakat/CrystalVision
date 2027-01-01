@@ -45,7 +45,6 @@ Stages (``--stages``, default all, in this order; each one resumes):
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -60,6 +59,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..engine.sha import sha256
 from . import distill as d
 from . import extended as ext
 from . import ismcts
@@ -257,7 +257,7 @@ def run_encode(args) -> dict:
         raw = data_path(args.out, block).read_bytes()
         sources[f"b{block}"] = {
             "file": data_path(args.out, block).name,
-            "sha256": hashlib.sha256(raw).hexdigest(),
+            "sha256": sha256(raw).hexdigest(),
             "games": sum(1 for r in records if r["block"] == block),
         }
     manifest = d.save_dataset(

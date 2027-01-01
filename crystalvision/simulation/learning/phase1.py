@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import time
 from argparse import ArgumentParser
 from concurrent.futures import as_completed
@@ -555,6 +554,7 @@ def job(condition, arm, seed, phase0_w, args_dict):
 
 def _git_commit() -> str | None:
     """HEAD, with ``-dirty`` when tracked files have uncommitted changes."""
+    import subprocess
 
     def git(*cmd):
         return subprocess.run(

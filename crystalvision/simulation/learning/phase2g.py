@@ -22,7 +22,6 @@ snapshot (primary) and against random (secondary).
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import math
 import os
@@ -33,6 +32,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..engine.sha import sha256
 from . import extended as ext
 from . import phase1 as p1
 from .harness import sub_decisions_record, wilson
@@ -88,7 +88,7 @@ def load_snapshot(path, vector: str = "weights_avg", arm: str = SNAPSHOT_ARM):
         "path": str(path),
         "vector": vector,
         "arm": arm,
-        "sha256": hashlib.sha256(raw).hexdigest(),
+        "sha256": sha256(raw).hexdigest(),
         "source": data.get("source"),
         "condition": data.get("condition"),
         "seed": data.get("seed"),

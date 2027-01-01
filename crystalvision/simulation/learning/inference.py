@@ -22,22 +22,19 @@ takes torch, and ``compiled`` raises an error where the fast one cannot be used.
 
 from __future__ import annotations
 
-import hashlib
-import importlib.metadata
 import json
 import logging
 import os
 import pickle
-import subprocess
 import sys
 import time
-import zipfile
 from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
+from ..engine.sha import sha256
 from . import encoder as enc
 
 try:
@@ -59,7 +56,7 @@ SIZES = {"d_model": 128, "heads": 4, "ff": 256, "pool_count": 7}
 # ----------------------------------------------------------------------
 def card_table_hash(table: enc.CardTable) -> str:
     """SHA-256 over (code, feature bytes) of every row, sorted by code."""
-    digest = hashlib.sha256()
+    digest = sha256()
     for code in sorted(table.codes):
         digest.update(code.encode())
         digest.update(table.rows[table.index[code]].tobytes())
@@ -67,7 +64,7 @@ def card_table_hash(table: enc.CardTable) -> str:
 
 
 def file_sha256(path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return sha256(Path(path).read_bytes()).hexdigest()
 
 
 def read_sidecar(path, check_cards: bool = True) -> dict:
@@ -100,7 +97,7 @@ class _WeightsReader(pickle.Unpickler):
     """Reads the ``state_dict`` of float tensors that ``torch.save`` wrote, and nothing
     else: any other name in the file is an error."""
 
-    def __init__(self, archive: zipfile.ZipFile, name: str) -> None:
+    def __init__(self, archive, name: str) -> None:
         super().__init__(archive.open(name))
         self.archive = archive
         self.folder = name.removesuffix("data.pkl") + "data/"
@@ -128,6 +125,8 @@ class _WeightsReader(pickle.Unpickler):
 
 def read_weights(path) -> dict[str, np.ndarray]:
     """The weights in a ``.pt`` file of ``network.save_checkpoint``, without torch."""
+    import zipfile
+
     with zipfile.ZipFile(Path(path).with_suffix(".pt")) as archive:
         (name,) = [n for n in archive.namelist() if n.endswith("/data.pkl")]
         return dict(_WeightsReader(archive, name).load())
@@ -137,6 +136,11 @@ def read_weights(path) -> dict[str, np.ndarray]:
 # The proof
 # ----------------------------------------------------------------------
 def _torch_version() -> str | None:
+    for folder in sys.path:  # importlib.metadata costs 2 MB
+        for found in Path(folder or ".").glob("torch-*.dist-info"):
+            return found.name.removeprefix("torch-").removesuffix(".dist-info")
+    import importlib.metadata
+
     try:
         return importlib.metadata.version("torch")
     except importlib.metadata.PackageNotFoundError:
@@ -158,7 +162,7 @@ def _surroundings(torch_version: str) -> str:
         if name.startswith(("MKL_", "ONEDNN_", "DNNL_", "ATEN_"))
     ]
     text = "\n".join((torch_version, cpu, *settings))
-    return hashlib.sha256(text.encode()).hexdigest()[:16]
+    return sha256(text.encode()).hexdigest()[:16]
 
 
 def compare_with_torch(rounds: int = 4) -> tuple[int, int]:
@@ -230,6 +234,8 @@ def proven() -> bool:
         return True
     path = _proof()
     if not path.exists():
+        import subprocess
+
         done = subprocess.run(
             [sys.executable, "-m", f"{__package__}.inference"],
             capture_output=True,
