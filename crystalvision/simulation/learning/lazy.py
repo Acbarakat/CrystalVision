@@ -23,4 +23,10 @@ else:
 
     np = _Numpy()
 
-__all__ = ["np"]
+
+def load_numpy() -> None:
+    """For ``game_pool(preload=...)`` where the workers learn: they share one numpy."""
+    np.__version__  # noqa: B018
+
+
+__all__ = ["load_numpy", "np"]

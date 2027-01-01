@@ -202,6 +202,8 @@ cdef extern from *:
     }
     static int cv_held(PyObject *o, visitproc visit, void *found) {
         PyCodeObject *code;
+        PyObject *key, *value;
+        Py_ssize_t at = 0;
         int i;
         if (PyCode_Check(o)) {  /* does not say itself what it holds */
             code = (PyCodeObject *)o;
@@ -212,6 +214,8 @@ cdef extern from *:
             for (i = 0; i < 9; i++) visit(parts[i], found);
             return 0;
         }
+        if (PyDict_Check(o))  /* does not say which texts are its keys */
+            while (PyDict_Next(o, &at, &key, &value)) visit(key, found);
         if (!PyObject_IS_GC(o) || Py_TYPE(o)->tp_traverse == NULL) return 0;
         return Py_TYPE(o)->tp_traverse(o, visit, found);
     }

@@ -757,7 +757,7 @@ def main(argv=None) -> int:
                                 )
                             ] = (name, cond, arm, train_opp, algorithm, seed)
         for fut in as_completed(futures):
-            name, cond, arm, train_opp, algorithm, seed = futures[fut]
+            name, cond, arm, train_opp, algorithm, seed = futures.pop(fut)
             try:
                 res = fut.result()
             except Exception as error:  # noqa: BLE001

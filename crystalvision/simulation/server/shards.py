@@ -22,7 +22,6 @@ takes about 15 MB of its own, and a few KB for each game.
 
 from __future__ import annotations
 
-import gc
 import multiprocessing
 import pickle
 import threading
@@ -31,6 +30,7 @@ from concurrent.futures import Future
 from typing import Any
 
 from ..engine.actions import Payment
+from ..engine.memory import unfreeze_loaded_data
 from ..learning.pool import share_game_data
 from .registry import GameRegistry, GameServerError, GameStatus, UnknownGame
 
@@ -194,7 +194,7 @@ class GameServer:
         for shard in self._shards:
             shard.end()
         if self._frozen:
-            gc.unfreeze()
+            unfreeze_loaded_data()
             self._frozen = False
 
     # ------------------------------------------------------------------

@@ -660,16 +660,16 @@ def test_fewer_gc_passes_restores_the_setting():
     try:
         gc.set_threshold(700, 10, 10)
         with memory.fewer_gc_passes():
-            assert gc.get_threshold() == (memory.SEARCH_GC_THRESHOLD, 10, 10)
+            assert gc.get_threshold() == memory.SEARCH_GC_THRESHOLDS
             with memory.fewer_gc_passes():
-                assert gc.get_threshold()[0] == memory.SEARCH_GC_THRESHOLD
-            assert gc.get_threshold()[0] == memory.SEARCH_GC_THRESHOLD
+                assert gc.get_threshold()[0] == memory.SEARCH_GC_THRESHOLDS[0]
+            assert gc.get_threshold()[0] == memory.SEARCH_GC_THRESHOLDS[0]
         assert gc.get_threshold() == (700, 10, 10)
         with pytest.raises(KeyError):
             with memory.fewer_gc_passes():
                 raise KeyError
         assert gc.get_threshold() == (700, 10, 10)
-        for setting in (0, memory.SEARCH_GC_THRESHOLD * 2):  # off; rarer still
+        for setting in (0, memory.SEARCH_GC_THRESHOLDS[0] * 2):  # off; rarer still
             gc.set_threshold(setting, 10, 10)
             with memory.fewer_gc_passes():
                 assert gc.get_threshold()[0] == setting

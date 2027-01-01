@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ..engine.memory import share_loaded_data
+from ..engine.memory import share_loaded_data, unfreeze_loaded_data
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
@@ -89,9 +89,11 @@ def _texts() -> list:
     from ..engine.scripting import get_registry
 
     cards = load_card_database().cards
-    found: list = [_card_values(card) for card in getattr(cards, "_made", cards).values()]
+    found: list = [
+        _card_values(card) for card in getattr(cards, "_made", cards).values()
+    ]
     for script in get_registry()._scripts.values():
-        found += [script.code, script.source]
+        found += [script.code, script.packed]
     return found
 
 
@@ -160,4 +162,4 @@ def game_pool(
             yield pool
     finally:
         if forks:
-            gc.unfreeze()
+            unfreeze_loaded_data()

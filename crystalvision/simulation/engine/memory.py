@@ -36,6 +36,10 @@ SEARCH_GC_THRESHOLDS = (1_500, 3, 3)
 simulated game's worth. Of the older ones: soon, because each simulated game leaves
 some that were in use during a collection, and that adds up to more than the search."""
 
+#: Whether the collector leaves the loaded data alone. (``gc.get_freeze_count`` does not
+#: say: Python freezes some objects of its own.)
+_frozen = False
+
 _lock = threading.Lock()
 _depth = 0
 _saved: tuple[int, int, int] | None = None
@@ -74,8 +78,17 @@ def freeze_loaded_data() -> None:
     loaded and before games start (or before a pool forks its workers: the
     collector then does not write to those pages, so they stay shared).
     """
+    global _frozen
     gc.collect()
     gc.freeze()
+    _frozen = True
+
+
+def unfreeze_loaded_data() -> None:
+    """Have the collector look at everything again."""
+    global _frozen
+    gc.unfreeze()
+    _frozen = False
 
 
 def forget_start() -> None:
@@ -105,7 +118,7 @@ def free_finished_games() -> None:
     Only where the loaded data is frozen: the collector then looks at nothing but what
     the last games left, in half a millisecond, and has less to do during the next.
     """
-    if gc.get_freeze_count():
+    if _frozen:
         from .scripting import get_registry
 
         get_registry().full_gc(0)  # its garbage keeps objects of the games alive
@@ -119,11 +132,13 @@ def share_loaded_data(more: Iterable = ()) -> None:
     scripts, caches) lives until the process ends from here on, as it nearly always
     would. What only running functions hold, like results, and the variables of
     ``__main__`` are not part of that. Needs the compiled engine; else this is
-    :func:`freeze_loaded_data`. ``gc.unfreeze`` ends it for the garbage collector.
+    :func:`freeze_loaded_data`. :func:`unfreeze_loaded_data` ends it for the garbage
+    collector.
 
     ``more``: what the modules hold where Python cannot see it, which is every typed
     ``str`` or ``int`` of a compiled class.
     """
+    global _frozen
     gc.collect()
     if _native is not None:
         # It holds the last name of each method that a script called. Every call
@@ -140,6 +155,11 @@ def share_loaded_data(more: Iterable = ()) -> None:
         roots += [vars(kind) for kind in set(types)]
         _native.keep_forever([*roots, *more], names)
         forget_start()
+    gc.freeze()
+    _frozen = True
+    if _native is not None:
+        # Python keeps freed tuples, lists and so on for the next ones. This gives them
+        # back: each worker's first collection would do it, all over the shared pages.
+        gc.collect()
         if not (sys.flags.dev_mode or os.environ.get("PYTHONMALLOC")):
             _native.fill_gaps()
-    gc.freeze()

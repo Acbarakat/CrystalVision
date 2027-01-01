@@ -34,7 +34,7 @@ from argparse import ArgumentParser, BooleanOptionalAction
 from concurrent.futures import as_completed
 from pathlib import Path
 
-from .lazy import np
+from .lazy import load_numpy, np
 
 from .decks import random_mono_deck, random_opus1_deck, starter_decks
 from .features import FEATURE_NAMES
@@ -805,7 +805,7 @@ def main(argv=None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     opp_seeds = tuple(range(args.opponent_seeds))
     results = []
-    with game_pool(args.workers) as pool:
+    with game_pool(args.workers, preload=[load_numpy]) as pool:
         futures = {
             pool.submit(
                 job,
@@ -832,7 +832,7 @@ def main(argv=None) -> int:
             if not (args.resume and (args.out / f"{cond}-seed{seed}.json").exists())
         }
         for future in as_completed(futures):
-            cond, seed = futures[future]
+            cond, seed = futures.pop(future)
             try:
                 res = future.result()
             except Exception as error:  # noqa: BLE001 - keep the other jobs

@@ -38,6 +38,8 @@ def without_numpy() -> bool:
 
 def zeros(count: int, size: int) -> memoryview:
     """``np.zeros((count, size))`` as a memoryview; ``np.asarray`` makes it an array."""
+    if not count:  # such a view can only be taken over
+        return memoryview(np.zeros((count, size)))
     return memoryview(bytearray(8 * count * size)).cast("d", (count, size))
 
 

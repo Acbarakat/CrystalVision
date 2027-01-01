@@ -393,7 +393,7 @@ def run_frozen(args, init_w, snapshot_w) -> None:
                         )
                     ] = path
         for fut in as_completed(futures):
-            path = futures[fut]
+            path = futures.pop(fut)
             path.write_text(json.dumps(fut.result(), indent=1))
             print(f"frozen {path.name} done", flush=True)
 
@@ -773,7 +773,7 @@ def analyze(args, snapshot_w) -> dict:
                 for res in missing
             }
             for fut in as_completed(futures):
-                subsets[futures[fut]] = fut.result()
+                subsets[futures.pop(fut)] = fut.result()
         subset_path.write_text(json.dumps(subsets, indent=1, sort_keys=True))
     by_cell = {}
     for res in baselines:
@@ -1042,7 +1042,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     check_settings(_settings(args))
     args.out.mkdir(parents=True, exist_ok=True)
-    init_w, init_provenance = p1.load_phase0_init(args.init, "weights_avg")
+    init_w, init_provenance = p1.read_phase0_init(args.init, "weights_avg")
     snapshot_w, snapshot_provenance = g.load_weights(
         args.snapshot, "weights_avg", arm=g.SNAPSHOT_ARM
     )

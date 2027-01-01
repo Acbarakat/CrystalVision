@@ -157,8 +157,9 @@ def _json_default(o):
     raise TypeError(f"not JSON serializable: {type(o).__name__}")
 
 
-def load_phase0_init(path, vector: str = "weights_avg"):
-    """``(21 weights, provenance)`` from a Phase 0 weights or result JSON.
+def read_phase0_init(path, vector: str = "weights_avg"):
+    """``(21 weights, provenance)`` from a Phase 0 weights or result JSON, the weights
+    as an ``array.array``.
 
     ``vector`` is ``"weights_avg"`` (the evaluated EMA) or ``"weights"``
     (raw ``w``). A file without the requested vector is an error rather
@@ -179,6 +180,12 @@ def load_phase0_init(path, vector: str = "weights_avg"):
     provenance = {"path": str(path), "vector": vector}
     provenance.update({k: data[k] for k in _PROVENANCE_KEYS if k in data})
     return weights, provenance
+
+
+def load_phase0_init(path, vector: str = "weights_avg"):
+    """:func:`read_phase0_init` with the weights as a numpy array, for learners."""
+    weights, provenance = read_phase0_init(path, vector)
+    return np.array(weights), provenance
 
 
 def make_learner(arm, seed, phase0_w, args):
@@ -654,7 +661,7 @@ def main(argv=None) -> int:
             )
         }
         for fut in as_completed(futures):
-            cond, arm, seed = futures[fut]
+            cond, arm, seed = futures.pop(fut)
             try:
                 res = fut.result()
             except Exception as error:  # noqa: BLE001
