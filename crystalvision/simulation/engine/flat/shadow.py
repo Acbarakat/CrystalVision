@@ -44,7 +44,7 @@ import weakref
 from contextlib import contextmanager
 from os.path import commonprefix
 
-from ...envs.pettingzoo import FFTCGAECEnv, SeededSelectors
+from ...envs.pettingzoo import GameEnv, SeededSelectors
 from .. import compiled, loop
 from ..abilities import ActivateAbility
 from ..actions import Attack, Payment, PlayCard
@@ -116,7 +116,7 @@ class Shadow:
         self.rests = self.restless = 0  # how often a twin rested, or could not
         self.rng = random.Random(0)
 
-    def twin_of(self, env) -> FFTCGAECEnv:
+    def twin_of(self, env) -> GameEnv:
         """The environment that repeats the moves of ``env``."""
         game, twin = self.twins.get(env, (None, None))
         if game is not env.game:  # a new environment, or it was reset
@@ -254,7 +254,7 @@ class _Ahead:
             raise Different("played out: the state, or the log")
 
 
-def _on_block(env) -> FFTCGAECEnv:
+def _on_block(env) -> GameEnv:
     """A copy of an environment that is played on a block."""
     made = clone(env)
     made._block_play = BlockPlay()
@@ -288,7 +288,7 @@ def _spoken_of(game) -> list[str]:
 @contextmanager
 def shadowed(shadow: Shadow):
     """Check every move that is played in an environment inside the block."""
-    original, original_moves = FFTCGAECEnv.advance, FFTCGAECEnv.random_moves
+    original, original_moves = GameEnv.advance, GameEnv.random_moves
     busy = False
 
     def advance(env, index):
@@ -345,11 +345,11 @@ def shadowed(shadow: Shadow):
                 busy = False
         return steps
 
-    FFTCGAECEnv.advance, FFTCGAECEnv.random_moves = advance, random_moves
+    GameEnv.advance, GameEnv.random_moves = advance, random_moves
     try:
         yield shadow
     finally:
-        FFTCGAECEnv.advance, FFTCGAECEnv.random_moves = original, original_moves
+        GameEnv.advance, GameEnv.random_moves = original, original_moves
 
 
 def any_deck(rng: random.Random) -> list[Card]:
@@ -370,10 +370,10 @@ def any_deck(rng: random.Random) -> list[Card]:
     return deck
 
 
-def any_env(index: int) -> FFTCGAECEnv:
+def any_env(index: int) -> GameEnv:
     """A new game between two decks of :func:`any_deck`."""
     rng = random.Random(index)
-    env = FFTCGAECEnv(
+    env = GameEnv(
         [any_deck(rng), any_deck(rng)],
         seed=index,
         reveal_all={0: "forget", 1: "forget"},
@@ -424,7 +424,7 @@ class CardGames:
         pools = [self.having[word] for word in words] + [self.characters] * 2
         return rng.choice(rng.choice(pools))
 
-    def env(self, card: Card, rng: random.Random) -> FFTCGAECEnv:
+    def env(self, card: Card, rng: random.Random) -> GameEnv:
         """The first Main Phase of a player who has ``card`` in hand, or in play."""
         env = any_env(rng.randrange(10_000))
         state, seat = env.game.state, rng.randrange(2)

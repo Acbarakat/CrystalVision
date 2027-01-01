@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 import os
 import random
-import subprocess
 import time
 import traceback
 from argparse import ArgumentParser, BooleanOptionalAction
@@ -72,7 +71,7 @@ def _patch_overflow_details():
 
     from ..envs import pettingzoo as pz
 
-    original = pz.FFTCGAECEnv._decision_actions
+    original = pz.GameEnv._decision_actions
     if getattr(original, "_extended", False):
         return
 
@@ -98,7 +97,7 @@ def _patch_overflow_details():
             ) from error
 
     wrapped._extended = True
-    pz.FFTCGAECEnv._decision_actions = wrapped
+    pz.GameEnv._decision_actions = wrapped
 
 
 def _setup():
@@ -313,6 +312,8 @@ def _rng_state_from_json(data) -> tuple:
 
 def _git_commit() -> dict:
     """Commit of the code that ran, and whether tracked files differed."""
+    import subprocess
+
     here = Path(__file__).parent
     try:
         commit = subprocess.run(

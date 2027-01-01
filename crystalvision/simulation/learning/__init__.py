@@ -13,3 +13,5 @@ Modules:
 * ``phase1_features`` - Phase 1 features: Phase 0's 21 + hand/deck cards.
 * ``phase1``    - Phase 1 pre-training runner (``python -m``).
 """
+
+from .. import engine  # noqa: F401 - chooses the compiled engine, which has some of these

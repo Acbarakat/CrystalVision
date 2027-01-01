@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..engine.rules import GameRules
-from ..envs.pettingzoo import FFTCGAECEnv, SeededSelectors
+from ..envs.pettingzoo import GameEnv, SeededSelectors
 from .features import state_features
 from .policies import RandomPolicy, play_out
 
@@ -83,7 +83,7 @@ def play_game(
         if selectors is not None:
             raise ValueError("pass selectors or sub_decisions, not both")
         selectors = SeededSelectors.from_spec(seed, sub_decisions)
-    env = FFTCGAECEnv(
+    env = GameEnv(
         [decks[pair[0]], decks[pair[1]]],
         seed=seed,
         rules=rules,
