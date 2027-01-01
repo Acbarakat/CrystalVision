@@ -500,7 +500,7 @@ def run_ismcts(args, snapshot_w) -> None:
     ) as pool:
         futures = {pool.submit(play_ismcts_game, t): t for t in todo}
         for count, fut in enumerate(as_completed(futures), start=1):
-            task = futures[fut]
+            task = futures.pop(fut)
             _append(games_path(args.out, task["condition"], task["seed"]), fut.result())
             if count % 25 == 0 or count == total:
                 rate = count / max(1e-9, time.perf_counter() - start) * 3600

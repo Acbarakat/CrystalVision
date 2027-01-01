@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import csv
 import json
+import marshal
 import re
 import sys
+import zlib
+from collections.abc import Mapping, ValuesView
 from dataclasses import dataclass, fields, replace
 from functools import lru_cache
 from operator import attrgetter
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping
+from typing import Any, Iterable, Iterator
 
 from .compiled import ENGINE_DIR
 from .reprints import (
@@ -350,6 +353,60 @@ def card_info(card: Card, registry: Any) -> CardInfo:
     return info
 
 
+class _PackedValues(ValuesView):
+    """The cards of a :class:`PackedCards`, without keeping those that nobody had
+    asked for."""
+
+    def __iter__(self) -> Iterator[Card]:
+        packed: PackedCards = self._mapping
+        for number, block in enumerate(packed._blocks):
+            for values in packed._unpacked(block):
+                card = packed._made.get(values[0])
+                yield Card(*values) if card is None else card
+
+
+class PackedCards(Mapping):
+    """Cards by code. Experiments play a few hundred of 4,500 cards: a card is made
+    when it is first asked for, and stays. The others take 1 MB instead of 4."""
+
+    BLOCK = 64  # cards that are packed together
+
+    def __init__(self, cards: Mapping[str, Card]) -> None:
+        self._made: dict[str, Card] = {}
+        self._place = {code: n // self.BLOCK for n, code in enumerate(cards)}
+        values = [_card_values(card) for card in cards.values()]
+        self._blocks = [
+            zlib.compress(marshal.dumps(values[start : start + self.BLOCK]))
+            for start in range(0, len(values), self.BLOCK)
+        ]
+        self._last: tuple[bytes, list[tuple]] = (b"", [])
+
+    def _unpacked(self, block: bytes) -> list[tuple]:
+        if self._last[0] is not block:
+            self._last = block, marshal.loads(zlib.decompress(block))
+        return self._last[1]
+
+    def __getitem__(self, code: str) -> Card:
+        card = self._made.get(code)
+        if card is None:
+            for values in self._unpacked(self._blocks[self._place[code]]):
+                if values[0] == code:
+                    card = self._made.setdefault(code, Card(*values))
+        return card
+
+    def __contains__(self, code: object) -> bool:
+        return code in self._place
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._place)
+
+    def __len__(self) -> int:
+        return len(self._place)
+
+    def values(self) -> ValuesView:
+        return _PackedValues(self)
+
+
 class CardDatabase:
     """Code-indexed card definitions.
 
@@ -365,7 +422,7 @@ class CardDatabase:
         lookup: Mapping[str, str] | None = None,
         reprints: ReprintIndex | None = None,
     ):
-        self.cards: dict[str, Card] = {card.code: card for card in cards}
+        self.cards: Mapping[str, Card] = {card.code: card for card in cards}
         self.lookup: dict[str, str] = dict(lookup or {})
         self.reprints = reprints if reprints is not None else ReprintIndex()
 
@@ -486,7 +543,9 @@ def _build_database(
                     card_numbers=(printing, original),
                 )
             )
-    return CardDatabase(cards, lookup=lookup, reprints=reprints)
+    database = CardDatabase(cards, lookup=lookup, reprints=reprints)
+    database.cards = PackedCards(database.cards)
+    return database
 
 
 # Both loaders make each Card as its record is read: a dict per record, all

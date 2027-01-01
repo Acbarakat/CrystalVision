@@ -492,9 +492,9 @@ class LuaCardRegistry:
         self._full_gc(None)  # runs the finalizers
         self._full_gc(None)  # frees what they had kept
 
-    def full_gc(self) -> None:
+    def full_gc(self, garbage: int = GARBAGE_KB) -> None:
         """Run one whole garbage collection on the card-script Lua runtime, once
-        there is enough garbage (``GARBAGE_KB``) for it to be worth the time.
+        there is enough ``garbage`` (in KB) for it to be worth the time.
         It looks at the objects made since the last ones, and at all objects
         only when Lua's memory has doubled.
 
@@ -503,7 +503,7 @@ class LuaCardRegistry:
         workaround; see ``__init__``). Until this runs, the Lua garbage stays
         in memory: dead wrappers, and the Python objects they keep alive.
         """
-        self._full_gc(GARBAGE_KB)
+        self._full_gc(garbage)
 
     def __len__(self) -> int:
         """Number of script files loaded (reprint aliases not counted)."""

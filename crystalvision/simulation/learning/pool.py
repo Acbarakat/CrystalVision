@@ -88,7 +88,8 @@ def _texts() -> list:
     from ..engine.cards import _card_values, load_card_database
     from ..engine.scripting import get_registry
 
-    found: list = [_card_values(card) for card in load_card_database()]
+    cards = load_card_database().cards
+    found: list = [_card_values(card) for card in getattr(cards, "_made", cards).values()]
     for script in get_registry()._scripts.values():
         found += [script.code, script.source]
     return found

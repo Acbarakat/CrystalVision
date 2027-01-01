@@ -390,7 +390,7 @@ def run_games(args, snapshot_w) -> None:
     ) as pool:
         futures = {pool.submit(play_arm_game, t): t for t in todo}
         for count, fut in enumerate(as_completed(futures), start=1):
-            task = futures[fut]
+            task = futures.pop(fut)
             path = games_path(args.out, task["arm"], task["condition"], task["seed"])
             _append(path, fut.result())
             if count % 50 == 0 or count == total:

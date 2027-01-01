@@ -105,7 +105,9 @@ def _setup():
     _patch_overflow_details()
     if _STARTERS is None:
         from ..engine.cards import load_card_database
+        from ..engine.memory import forget_start
 
+        forget_start()  # the code that imports ran
         _DATABASE = load_card_database()
         _STARTERS = starter_decks(_DATABASE)
 

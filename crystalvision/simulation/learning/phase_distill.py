@@ -133,7 +133,7 @@ def _run_tasks(tasks, fn, path_for, workers, snapshot_w, label, extra=None):
         futures = {pool.submit(fn, task): task for task in todo}
         for count, future in enumerate(as_completed(futures), 1):
             record = future.result()
-            d.append_jsonl(path_for(futures[future]), record)
+            d.append_jsonl(path_for(futures.pop(future)), record)
             elapsed = time.perf_counter() - start
             if count == len(todo) or elapsed - last >= 60:
                 last = elapsed

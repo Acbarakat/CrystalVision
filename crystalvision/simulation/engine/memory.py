@@ -31,9 +31,10 @@ try:
 except ImportError:  # the Python engine
     _native = None
 
-SEARCH_GC_THRESHOLD = 5_000
-"""New containers between collections while a search runs: a few simulated
-games' worth, so that less than 1 MB waits to be freed."""
+SEARCH_GC_THRESHOLDS = (1_500, 3, 3)
+"""``gc.set_threshold`` while a search runs. New containers between collections: about one
+simulated game's worth. Of the older ones: soon, because each simulated game leaves
+some that were in use during a collection, and that adds up to more than the search."""
 
 _lock = threading.Lock()
 _depth = 0
@@ -41,7 +42,7 @@ _saved: tuple[int, int, int] | None = None
 
 
 @contextmanager
-def fewer_gc_passes(threshold: int = SEARCH_GC_THRESHOLD):
+def fewer_gc_passes(thresholds: tuple[int, int, int] = SEARCH_GC_THRESHOLDS):
     """Collect garbage less often inside the block, then as before.
 
     The setting is process-wide, so blocks that overlap in different threads
@@ -54,8 +55,8 @@ def fewer_gc_passes(threshold: int = SEARCH_GC_THRESHOLD):
         _depth += 1
         if _depth == 1:
             _saved = gc.get_threshold()
-            if 0 < _saved[0] < threshold:
-                gc.set_threshold(threshold, *_saved[1:])
+            if 0 < _saved[0] < thresholds[0]:
+                gc.set_threshold(*thresholds)
     try:
         yield
     finally:
@@ -77,6 +78,27 @@ def freeze_loaded_data() -> None:
     gc.freeze()
 
 
+def forget_start() -> None:
+    """Return memory that only importing and loading needed: free pieces, and machine
+    code. Of that, half runs only at the start; what is needed again comes back.
+    (Linux and the compiled engine; else nothing happens.)"""
+    if _native is None or not os.path.exists("/proc/self/smaps"):
+        return
+    ranges, place = [], None
+    with open("/proc/self/smaps", encoding="utf-8", errors="replace") as maps:
+        for line in maps:
+            parts = line.split()
+            if not parts[0].endswith(":"):  # of the next mapping
+                # Files, mapped to run or to read
+                file = len(parts) > 5 and parts[5][0] == "/"
+                place = parts[0] if file and parts[1] in ("r-xp", "r--p") else None
+            elif place and parts[0] == "Anonymous:":
+                if parts[1] == "0":  # else the loader has changed something there
+                    start, end = (int(part, 16) for part in place.split("-"))
+                    ranges.append((start, end - start))
+    _native.give_back(ranges)
+
+
 def free_finished_games() -> None:
     """Free the games played so far, before the next one needs as much memory again.
 
@@ -84,6 +106,9 @@ def free_finished_games() -> None:
     the last games left, in half a millisecond, and has less to do during the next.
     """
     if gc.get_freeze_count():
+        from .scripting import get_registry
+
+        get_registry().full_gc(0)  # its garbage keeps objects of the games alive
         gc.collect()
 
 
@@ -114,6 +139,7 @@ def share_loaded_data(more: Iterable = ()) -> None:
             types += type.__subclasses__(kind)
         roots += [vars(kind) for kind in set(types)]
         _native.keep_forever([*roots, *more], names)
+        forget_start()
         if not (sys.flags.dev_mode or os.environ.get("PYTHONMALLOC")):
             _native.fill_gaps()
     gc.freeze()

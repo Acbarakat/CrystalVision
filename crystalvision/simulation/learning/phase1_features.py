@@ -62,7 +62,7 @@ def opus1_codes() -> tuple[str, ...]:
     from ..engine.cards import load_card_database
 
     return tuple(
-        sorted(c.code for c in load_card_database() if c.code.startswith(OPUS_PREFIX))
+        sorted(c for c in load_card_database().cards if c.startswith(OPUS_PREFIX))
     )
 
 

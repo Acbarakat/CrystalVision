@@ -40,7 +40,7 @@ def show_fields(object instance, tuple names):
 
 
 #: How many results a large cache keeps for good, and how many more for a while
-KEEP = 1024
+KEEP = 256
 
 
 def lru_cache(maxsize=128):
@@ -271,6 +271,37 @@ def keep_forever(list roots, object stop=None):
             cv_held(found.items[found.count], _find, &found)
     free(found.items)
     return found.kept
+
+
+cdef extern from *:
+    """
+    #ifdef __linux__
+    #include <sys/mman.h>
+    static int cv_give_back(size_t start, size_t size) {
+        return madvise((void *)start, size, MADV_DONTNEED);
+    }
+    #else
+    static int cv_give_back(size_t start, size_t size) { return -1; }
+    #endif
+    #ifdef __GLIBC__
+    #include <malloc.h>
+    static void cv_trim(void) { malloc_trim(0); }
+    #else
+    static void cv_trim(void) { }
+    #endif
+    """
+    int cv_give_back(size_t start, size_t size)
+    void cv_trim()
+
+
+def give_back(list ranges):
+    """Return free memory of the C library to the system, and the pages of ``ranges``,
+    which must be (start, size) of mapped files nobody can write to: those come back
+    from the file when they are needed."""
+    cdef size_t start, size
+    cv_trim()
+    for start, size in ranges:
+        cv_give_back(start, size)
 
 
 def fill_gaps():

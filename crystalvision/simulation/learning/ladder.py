@@ -839,8 +839,8 @@ def run(
     last = 0.0
     start = time.perf_counter()
     with game_pool(workers, preload=[_commit_cached, *_preloads(tasks)]) as pool:
-        futures = [pool.submit(play_chunk, t) for t in tasks]
-        for fut in as_completed(futures):
+        # Nobody keeps the futures: each would keep its games.
+        for fut in as_completed([pool.submit(play_chunk, t) for t in tasks]):
             done = fut.result()
             cache.append(
                 done["a"], done["b"], done["condition"], done["block"], done["rows"]
