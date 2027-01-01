@@ -6,6 +6,9 @@ rerun had been played. The equal-time iteration counts are the only values
 still open; §5 fixes the rule that sets them, and they are committed before any
 held-out game.
 
+**Amended before any rerun game (§10):** a defect on `main` was found by the
+check of §6 item 1. The run is pinned to the fixed code.
+
 The owner asked for the deferred ladder rows of #121 and chose, on 2027-01-01,
 to also repeat the #121 comparisons under a new pre-registration: fresh seeds,
 the originally registered n=500 and recalibrated equal-time counts, so that each
@@ -68,7 +71,7 @@ unless this document says otherwise:
 | Pilot (calibration) seeds | 530,000,000+ and 530,100,000+ | **530,200,000+ and 530,300,000+** |
 | Calibration games per round | 40 | **200** |
 | Equal-time counts | 73 / 159 | recalibrated (§5) |
-| Code | `355012f`, Python engine | `main` at `91a30e4` plus this rerun's commits, **compiled engine** |
+| Code | `355012f`, Python engine | `main` with the fix of §10 plus this rerun's commits, **compiled engine** |
 
 - **Registration.** `learning/phase_ismcts_v2_rerun.py` holds the new seeds,
   pilot offset and equal-time counts, and runs the runner of #121
@@ -187,3 +190,48 @@ python -m $M ladder-check --cache <runs>/ladder/cache --new-only \
 ## 9. Calibration outcome
 
 Filled in after §5 and before any held-out game.
+
+## 10. Amendment 1: pin the code that keeps the search's choosers (2027-01-01)
+
+Made **before any calibration, protocol or ladder-row game** of this rerun. The
+only games played before it were replays of old records (§6, items 1 and 2).
+This document was first committed as `15ffad1`, which is `a0efab8` after the
+branch was rebased onto `main` at `15deea6` (#155).
+
+### 10.1 What was found
+
+§6 item 1, run on `main` at `91a30e4`, matched only **78 of 150** recorded
+picks of the #121 run: 75/75 of the arms and control without simulation
+sub-decisions, and **3/75** of the heuristic arms. The 350 cached ladder games
+all matched (item 2).
+
+Since #153 a search reuses its simulation copies, and a reused copy took the
+**live** game's target and discard choosers instead of the search's
+`sim_sub_decisions`. The arms A1–A3 as registered could not have been played on
+that code: their simulated opponent took deterministic targets after the first
+simulation of a search.
+
+### 10.2 What changes
+
+- **Code.** The run commit is `main` with the fix of
+  [PR #157](https://github.com/Acbarakat/CrystalVision/pull/157) (commit
+  `d34951b`, on `15deea6`) merged, plus this rerun's commits. The merge commit
+  is recorded in §9 with the calibration outcome. No rerun game is played
+  before the fix is merged.
+- **§6 item 1 becomes a condition.** On the run commit, all 150 picks must
+  match before calibration. Item 2, all cached ladder games, is repeated there.
+- On `d34951b` both already hold: 150/150 under `PYTHONHASHSEED` 0 and 2, and
+  350/350.
+
+### 10.3 What does not change
+
+Arms, settings, seeds, sizes, claims, gate, analysis, the calibration rule and
+the ladder rows.
+
+### 10.4 A known difference that stays
+
+Of 1,500 further replayed games (10 per arm and job) on `d34951b`, one differs
+from its record (A1, `same_FFXIII`, seed 36, opponent seed 0, first, game 2).
+It bisects to #131: a tie between two equal targets is broken by a different
+random draw. Both choices are legal, and this rerun's games are all new, so no
+claim depends on it.
