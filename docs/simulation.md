@@ -828,6 +828,11 @@ of one of the legal actions.
   failures are visible. Substituting random play is opt-in:
   `LLMAgent(model, fallback=True)` (or `fallback=<any agent>`),
   `--llm-fallback` on the CLI, or the generic `FallbackAgent` wrapper.
+  The same holds while targets are declared as a Summon or ability goes on the
+  stack: a failed model choice, or a failed target or card panel of the
+  pygame human (`HumanChoiceError`, shown in the window, exit code 2), stops
+  the game. Other players' selector errors still leave the choice to
+  resolution.
   Only one legal action? The model is not asked. `max_tokens`/`timeout` bound
   each call; `agent.stats` counts `llm`/`forced`/`payment_llm`/`payment_forced`/`invalid`/`errors`/`failed`
   (and `fallback` when opted in); `agent.last_error` has the last reason.

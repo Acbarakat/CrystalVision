@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import traceback
 from argparse import ArgumentParser, BooleanOptionalAction
 from datetime import datetime, timezone
 
@@ -484,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
         llm_agent.attach(game, args.llm - 1)
 
     if args.pygame and args.human:
-        from crystalvision.simulation.engine.ui import PygameUI
+        from crystalvision.simulation.engine.ui import HumanChoiceError, PygameUI
 
         ui = PygameUI(
             game,
@@ -516,6 +517,11 @@ def main(argv: list[str] | None = None) -> int:
             ui.play()
         except LLMChoiceError as err:
             return _report_llm_failure(game, llm_agent, err)
+        except HumanChoiceError as err:
+            traceback.print_exception(err)
+            print(game.render())
+            print(f"{err} (turn {game.state.turn})")
+            return 2
         finally:
             _save_record(recorder, save_path)
             if llm_agent is not None:
