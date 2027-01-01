@@ -12,12 +12,14 @@ import functools
 import math
 import os
 import re
+import textwrap
 import threading
 from dataclasses import replace
 from typing import Sequence
 
 from .abilities import (
     ActivateAbility,
+    ChoiceError,
     PermanentRef,
     _card_name_matches,
     describe_activation,
@@ -351,8 +353,12 @@ def _draw_phase_icon(pygame, surface, phase: Phase, rect, color) -> None:
         draw.circle(surface, (10, 35, 28), (cx + r // 2 + 1, cy - r // 3), r - 1)
 
 
-class WindowClosed(Exception):
+class WindowClosed(ChoiceError):
     """The window was closed while an agent decision was in flight."""
+
+
+class HumanChoiceError(ChoiceError):
+    """One of the human's choice panels failed; the game cannot go on."""
 
 
 class PygameUI:
@@ -462,8 +468,10 @@ class PygameUI:
         def select_target(game, controller, source, refs):
             if controller == self.human_player and self.choice_agent is None:
                 if game.ability_resolver.target_declinable:
-                    return self._choose_permanent(refs, source, allow_none=True)
-                return self._choose_permanent(refs, source)
+                    return self._human_choice(
+                        source, self._choose_permanent, refs, source, allow_none=True
+                    )
+                return self._human_choice(source, self._choose_permanent, refs, source)
             return original_target_selector(game, controller, source, refs)
 
         game.ability_resolver.target_selector = select_target
@@ -472,7 +480,14 @@ class PygameUI:
 
         def select_targets(game, controller, source, refs, min_count, max_count):
             if controller == self.human_player and self.choice_agent is None:
-                return self._choose_permanents(refs, source, min_count, max_count)
+                return self._human_choice(
+                    source,
+                    self._choose_permanents,
+                    refs,
+                    source,
+                    min_count,
+                    max_count,
+                )
             chooser = original_multi_target_selector or sequential_target_selection
             return chooser(game, controller, source, refs, min_count, max_count)
 
@@ -484,7 +499,9 @@ class PygameUI:
             game, controller, source, choices, requirement, required
         ):
             if controller == self.human_player and self.choice_agent is None:
-                return self._choose_card(
+                return self._human_choice(
+                    source,
+                    self._choose_card,
                     choices,
                     source,
                     requirement,
@@ -564,6 +581,28 @@ class PygameUI:
                 return self._think(ask_choice, *args, **kwargs)
 
             ai_agent.ask_choice = ask_in_background
+
+    def _human_choice(self, source, panel, *args, **kwargs):
+        """The human's answer from ``panel``, for the effect of ``source``.
+
+        A failure raises :class:`HumanChoiceError`: anything else would be
+        swallowed while targets are declared and the human asked again.
+        """
+        try:
+            return panel(*args, **kwargs)
+        except ChoiceError:
+            raise
+        except Exception as err:
+            card = getattr(source, "card", source)
+            name = " ".join(
+                str(part)
+                for part in (getattr(card, "code", None), getattr(card, "name", None))
+                if part
+            )
+            raise HumanChoiceError(
+                f"Your choice for {name or 'an effect'} failed: "
+                f"{type(err).__name__}: {err}"
+            ) from err
 
     def _think(self, fn, *args, **kwargs):
         """Call ``fn`` (an AI decision) off the UI thread; return its result.
@@ -1189,6 +1228,31 @@ class PygameUI:
             result = f"{self.game.state.players[self.game.state.winner].name} wins"
         self.renderer.inner.blit_text(result, x + 24, y + 20, size=34)
         self.renderer.inner.blit_text("Q / Esc to quit", x + 24, y + 70, size=20)
+
+    def _show_error(self, message: str) -> None:
+        """Show why the game stopped until a key, a click or closing the window."""
+        pygame = self.renderer.pygame
+        try:
+            screen = self.renderer.inner.screen
+            width, height = screen.get_size()
+            lines = textwrap.wrap(message, 70)[:8]
+            panel_width, panel_height = min(760, width - 40), 120 + 24 * len(lines)
+            x, y = (width - panel_width) // 2, (height - panel_height) // 2
+            panel = pygame.Surface((panel_width, panel_height), pygame.SRCALPHA)
+            panel.fill((0, 0, 0, 235))
+            screen.blit(panel, (x, y))
+            blit = self.renderer.inner.blit_text
+            blit("The game cannot go on", x + 24, y + 16, size=30)
+            for number, line in enumerate(lines):
+                blit(line, x + 24, y + 60 + 24 * number, size=18, color=(255, 110, 90))
+            blit("Press a key to quit", x + 24, y + panel_height - 36, size=17)
+            pygame.display.flip()
+            pygame.event.clear()  # the input that led here must not dismiss it
+            closing = (pygame.QUIT, pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN)
+            while pygame.event.wait().type not in closing:
+                pass
+        except Exception:  # noqa: BLE001 - the caller raises the message anyway
+            pass
 
     # ------------------------------------------------------------------
     # Input
@@ -2747,5 +2811,8 @@ class PygameUI:
             return game.state.winner
         except WindowClosed:
             return None
+        except HumanChoiceError as err:
+            self._show_error(str(err))
+            raise
         finally:
             self.renderer.close()

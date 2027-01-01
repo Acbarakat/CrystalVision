@@ -57,11 +57,11 @@ from .abilities import (
     CardAttacked,
     CardEnteredField,
     CardLeftField,
+    ChoiceError,
     LuaEffectContext,
     PendingAbility,
     PermanentRef,
     SummonCast,
-    TargetBudgetError,
     TargetSelector,
     NO_EXPIRY,
     ATTACK_LIMIT,
@@ -3778,7 +3778,7 @@ class Game:
                 pass
             except ActedFirst:
                 declaration = None
-            except TargetBudgetError:
+            except ChoiceError:
                 raise
             except Exception:  # noqa: BLE001 - choose on resolution instead
                 return None
@@ -3892,7 +3892,7 @@ class Game:
                     declaration=declaration,
                     paid_power=paid_power,
                 )
-            except TargetBudgetError:
+            except ChoiceError:
                 raise
             except Exception:  # noqa: BLE001 - choose on resolution instead
                 return None

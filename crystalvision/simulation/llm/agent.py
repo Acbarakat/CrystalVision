@@ -23,7 +23,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.output_parsers import StrOutputParser
 
-from ..engine.abilities import ActivateAbility, TargetBudgetError
+from ..engine.abilities import ActivateAbility, ChoiceError, TargetBudgetError
 from ..engine.actions import Action, PlayCard
 from ..engine.agents import RandomAgent
 from ..engine.rules import Game
@@ -129,7 +129,7 @@ def _as_index(value) -> int | None:
     return None
 
 
-class LLMChoiceError(RuntimeError):
+class LLMChoiceError(RuntimeError, ChoiceError):
     """The model gave no usable choice (after retries) or a budget ran out.
 
     Raised by a strict :class:`LLMAgent` (no ``fallback``); the message says
@@ -508,16 +508,22 @@ class LLMAgent:
         except Exception as err:  # noqa: BLE001
             self.last_error = f"observation failed: {err!r}"
             return self._failed()
-        index = self._decide(
-            "choice",
-            state_inputs,
-            variables,
-            len(options),
-            game,
-            seat,
-            lambda: list(options),
-            {"header": header, "source": source},
-        )
+        try:
+            index = self._decide(
+                "choice",
+                state_inputs,
+                variables,
+                len(options),
+                game,
+                seat,
+                lambda: list(options),
+                {"header": header, "source": source},
+            )
+        except ChoiceError:
+            raise
+        except Exception as err:  # noqa: BLE001 - a declaration would swallow it
+            self.last_error = f"choice failed: {err!r}"
+            return self._failed()
         if index is not None:
             self.stats["choices_llm"] += 1
         return index

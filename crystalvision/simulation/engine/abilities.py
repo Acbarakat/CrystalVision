@@ -446,12 +446,16 @@ def sequential_target_selection(
     return tuple(chosen)
 
 
-class TargetBudgetError(Exception):
-    """A player who must not be asked again quietly went over a total cost limit.
+class ChoiceError(Exception):
+    """A human's or a model's choice failed, so the error must be shown.
 
     Raised by a selector. It also stops a declaration, where other errors leave
-    the choice to resolution.
+    the choice to resolution: such a player is never quietly asked again.
     """
+
+
+class TargetBudgetError(ChoiceError):
+    """A player who must not be asked again quietly went over a total cost limit."""
 
 
 #: Set while a multi-target selector is asked; read with :func:`target_budget`
