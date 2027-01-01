@@ -31,7 +31,8 @@ from array import array
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
-import numpy as np
+from .lazy import np
+from .scores import zeros
 
 from ..engine.actions import Attack, PartyAttack, PlayCard
 from ..engine.flat.arrays import pointer
@@ -115,7 +116,11 @@ class Phase1Featurizer:
 
     def phis(self, actions) -> np.ndarray:
         """phi(s, a) of every action, one per row."""
-        out = np.zeros((len(actions), PHASE1_FEATURE_SIZE), dtype=np.float64)
+        return np.asarray(self.rows(actions))
+
+    def rows(self, actions) -> memoryview:
+        """:meth:`phis` without numpy."""
+        out = zeros(len(actions), PHASE1_FEATURE_SIZE)
         rows = action_rows(self.game, self.seat, actions, self.base)
         _fill(out, rows, actions, self)
         return out
@@ -197,11 +202,16 @@ def fill_cards(out, facts: array, printings) -> None:
 
 def decision_phis(env, seat: int) -> np.ndarray:
     """phi(s, a) of every current action of ``env``, one per row."""
+    return np.asarray(phi_rows(env, seat))
+
+
+def phi_rows(env, seat: int) -> memoryview:
+    """:func:`decision_phis` without numpy."""
     facts = env.facts(seat)
     if facts is None:
         featurizer = Phase1Featurizer(env.game, seat, env.reveal_modes[seat])
-        return featurizer.phis(env.legal_actions)
-    out = np.zeros((facts[X_NCHOICES], PHASE1_FEATURE_SIZE), dtype=np.float64)
+        return featurizer.rows(env.legal_actions)
+    out = zeros(facts[X_NCHOICES], PHASE1_FEATURE_SIZE)
     fill_rows(out, facts)
     fill_cards(out, facts, env.printings)
     return out

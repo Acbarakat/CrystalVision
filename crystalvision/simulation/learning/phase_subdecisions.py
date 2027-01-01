@@ -68,7 +68,7 @@ def play_cell(task: dict) -> dict:
     policy, condition, arm = task["policy"], task["condition"], task["arm"]
     snapshot = None
     if policy == "snapshot":
-        snapshot, _ = g.load_snapshot(SNAPSHOT, "weights_avg", arm=g.SNAPSHOT_ARM)
+        snapshot, _ = g.load_weights(SNAPSHOT, "weights_avg", arm=g.SNAPSHOT_ARM)
     spec_key = ARMS[arm]
     games = []
     for index in range(task["start"], task["stop"]):

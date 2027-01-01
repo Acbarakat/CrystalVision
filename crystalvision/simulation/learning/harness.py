@@ -7,9 +7,10 @@ import math
 import time
 from dataclasses import dataclass, field
 
-import numpy as np
+from .lazy import np
 
 from ..engine.rules import GameRules
+from ..engine.memory import free_finished_games
 from ..envs.pettingzoo import GameEnv, SeededSelectors
 from .features import state_features
 from .policies import RandomPolicy, play_out
@@ -83,6 +84,7 @@ def play_game(
         if selectors is not None:
             raise ValueError("pass selectors or sub_decisions, not both")
         selectors = SeededSelectors.from_spec(seed, sub_decisions)
+    free_finished_games()
     env = GameEnv(
         [decks[pair[0]], decks[pair[1]]],
         seed=seed,

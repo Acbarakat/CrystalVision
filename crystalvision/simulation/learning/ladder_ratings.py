@@ -19,7 +19,7 @@ from __future__ import annotations
 import itertools
 import math
 
-import numpy as np
+from .lazy import np
 
 ELO_SCALE = 400.0 / math.log(10.0)
 # Virtual games per observed pairing, split evenly (one half win each side

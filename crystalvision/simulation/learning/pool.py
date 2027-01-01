@@ -63,7 +63,7 @@ def rehearse() -> None:
         except NotFlat:  # its games are played on objects
             pass
 
-    weights, _provenance = phase2g.load_snapshot(
+    weights, _provenance = phase2g.load_weights(
         Path(__file__).parent / "weights" / "phase1_cards_random_opus1_select.json"
     )
     for number in range(REHEARSALS):
@@ -142,7 +142,10 @@ def game_pool(
             initializer(*initargs)
         yield InlineExecutor()
         return
-    import multiprocessing
+    # All that a pool needs, for the workers to share it
+    import multiprocessing.popen_fork
+    import multiprocessing.queues
+    import multiprocessing.synchronize
     from concurrent.futures import ProcessPoolExecutor
 
     context = multiprocessing.get_context()

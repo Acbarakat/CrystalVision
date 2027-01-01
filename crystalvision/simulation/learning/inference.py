@@ -32,7 +32,7 @@ from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from ..engine.sha import sha256
 from . import encoder as enc

@@ -349,25 +349,26 @@ class CardScript(ScriptCache):
     def __post_init__(self) -> None:
         if self.handlers is None:
             object.__setattr__(self, "handlers", {})
-        # Python-side cache of ``data`` reads; see ``value``.
-        object.__setattr__(self, "_values", {})
-        object.__setattr__(self, "_specs", {})
+        # ``data`` in Python, all of it: nothing is added during games, when forked
+        # processes share the scripts.
+        values = {} if self.data is None else dict(self.data.items())
+        specs = {
+            key: lua_to_python(value)
+            for key, value in values.items()
+            if hasattr(value, "items")
+        }
+        object.__setattr__(self, "_values", values)
+        object.__setattr__(self, "_specs", specs)
 
     def value(self, key: str) -> Any:
-        """``data[key]``, read from Lua once and then cached on this script.
+        """``data[key]``, read from Lua when the script was loaded.
 
         Each ``data[key]`` read is a Lua round trip. Card scripts never
         modify their own tables after loading, and a reload builds new
-        ``CardScript`` objects, so the cache cannot go stale. Returns ``None``
+        ``CardScript`` objects, so this cannot go stale. Returns ``None``
         for a missing key or a script without data.
         """
-        values = self._values
-        try:
-            return values[key]
-        except KeyError:
-            value = self.data[key] if self.data is not None else None
-            values[key] = value
-            return value
+        return self._values.get(key)
 
     def spec(self, key: str) -> Any:
         """``data[key]`` converted once with :func:`lua_to_python`.
@@ -375,12 +376,8 @@ class CardScript(ScriptCache):
         For declarative tables (specs, conditions, rows) read by the engine
         on every check; Lua functions inside them pass through unchanged.
         """
-        specs = self._specs
-        try:
-            return specs[key]
-        except KeyError:
-            value = specs[key] = lua_to_python(self.value(key))
-            return value
+        found = self._specs.get(key)
+        return self._values.get(key) if found is None else found
 
 
 def _opt_str(value: Any) -> str | None:

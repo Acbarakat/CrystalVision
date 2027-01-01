@@ -35,12 +35,13 @@ import os
 import platform
 import time
 from argparse import ArgumentParser
+from array import array
 from concurrent.futures import as_completed
 from dataclasses import asdict, dataclass
 from functools import lru_cache, partial
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from ..engine.sha import sha256
 from ..envs.pettingzoo import SUB_DECISION_SPECS
@@ -48,8 +49,6 @@ from . import extended as ext
 from . import ismcts
 from . import ladder_ratings as lr
 from . import phase2g as g
-from .evaluation import NetworkPolicy, provided
-from .inference import exact_evaluator
 from .policies import RandomPolicy
 from .pool import game_pool
 
@@ -270,8 +269,8 @@ def weights_sha256(name: str) -> str:
 
 
 @lru_cache(maxsize=None)
-def _load_weights(name: str, arm: str) -> np.ndarray:
-    weights, _provenance = g.load_snapshot(WEIGHTS / name, "weights_avg", arm=arm)
+def _load_weights(name: str, arm: str) -> array:
+    weights, _provenance = g.load_weights(WEIGHTS / name, "weights_avg", arm=arm)
     return weights
 
 
@@ -324,12 +323,16 @@ def _ismcts_policy(player: Player, seed: int):
 @lru_cache(maxsize=None)
 def _network_evaluator(name: str):
     """One CPU evaluator per checkpoint and process (deterministic)."""
+    from .inference import exact_evaluator
+
     return exact_evaluator(WEIGHTS / name)[0]
 
 
 def _evaluator_for(player: Player):
     """The player's evaluator. It is exact, except in games that somebody plays through
     ``batching.play_batched``; the ladder does not."""
+    from .evaluation import provided
+
     return provided(WEIGHTS / player.weights) or _network_evaluator(player.weights)
 
 
@@ -337,6 +340,8 @@ def _evaluator_for(player: Player):
 def _network_policy(player: Player, seed: int):
     """#122 distillation network, raw policy (argmax, no search). It needs the
     compiled engine or torch (``inference.py``)."""
+    from .evaluation import NetworkPolicy
+
     return NetworkPolicy(None, seed, evaluator=_evaluator_for(player))
 
 

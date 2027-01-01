@@ -34,7 +34,7 @@ from argparse import ArgumentParser, BooleanOptionalAction
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from .decks import random_mono_deck, random_opus1_deck, starter_decks
 from .features import FEATURE_NAMES

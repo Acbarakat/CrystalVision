@@ -59,7 +59,7 @@ from functools import lru_cache
 from operator import attrgetter
 from typing import TYPE_CHECKING
 
-import numpy as np
+from .lazy import np
 
 from ..engine.sha import sha256
 from ..engine.abilities import ActivateAbility, has_keyword

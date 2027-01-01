@@ -31,9 +31,9 @@ try:
 except ImportError:  # the Python engine
     _native = None
 
-SEARCH_GC_THRESHOLD = 50_000
+SEARCH_GC_THRESHOLD = 5_000
 """New containers between collections while a search runs: a few simulated
-games' worth, so at most a few MB wait to be freed."""
+games' worth, so that less than 1 MB waits to be freed."""
 
 _lock = threading.Lock()
 _depth = 0
@@ -77,6 +77,16 @@ def freeze_loaded_data() -> None:
     gc.freeze()
 
 
+def free_finished_games() -> None:
+    """Free the games played so far, before the next one needs as much memory again.
+
+    Only where the loaded data is frozen: the collector then looks at nothing but what
+    the last games left, in half a millisecond, and has less to do during the next.
+    """
+    if gc.get_freeze_count():
+        gc.collect()
+
+
 def share_loaded_data(more: Iterable = ()) -> None:
     """Before a process forks its workers: let them share what is loaded.
 
@@ -91,6 +101,9 @@ def share_loaded_data(more: Iterable = ()) -> None:
     """
     gc.collect()
     if _native is not None:
+        # It holds the last name of each method that a script called. Every call
+        # brings its own copy of the name, and would free one between shared objects.
+        sys._clear_type_cache()
         main = sys.modules.get("__main__")
         names = {} if main is None else vars(main)
         kinds = (type, FunctionType, BuiltinFunctionType)

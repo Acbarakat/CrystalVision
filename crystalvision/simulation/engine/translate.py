@@ -30,6 +30,7 @@ What :func:`write` changes:
   becomes ``getattr(self, "choose")``; Cython would forget ``self``;
 * an imported typed class stays a name of the module, which Cython would drop;
 * an import of a module that is only a ``.pxd`` in C goes (``flat/arrays.py``);
+* ``functools.lru_cache`` is the one of ``_native``, which keeps less and writes less;
 * a dataclass gets a ``__repr__``; the one Cython writes fails in any thread
   but the one that imported the module;
 * ``object.__setattr__(x, "name", value)``, which sets an attribute past a
@@ -1074,6 +1075,10 @@ class Module:
                 # other can only share types.
                 text = f"; from cython.cimports.{package}.{module} import "
                 self.edits.append((end, end, (text + ", ".join(names)).encode()))
+        for node in self.tree.body:
+            if ast.unparse(node) == "from functools import lru_cache":
+                text = f"from {package}.engine._native import lru_cache"
+                self.edits.append((self._start(node), self._end(node), text.encode()))
         future = next(
             node
             for node in self.tree.body

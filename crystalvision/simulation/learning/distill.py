@@ -158,8 +158,10 @@ def tasks_for(
 # Generation
 # ----------------------------------------------------------------------
 def make_env(task: dict, decks, pair):
+    from ..engine.memory import free_finished_games
     from ..envs.pettingzoo import GameEnv, SeededSelectors
 
+    free_finished_games()
     seed = task["game_seed"]
     env = GameEnv(
         [decks[pair[0]], decks[pair[1]]],

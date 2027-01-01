@@ -63,7 +63,7 @@ from collections import Counter
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from . import extended as ext
 from . import ismcts
@@ -80,6 +80,7 @@ from .phase_ismcts import (
     summarize_games,
 )
 from .pool import game_pool
+from .scores import vector
 
 TRACK = "ismcts_v2"
 ISSUE = 121
@@ -252,7 +253,7 @@ _WORKER: dict = {}
 
 
 def _init_worker(snapshot_w, time_iterations) -> None:
-    _WORKER["snapshot_w"] = np.asarray(snapshot_w, dtype=np.float64)
+    _WORKER["snapshot_w"] = vector(snapshot_w)
     _WORKER["time_iterations"] = time_iterations
 
 
@@ -421,7 +422,7 @@ def _replay_one(record, snapshot_w, time_iterations) -> dict:
         k: record[k]
         for k in ("arm", "condition", "seed", "opp", "order", "g", "game_seed")
     }
-    again = play_arm_game(task, np.asarray(snapshot_w), time_iterations)
+    again = play_arm_game(task, vector(snapshot_w), time_iterations)
     match = (
         all(again[f] == record[f] for f in REPLAY_FIELDS)
         and all(
@@ -881,7 +882,7 @@ def build_parser() -> ArgumentParser:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
-    snapshot_w, provenance = g.load_snapshot(
+    snapshot_w, provenance = g.load_weights(
         args.snapshot, "weights_avg", arm=g.SNAPSHOT_ARM
     )
     if provenance["sha256"] != SNAPSHOT_SHA256:

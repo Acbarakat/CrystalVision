@@ -55,7 +55,7 @@ from collections import Counter
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from . import extended as ext
 from . import ismcts
@@ -65,6 +65,7 @@ from . import phase_td as td
 from .harness import sub_decisions_record, wilson
 from .policies import RandomPolicy
 from .pool import game_pool
+from .scores import vector
 
 TRACK = "separate_ismcts"
 ALGORITHM = "so_ismcts"
@@ -155,7 +156,7 @@ _WORKER: dict = {}
 
 
 def _init_worker(snapshot_w, settings) -> None:
-    _WORKER["snapshot_w"] = np.asarray(snapshot_w, dtype=np.float64)
+    _WORKER["snapshot_w"] = vector(snapshot_w)
     _WORKER["settings"] = dict(settings)
 
 
@@ -1042,7 +1043,7 @@ def main(argv=None) -> int:
     check_settings(_settings(args))
     args.out.mkdir(parents=True, exist_ok=True)
     init_w, init_provenance = p1.load_phase0_init(args.init, "weights_avg")
-    snapshot_w, snapshot_provenance = g.load_snapshot(
+    snapshot_w, snapshot_provenance = g.load_weights(
         args.snapshot, "weights_avg", arm=g.SNAPSHOT_ARM
     )
     args.commit = g._git_commit()

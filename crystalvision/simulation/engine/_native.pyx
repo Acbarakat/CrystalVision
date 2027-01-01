@@ -1,10 +1,19 @@
 # cython: language_level=3
 """Small helpers of the compiled engine."""
 
+import functools
 from _thread import get_ident
+
+cimport cython
+from cpython.buffer cimport (
+    PyBUF_C_CONTIGUOUS, PyBUF_FORMAT, PyBuffer_Release, PyObject_GetBuffer)
+from cpython.ref cimport PyObject
+from libc.stdint cimport int64_t, uint32_t
+from libc.stdlib cimport free, malloc
 
 cdef extern from "Python.h":
     int PyObject_GenericSetAttr(object instance, object name, object value) except -1
+    PyObject* PyDict_GetItemWithError(object, object) except? NULL
 
 
 def set_attribute(object instance, str name, object value):
@@ -28,6 +37,127 @@ def show_fields(object instance, tuple names):
         return f"{type(instance).__qualname__}({shown})"
     finally:
         _shown.discard(key)
+
+
+#: How many results a large cache keeps for good, and how many more for a while
+KEEP = 1024
+
+
+def lru_cache(maxsize=128):
+    """``functools.lru_cache``, but of a large cache only :data:`KEEP` results stay and
+    as many others until there are more. It does not write down which one was used last:
+    forked processes would each need a copy of the pages with these notes."""
+    if maxsize is None or maxsize < KEEP:
+        return functools.lru_cache(maxsize)
+    return Kept
+
+
+@cython.final
+cdef class Kept:
+    """The results of a function with plain arguments."""
+
+    cdef public object __wrapped__
+    cdef dict first, more
+    cdef dict __dict__
+
+    def __init__(self, function):
+        self.cache_clear()
+        functools.update_wrapper(self, function)
+
+    def __call__(self, *args):
+        cdef object key = args
+        if len(args) == 1 and type(args[0]) is str:
+            key = args[0]
+        cdef PyObject* found = PyDict_GetItemWithError(self.first, key)
+        if found is NULL:
+            found = PyDict_GetItemWithError(self.more, key)
+        if found is not NULL:
+            return <object>found
+        result = self.__wrapped__(*args)
+        if len(self.first) < KEEP:
+            self.first[key] = result
+        else:
+            if len(self.more) >= KEEP:
+                self.more = {}
+            self.more[key] = result
+        return result
+
+    def cache_clear(self):
+        self.first, self.more = {}, {}
+
+
+# ----------------------------------------------------------------------
+# numpy's ``rows @ weights`` without numpy (``learning/scores.py``)
+# ----------------------------------------------------------------------
+cdef extern from *:
+    """
+    #ifndef _WIN32
+    #include <dlfcn.h>
+    static void *cv_library(const char *path) { return dlopen(path, RTLD_NOW); }
+    static void *cv_function(void *from, const char *name) { return dlsym(from, name); }
+    #else
+    static void *cv_library(const char *path) { return NULL; }
+    static void *cv_function(void *from, const char *name) { return NULL; }
+    #endif
+    """
+    void* cv_library(const char* path)
+    void* cv_function(void* library, const char* name)
+
+ctypedef void (*Gemv)(
+    int, int, int64_t, int64_t, double, const double*, int64_t, const double*,
+    int64_t, double, double*, int64_t) noexcept nogil
+ctypedef double (*Dot)(
+    int64_t, const double*, int64_t, const double*, int64_t) noexcept nogil
+
+cdef Gemv _gemv = NULL
+cdef Dot _dot = NULL
+cdef enum:
+    BY_COLUMN = 102
+    TRANSPOSED = 112
+
+
+def open_blas(str path):
+    """Load numpy's OpenBLAS; whether it has the functions that numpy calls."""
+    global _gemv, _dot
+    cdef void* library = cv_library(path.encode())
+    if library == NULL:
+        return False
+    _dot = <Dot>cv_function(library, b"scipy_cblas_ddot64_")
+    _gemv = <Gemv>cv_function(library, b"scipy_cblas_dgemv64_")
+    return _dot != NULL and _gemv != NULL
+
+
+def products(rows, weights):
+    """``(rows @ weights).tolist()`` for floats in rows that follow each other."""
+    cdef Py_buffer table, vector
+    cdef Py_ssize_t count, size, i
+    cdef double* out
+    PyObject_GetBuffer(rows, &table, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT)
+    try:
+        PyObject_GetBuffer(weights, &vector, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT)
+        try:
+            if (table.ndim != 2 or vector.ndim != 1 or table.format != b"d"
+                    or vector.format != b"d" or table.shape[1] != vector.shape[0]
+                    or vector.shape[0] == 0):
+                raise ValueError("rows of floats and as many weights are needed")
+            count, size = table.shape[0], table.shape[1]
+            if count == 0:
+                return []
+            if count == 1:  # as numpy does
+                return [_dot(size, <double*>table.buf, 1, <double*>vector.buf, 1)]
+            out = <double*>malloc(count * sizeof(double))
+            if out == NULL:
+                raise MemoryError
+            try:
+                _gemv(BY_COLUMN, TRANSPOSED, size, count, 1.0, <double*>table.buf,
+                      size, <double*>vector.buf, 1, 0.0, out, 1)
+                return [out[i] for i in range(count)]
+            finally:
+                free(out)
+        finally:
+            PyBuffer_Release(&vector)
+    finally:
+        PyBuffer_Release(&table)
 
 
 # ----------------------------------------------------------------------
@@ -95,8 +225,7 @@ cdef extern from *:
     void* PyObject_Malloc(size_t)
     void PyObject_Free(void*)
 
-from libc.stdint cimport uint32_t
-from libc.stdlib cimport free, malloc, realloc
+from libc.stdlib cimport realloc
 
 cdef struct Found:
     void** items
@@ -168,7 +297,8 @@ def fill_gaps():
         piece = malloc(size)
         if piece == NULL or <size_t>piece >= top:
             free(piece)
-            size = size * 15 // 16 if size > 1024 else size - 16
+            # Pieces come in steps of 16 bytes, of which the last 8 are in use.
+            size = size * 15 // 16 if size > 1024 else (size - 9) // 16 * 16 + 8
         else:
             bytes_taken += size
     return bytes_taken

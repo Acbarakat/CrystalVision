@@ -34,10 +34,11 @@ import json
 import os
 import time
 from argparse import ArgumentParser
+from array import array
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from ..envs.pettingzoo import opponent_hand_known
 from . import extended as ext
@@ -48,6 +49,7 @@ from .phase1_features import (
     ATTACK_ACTIONS,
     PHASE1_FEATURE_SIZE,
     decision_phis,
+    phi_rows,
     phase1_feature_names,
 )
 from .policies import RandomPolicy
@@ -130,6 +132,7 @@ class Phase1LinearQAgent(CardTrackingMixin, LinearQAgent):
     """
 
     name = "linear_q_phase1"
+    rows = staticmethod(phi_rows)
 
     @classmethod
     def feature_names(cls) -> tuple[str, ...]:
@@ -172,7 +175,7 @@ def load_phase0_init(path, vector: str = "weights_avg"):
             f"{path} has no {vector!r}; pass --init-vector weights to start "
             "from its raw w"
         )
-    weights = np.array([named[n] for n in FEATURE_NAMES], dtype=np.float64)
+    weights = array("d", [named[n] for n in FEATURE_NAMES])
     provenance = {"path": str(path), "vector": vector}
     provenance.update({k: data[k] for k in _PROVENANCE_KEYS if k in data})
     return weights, provenance

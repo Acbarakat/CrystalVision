@@ -29,7 +29,7 @@ from argparse import ArgumentParser, BooleanOptionalAction
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from ..engine.sha import sha256
 from . import extended as ext

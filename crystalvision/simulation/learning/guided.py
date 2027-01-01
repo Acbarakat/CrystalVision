@@ -38,7 +38,7 @@ import math
 import random
 import time
 
-import numpy as np
+from .lazy import np
 
 from . import encoder as enc
 from ..engine.clone import summary
