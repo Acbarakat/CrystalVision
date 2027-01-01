@@ -47,15 +47,30 @@ log = logging.getLogger(__name__)
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "cards"
 
 #: How much garbage the card-script runtime may keep when a game or a search asks
-#: for a collection. A collection takes half a millisecond, a short game 15.
-GARBAGE_KB = 128
+#: for a collection: that of about 10 short games, whose cards and players it keeps
+#: alive too. A collection takes 0.02 to 0.2 milliseconds, a short game 5.
+GARBAGE_KB = 16
+#: Collections look at young objects only and leave the loaded scripts alone. That is
+#: faster, and forked processes go on sharing the scripts: marking them would give each
+#: process its own copy, 4 MB. Objects that lived through two collections and died later
+#: wait until all of Lua has doubled.
 _FULL_GC = """
 (function()
-  local kept = collectgarbage("count")
+  collectgarbage("generational")
+  local kept, limit
+  local function all()
+    collectgarbage("collect")
+    kept = collectgarbage("count")
+    limit = 2 * kept
+  end
+  all()
   return function(garbage)
-    if collectgarbage("count") - kept >= garbage then
-      collectgarbage("collect")
+    if not garbage then
+      all()
+    elseif collectgarbage("count") - kept >= garbage then
+      collectgarbage("step", 0)
       kept = collectgarbage("count")
+      if kept > limit then all() end
     end
   end
 end)()
@@ -454,11 +469,11 @@ class LuaCardRegistry:
         # then releases the new wrapper's slot and Python reference. A script
         # then gets another live object, or a wrapper whose object was freed.
         # This happens on Lua 5.4 too, only less often than on 5.5. With the
-        # automatic GC stopped, the only collections are full ones (full_gc,
-        # once per game from Game.__init__). A full collection clears the dead
-        # wrappers and runs all their __gc inside one call, so no push can
-        # land in between (unless a finalizer pushes during it; nothing here
-        # does). The GC is stopped before any script loads, when no wrapper
+        # automatic GC stopped, the only collections are whole ones (full_gc,
+        # once per game from Game.__init__; of the young objects, or of all).
+        # Such a collection clears the dead wrappers and runs all their __gc
+        # inside one call, so no push can land in between (unless a finalizer
+        # pushes during it; nothing here does). The GC is stopped before any script loads, when no wrapper
         # can be dead yet. Never use self._runtime.nogc(): leaving it restarts
         # the GC.
         #
@@ -475,9 +490,16 @@ class LuaCardRegistry:
         self._scripts: dict[str, CardScript] = {}
         self.reload()
 
+    def settle(self) -> None:
+        """Free all garbage. What is left is old from here on (see ``_FULL_GC``)."""
+        self._full_gc(None)  # runs the finalizers
+        self._full_gc(None)  # frees what they had kept
+
     def full_gc(self) -> None:
-        """Run one full garbage collection on the card-script Lua runtime, once
+        """Run one whole garbage collection on the card-script Lua runtime, once
         there is enough garbage (``GARBAGE_KB``) for it to be worth the time.
+        It looks at the objects made since the last ones, and at all objects
+        only when Lua's memory has doubled.
 
         ``Game.__init__`` calls this once per game, before the game runs any
         script. The runtime's automatic GC is stopped (lupa <= 2.8
@@ -600,6 +622,7 @@ class LuaCardRegistry:
                 value = script.value(key)
                 if value:
                     table[code] = frozenset(str(item) for _, item in value.items())
+        self.settle()
 
     def load_script(self, path: Path) -> CardScript:
         source = path.read_text(encoding="utf-8").replace("\x00", "")

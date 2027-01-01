@@ -1,18 +1,35 @@
-"""Python garbage collector settings for long runs (issue #128).
+"""Memory of long runs (issue #128): the garbage collector, and what forked
+processes share.
 
 A finished simulation is a few thousand objects that refer to each other
 (the game, its selectors and the closures on its stack), so only the cyclic
 garbage collector frees it. Python runs that collector after every 700 new
 containers, which a search creates in under a millisecond, and every so
 often it walks every object in the process, card database and scripts
-included. Neither setting here changes what a game does.
+included.
+
+A forked worker shares the memory of its parent, page by page, until one of
+them writes to a page. Python writes a lot to what it only reads: it counts the
+references to every object in the object. :func:`share_loaded_data` ends that
+for what is loaded, and a worker keeps 3 MB to itself instead of 16.
+
+Nothing here changes what a game does.
 """
 
 from __future__ import annotations
 
 import gc
+import os
+import sys
 import threading
+from collections.abc import Iterable
 from contextlib import contextmanager
+from types import BuiltinFunctionType, FunctionType
+
+try:
+    from . import _native
+except ImportError:  # the Python engine
+    _native = None
 
 SEARCH_GC_THRESHOLD = 50_000
 """New containers between collections while a search runs: a few simulated
@@ -57,4 +74,33 @@ def freeze_loaded_data() -> None:
     collector then does not write to those pages, so they stay shared).
     """
     gc.collect()
+    gc.freeze()
+
+
+def share_loaded_data(more: Iterable = ()) -> None:
+    """Before a process forks its workers: let them share what is loaded.
+
+    Everything that the loaded modules hold (code, classes, the card database, the
+    scripts, caches) lives until the process ends from here on, as it nearly always
+    would. What only running functions hold, like results, and the variables of
+    ``__main__`` are not part of that. Needs the compiled engine; else this is
+    :func:`freeze_loaded_data`. ``gc.unfreeze`` ends it for the garbage collector.
+
+    ``more``: what the modules hold where Python cannot see it, which is every typed
+    ``str`` or ``int`` of a compiled class.
+    """
+    gc.collect()
+    if _native is not None:
+        main = sys.modules.get("__main__")
+        names = {} if main is None else vars(main)
+        kinds = (type, FunctionType, BuiltinFunctionType)
+        roots = [vars(m) for m in sys.modules.values() if m and m is not main]
+        roots += [value for value in names.values() if isinstance(value, kinds)]
+        types = [object]  # those of C code do not say what they hold
+        for kind in types:
+            types += type.__subclasses__(kind)
+        roots += [vars(kind) for kind in set(types)]
+        _native.keep_forever([*roots, *more], names)
+        if not (sys.flags.dev_mode or os.environ.get("PYTHONMALLOC")):
+            _native.fill_gaps()
     gc.freeze()

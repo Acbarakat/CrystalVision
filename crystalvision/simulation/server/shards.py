@@ -31,8 +31,7 @@ from concurrent.futures import Future
 from typing import Any
 
 from ..engine.actions import Payment
-from ..engine.memory import freeze_loaded_data
-from ..learning.pool import load_game_data
+from ..learning.pool import share_game_data
 from .registry import GameRegistry, GameServerError, GameStatus, UnknownGame
 
 #: What a shard does for others: methods of ``GameRegistry`` whose first argument is a
@@ -173,8 +172,7 @@ class GameServer:
         context = multiprocessing.get_context()
         self._frozen = context.get_start_method() == "fork"
         if self._frozen:
-            load_game_data()
-            freeze_loaded_data()
+            share_game_data()
         self._shards = [
             _Shard(context, options, f"games-{number}")
             for number in range(processes + thinkers)
