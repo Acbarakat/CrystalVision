@@ -191,6 +191,28 @@ python -m $M ladder-check --cache <runs>/ladder/cache --new-only \
 
 Filled in after §5 and before any held-out game.
 
+| Seconds per search | Round 1 | Round 2 |
+| --- | --- | --- |
+| A1, 50 iterations | 0.07392 | 0.06896 |
+| A2 | 0.10981 (50 it) | 0.07443 (34 it) |
+| A3 | 0.05839 (50 it) | 0.07203 (63 it) |
+
+Round 1 proposed 34 and 63. Round 2 cost 1.079 and 1.044 times A1, so the
+**registered counts are 32 iterations for A2_time and 60 for A3_time**
+(#121: 73 and 159, on the Python engine).
+
+- **Commits.** `main` at `ac76fb9` (which contains #157, `e8bffab`). The checks
+  of §6 and the calibration ran at `c313614`; the protocol games run at the
+  commit that adds this section, which differs from `c313614` in these two
+  counts, their test and this document. Tuned compiled build
+  `969ff4839d0e9d65aaa4`.
+- **§6 item 1:** 150/150 recorded picks of the #121 run match. **Item 2:**
+  350/350 cached ladder games match, so §7 adds the new pairings only.
+- Tests at `c313614`: 3874 passed, 76 skipped; `ruff check` clean.
+- **Change of order.** The ladder rows (§7) and their replays (§6, item 4) were
+  played after the checks and **before** calibration, not after the protocol
+  games, as the coordinator allowed. Nothing in this rerun is chosen from them.
+
 ## 10. Amendment 1: pin the code that keeps the search's choosers (2027-01-01)
 
 Made **before any calibration, protocol or ladder-row game** of this rerun. The

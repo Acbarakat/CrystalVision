@@ -16,6 +16,7 @@ from crystalvision.simulation.learning import (  # noqa: E402
 def test_rerun_registration():
     assert rerun.SEEDS == (37, 38, 39)
     assert rerun.REGISTRATION.seeds == rerun.SEEDS
+    assert rerun.REGISTRATION.time_iterations == {"A2_time": 32, "A3_time": 60}
     args = pv2.build_parser(rerun.REGISTRATION).parse_args(["--out", "x"])
     assert args.seeds == [37, 38, 39] and args.games_per_order == 50
     # Fresh games: above every game of the #121 registration, and fresh pilots.

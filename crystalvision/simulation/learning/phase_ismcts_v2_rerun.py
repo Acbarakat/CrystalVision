@@ -37,7 +37,7 @@ from .pool import game_pool
 SEEDS = (37, 38, 39)
 PILOT_OFFSET = 200_000  # pilot games 530,200,000+ and 530,300,000+
 # Fixed by the calibration of protocol section 5, before any rerun game.
-TIME_ITERATIONS: dict = {"A2_time": None, "A3_time": None}
+TIME_ITERATIONS: dict = {"A2_time": 32, "A3_time": 60}
 REGISTRATION = pv2.Registration(SEEDS, TIME_ITERATIONS, PILOT_OFFSET)
 
 # The ladder rows of #121: the #122 held-out table's players and the three
