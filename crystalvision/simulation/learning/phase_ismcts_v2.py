@@ -61,6 +61,7 @@ import time
 from argparse import ArgumentParser
 from collections import Counter
 from concurrent.futures import as_completed
+from dataclasses import dataclass
 from pathlib import Path
 
 from .lazy import np
@@ -154,6 +155,21 @@ INFORMATION_MODEL = (
     "public zone; the opponent's Hand and Main Deck are redealt from their "
     "combined multiset and its own Main Deck is reshuffled"
 )
+
+
+@dataclass(frozen=True)
+class Registration:
+    """What one pre-registration fixes that another of the same protocol may
+    change: the job seeds, the pilot games of the equal-time calibration and
+    its iteration counts. The default is the #121 one; the rerun on the faster
+    engine has its own (:mod:`phase_ismcts_v2_rerun`)."""
+
+    seeds: tuple
+    time_iterations: dict
+    pilot_offset: int = 0
+
+
+ORIGINAL = Registration(SEEDS, TIME_ITERATIONS)
 
 
 def arm_settings(arm: str, time_iterations=None) -> dict:
@@ -329,6 +345,7 @@ def play_arm_game(task, snapshot_w=None, time_iterations=None) -> dict:
             "sub_decisions": None if result is None else result.sub_decisions,
             "maxrss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024,
             "pid": os.getpid(),
+            "finished_at": time.time(),
         }
     )
     return record
@@ -386,7 +403,7 @@ def run_games(args, snapshot_w) -> None:
     with game_pool(
         args.workers,
         initializer=_init_worker,
-        initargs=(snapshot_w.tolist(), TIME_ITERATIONS),
+        initargs=(snapshot_w.tolist(), args.time_iterations),
     ) as pool:
         futures = {pool.submit(play_arm_game, t): t for t in todo}
         for count, fut in enumerate(as_completed(futures), start=1):
@@ -457,7 +474,7 @@ def run_replay(args, snapshot_w) -> dict:
     picks = replay_picks(args)
     with game_pool(args.workers) as pool:
         futures = [
-            pool.submit(_replay_one, r, snapshot_w.tolist(), TIME_ITERATIONS)
+            pool.submit(_replay_one, r, snapshot_w.tolist(), args.time_iterations)
             for r in picks
         ]
         checks = [f.result() for f in futures]
@@ -626,7 +643,9 @@ def analyze(args, snapshot_w) -> dict:
             job = {
                 "track": TRACK,
                 "arm": arm,
-                "settings": None if arm == CONTROL else arm_settings(arm),
+                "settings": (
+                    None if arm == CONTROL else arm_settings(arm, args.time_iterations)
+                ),
                 "condition": cond,
                 "seed": seed,
                 "commit": args.commit,
@@ -704,7 +723,7 @@ def analyze(args, snapshot_w) -> dict:
         "issue": ISSUE,
         "commit": args.commit,
         "eval_spec": args.eval_spec,
-        "arms": {arm: arm_settings(arm) for arm in args.arms},
+        "arms": {arm: arm_settings(arm, args.time_iterations) for arm in args.arms},
         "primary": primary,
         "secondary": {
             "absolute_vs_snapshot": {
@@ -799,7 +818,8 @@ def calibration_tasks(games: int, arms, offset: int = 0) -> list[dict]:
 def run_calibration(args, snapshot_w) -> dict:
     """Time A1/A2/A3 at 50 iterations in one pool, set the equal-time
     iteration counts, then time A1 against A2/A3 at those counts."""
-    out = {"pilot_space": PILOT_SPACE, "games": args.calibration_games}
+    offset = args.pilot_offset
+    out = {"pilot_space": PILOT_SPACE + offset, "games": args.calibration_games}
 
     def play(tasks, time_iterations):
         with game_pool(
@@ -810,7 +830,9 @@ def run_calibration(args, snapshot_w) -> dict:
             futures = [pool.submit(play_arm_game, t) for t in tasks]
             return [f.result() for f in futures]
 
-    first = play(calibration_tasks(args.calibration_games, CALIBRATION_ARMS), None)
+    first = play(
+        calibration_tasks(args.calibration_games, CALIBRATION_ARMS, offset), None
+    )
     per_arm = {
         arm: cost([r for r in first if r["arm"] == arm]) for arm in CALIBRATION_ARMS
     }
@@ -825,7 +847,9 @@ def run_calibration(args, snapshot_w) -> dict:
     }
     out["round1"] = {"cost": per_arm, "proposed_iterations": proposed}
     tasks = calibration_tasks(
-        args.calibration_games, ("A1", "A2_time", "A3_time"), offset=100_000
+        args.calibration_games,
+        ("A1", "A2_time", "A3_time"),
+        offset=offset + 100_000,
     )
     second = play(tasks, proposed)
     per_arm2 = {
@@ -859,13 +883,13 @@ def run_calibration(args, snapshot_w) -> dict:
 # ----------------------------------------------------------------------
 # CLI
 # ----------------------------------------------------------------------
-def build_parser() -> ArgumentParser:
+def build_parser(registration: Registration = ORIGINAL) -> ArgumentParser:
     p = ArgumentParser("ISMCTS v2 (issue #121) against the committed snapshot")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--stages", nargs="+", default=list(DEFAULT_STAGES), choices=STAGES)
     p.add_argument("--snapshot", type=Path, default=DEFAULT_SNAPSHOT)
     p.add_argument("--arms", nargs="+", default=list(ARMS), choices=list(ARMS))
-    p.add_argument("--seeds", type=int, nargs="+", default=list(SEEDS))
+    p.add_argument("--seeds", type=int, nargs="+", default=list(registration.seeds))
     p.add_argument("--conditions", nargs="+", default=list(CONDITIONS))
     p.add_argument("--games-per-order", type=int, default=GAMES_PER_ORDER)
     p.add_argument("--replay-per-job", type=int, default=1)
@@ -879,8 +903,14 @@ def build_parser() -> ArgumentParser:
     return p
 
 
-def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+def main(argv=None, registration: Registration = ORIGINAL) -> int:
+    parser = build_parser(registration)
+    args = parser.parse_args(argv)
+    args.time_iterations = dict(registration.time_iterations)
+    args.pilot_offset = registration.pilot_offset
+    unfixed = [a for a in args.arms if args.time_iterations.get(a, 0) is None]
+    if unfixed and set(args.stages) - {"calibrate"}:
+        parser.error(f"the equal-time iterations of {unfixed} are not fixed yet")
     args.out.mkdir(parents=True, exist_ok=True)
     snapshot_w, provenance = g.load_weights(
         args.snapshot, "weights_avg", arm=g.SNAPSHOT_ARM
@@ -901,8 +931,8 @@ def main(argv=None) -> int:
         "opponent_seeds": OPPONENT_SEEDS,
         "games_per_order": args.games_per_order,
         "subset_per_order": SUBSET_PER_ORDER,
-        "arms": {arm: arm_settings(arm) for arm in args.arms},
-        "time_iterations": TIME_ITERATIONS,
+        "arms": {arm: arm_settings(arm, args.time_iterations) for arm in args.arms},
+        "time_iterations": args.time_iterations,
         "time_tolerance": TIME_TOLERANCE,
         "leaf_evaluator_sha256": LEAF_SHA256,
         "sub_decisions_heuristic_seat": sub_decisions_record({0: "heuristic"}),
