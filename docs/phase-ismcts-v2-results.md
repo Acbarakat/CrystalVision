@@ -12,6 +12,10 @@
 >   for each.
 > - Nothing else was changed.
 
+> **Later (2027-01-01).** The deferred ladder rows (§7) and a rerun at n=500 on
+> fresh seeds are in
+> [phase-ismcts-v2-rerun-results.md](phase-ismcts-v2-rerun-results.md).
+
 > **Sub-decision mode.** The opponent is the committed snapshot with its #94
 > sub-decisions (deterministic targets, random payments) in every arm. A1–A3
 > use the heuristic sub-decisions of #119 Stage A for the searcher's real

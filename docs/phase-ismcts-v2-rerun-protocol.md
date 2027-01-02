@@ -6,6 +6,9 @@ rerun had been played. The equal-time iteration counts are the only values
 still open; §5 fixes the rule that sets them, and they are committed before any
 held-out game.
 
+**Run and reported** in
+[phase-ismcts-v2-rerun-results.md](phase-ismcts-v2-rerun-results.md).
+
 **Amended before any rerun game (§10):** a defect on `main` was found by the
 check of §6 item 1. The run is pinned to the fixed code.
 

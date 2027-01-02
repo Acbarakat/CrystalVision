@@ -1,0 +1,58 @@
+{
+ "old_121_records": {
+  "file": "old130/replay-pythonhashseed0.json",
+  "engine": "compiled",
+  "pythonhashseed": "0",
+  "checked": 150,
+  "matched": 150
+ },
+ "protocol_replays": [
+  {
+   "file": "protocol/replay-pythonhashseed0.json",
+   "engine": "compiled",
+   "pythonhashseed": "0",
+   "checked": 150,
+   "matched": 150
+  },
+  {
+   "file": "protocol/replay-pythonhashseed2.json",
+   "engine": "compiled",
+   "pythonhashseed": "2",
+   "checked": 150,
+   "matched": 150
+  },
+  {
+   "file": "protocol-python/replay-pythonhashseed0.json",
+   "engine": "python",
+   "pythonhashseed": "0",
+   "checked": 150,
+   "matched": 150
+  }
+ ],
+ "cached_ladder_games": {
+  "file": "ladder-old.json",
+  "pythonhashseed": "0",
+  "commit": "c31361408e2d2b3c20edb0738bc5cf75c366ef24",
+  "compiled_engine": true,
+  "checked": 350,
+  "matched": 350
+ },
+ "ladder_replays": [
+  {
+   "file": "ladder-new-0.json",
+   "pythonhashseed": "0",
+   "commit": "c31361408e2d2b3c20edb0738bc5cf75c366ef24",
+   "compiled_engine": true,
+   "checked": 195,
+   "matched": 195
+  },
+  {
+   "file": "ladder-new-2.json",
+   "pythonhashseed": "2",
+   "commit": "c31361408e2d2b3c20edb0738bc5cf75c366ef24",
+   "compiled_engine": true,
+   "checked": 195,
+   "matched": 195
+  }
+ ]
+}
