@@ -235,3 +235,17 @@ from its record (A1, `same_FFXIII`, seed 36, opponent seed 0, first, game 2).
 It bisects to #131: a tie between two equal targets is broken by a different
 random draw. Both choices are legal, and this rerun's games are all new, so no
 claim depends on it.
+
+## 11. Amendment 2: re-pin after the merge (2027-01-01)
+
+Made **before any calibration, protocol or ladder-row game**.
+
+PR #157 merged as `e8bffab`, and #156 (less memory for experiment processes,
+#128) merged after it. The run commit is **`main` at `ac76fb9` plus this rerun's
+commits**. The rebase renamed the two earlier commits of this document,
+`a0efab8` and `a375496`, to `5b336d4` and `fe6e299`.
+
+#156 moves numpy products to the compiled engine, changes what pools share and
+touches the runner of #121, and states that every game, search and record stays
+the same. That is not assumed here: §6 items 1 and 2 must match completely on
+the run commit before calibration. Nothing else changes.
