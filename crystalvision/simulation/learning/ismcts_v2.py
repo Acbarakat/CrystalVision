@@ -30,18 +30,18 @@ space and committed as a JSON file with its fit report.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import random
 from pathlib import Path
 
-import numpy as np
 
+from ..engine.sha import sha256
 from ..envs.pettingzoo import first_player_of
 from .ismcts import ISMCTSPolicy
 from .linear_q import best_indices
-from .phase1_features import decision_phis
+from .phase1_features import phi_rows
+from .scores import scores, vector
 from .policies import RandomPolicy, play_out
 
 WEIGHTS = Path(__file__).parent / "weights"
@@ -137,8 +137,8 @@ class LeafEvaluator:
         unknown = [f for f in features if f not in ALL_LEAF_FEATURES]
         if unknown:
             raise ValueError(f"unknown leaf features {unknown}")
-        weights = np.asarray(weights, dtype=np.float64)
-        if weights.shape != (len(features),) or not np.all(np.isfinite(weights)):
+        weights = vector(weights)
+        if len(weights) != len(features) or not all(map(math.isfinite, weights)):
             raise ValueError("leaf evaluator weights must be finite, one per feature")
         if not math.isfinite(bias):
             raise ValueError("leaf evaluator bias must be finite")
@@ -183,7 +183,7 @@ class LeafEvaluator:
 
 def leaf_value_sha256(path: Path | str | None = None) -> str:
     path = Path(path) if path is not None else WEIGHTS / LEAF_VALUE_FILE
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return sha256(path.read_bytes()).hexdigest()
 
 
 def load_leaf_evaluator(path: Path | str | None = None, sha256: str | None = None):
@@ -213,7 +213,7 @@ class EpsilonGreedyLinearPolicy:
     def __init__(self, weights, epsilon: float, seed: int | None = None) -> None:
         if not 0.0 <= epsilon <= 1.0:
             raise ValueError("epsilon must be in [0, 1]")
-        self.weights = np.asarray(weights, dtype=np.float64)
+        self.weights = vector(weights)
         self.epsilon = float(epsilon)
         self.rng = random.Random(seed)
 
@@ -227,8 +227,7 @@ class EpsilonGreedyLinearPolicy:
             return 0
         if self.rng.random() < self.epsilon:
             return self.rng.randrange(count)
-        q = decision_phis(env, seat) @ self.weights
-        best = best_indices(q.tolist())
+        best = best_indices(scores(phi_rows(env, seat), self.weights))
         return best[self.rng.randrange(len(best))]
 
     def observe_outcome(self, *_args, **_kwargs) -> None:
@@ -262,9 +261,7 @@ class ISMCTSv2Policy(ISMCTSPolicy):
             raise ValueError("horizon must be >= 0")
         self.rollout = rollout
         self.rollout_weights = (
-            None
-            if rollout_weights is None
-            else np.asarray(rollout_weights, dtype=np.float64)
+            None if rollout_weights is None else vector(rollout_weights)
         )
         self.rollout_epsilon = float(rollout_epsilon)
         self.horizon = None if horizon is None else int(horizon)

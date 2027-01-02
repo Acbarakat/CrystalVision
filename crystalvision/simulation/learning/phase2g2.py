@@ -22,7 +22,6 @@ for every cell) and against random (secondary).
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import os
 import time
@@ -30,8 +29,9 @@ from argparse import ArgumentParser, BooleanOptionalAction
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
+from ..engine.sha import sha256
 from . import extended as ext
 from . import phase1 as p1
 from . import phase2g as g
@@ -76,7 +76,7 @@ def selection_opponent_for(train_opponent):
 
 
 def weights_sha256(weights) -> str:
-    return hashlib.sha256(np.asarray(weights, dtype=np.float64).tobytes()).hexdigest()
+    return sha256(np.asarray(weights, dtype=np.float64).tobytes()).hexdigest()
 
 
 def mixed_snapshot_for_block(
@@ -771,7 +771,7 @@ def main(argv=None) -> int:
             )
         }
         for fut in as_completed(futures):
-            cond, arm, train_opp, seed = futures[fut]
+            cond, arm, train_opp, seed = futures.pop(fut)
             try:
                 res = fut.result()
             except Exception as error:  # noqa: BLE001

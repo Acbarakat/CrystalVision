@@ -7,8 +7,8 @@ to the original version (f987977). The one exception is opt-in:
 The target was a tenth of the time and a tenth of the memory. With the
 [compiled engine](#the-compiled-engine) and [games on the block](#games-on-the-block)
 every kind of game takes a tenth of the time or less. A game that waits for its next move
-takes less than a tenth of the memory, and a process with a network player about a tenth.
-The memory of any other process does not get there:
+takes less than a tenth of the memory, and so do a ladder with a pool of workers and a
+process with a network player. Training runs and single processes do not get there:
 
 - searches without a network are **44x to 54x faster** (and a little more since that was
   measured), random games **39x to 41x**, linear-Q snapshot games **15x to 16x**, and
@@ -19,9 +19,11 @@ The memory of any other process does not get there:
   adds little to that now;
 - a game in progress takes **24x to 44x less memory** between two moves, and 2.1x less
   while it is played. A process with 1,000 games takes 61 MB instead of 366 MB;
-- a process with a network player needs **10x less memory**, because it does not load
-  torch any more; any other process **1.9x to 2.5x less**, and a pool of 12 workers
-  **3.0x to 5.1x less**.
+- a ladder with 12 workers takes **10x less memory**, 70 to 87 MB in total, and **50x less**
+  with network players. Training runs that play games take **7x less**;
+- a process on its own takes **3.4x to 4.7x less**, 39 MB, and **13x less** with a network
+  player, because it does not load torch any more. [A tenth is out of
+  reach](#what-is-left-on-the-way-to-10x) without a network: Python alone takes 9 to 11 MB.
 
 The changes before the compiled engine (#129) made games 1.6x to 2.8x faster, the
 compiled engine and the smaller savings with it another 1.2x to 2.1x, and games on
@@ -42,7 +44,7 @@ cores in WSL, Python 3.12.3):
   [phase 5](flat-state-plan.md#phase-5-result) and
   [phase 6](flat-state-plan.md#phase-6-result), and for
   [network players](flat-state-plan.md#network-players) after that. The numbers at the top
-  include all of it, except for pools.
+  include all of it, and so do the tables for memory and for pools.
 
 Six processes ran at a time, each on a physical core of its own, with the
 versions mixed. Short games are medians of three runs. Single runs were within
@@ -64,21 +66,23 @@ about 10% of the ratios shown.
 | ISMCTS50 v2, arm A3 (#121) v snapshot | 10 | | 12.5 s | 6.4 s | | 1.9x |
 | guided ISMCTS50 (#122) v snapshot | 30 | 17.1 s | 8.8 s | 7.3 s | **2.4x** | 1.2x |
 
-Peak memory (RSS) of one process that loads everything itself:
+Peak memory (RSS) of one process that loads everything itself: the original, 15deea6
+(`main` before the last savings), and now:
 
-| Players | Original | Before | Now | Smaller than original |
+| Players | Original | 15deea6 | Now | Smaller than original |
 | --- | --- | --- | --- | --- |
-| random or snapshot | 136 MB | 56 MB | 61 MB | **2.2x** |
-| ISMCTS10 | 143 MB | 56 MB | 63 MB | **2.3x** |
-| ISMCTS50 | 179 MB | 63 MB | 72 MB | **2.5x** |
-| ISMCTS50, heuristic sub-decisions | 181 MB | 64 MB | 71 MB | **2.5x** |
-| ISMCTS50 v2, arms A2 and A3 | | 59 MB | 66 MB | |
-| network or guided search | 748 MB | 670 MB | 675 MB | **1.1x** |
+| random or snapshot | 134 MB | 71 MB | 40 MB | **3.4x** |
+| ISMCTS10 | 144 MB | 69 MB | 39 MB | **3.7x** |
+| ISMCTS50 | 179 MB | 71 MB | 39 MB | **4.6x** |
+| ISMCTS50, heuristic sub-decisions | 182 MB | 72 MB | 39 MB | **4.7x** |
+| ISMCTS50 v2, arms A1, A2 and A3 | | 73 MB | 39 MB | |
+| network | 733 MB | 74 MB | 55 MB | **13x** |
+| guided ISMCTS50 | 748 MB | 75 MB | 56 MB | **13x** |
 
-The compiled engine needs 5 to 9 MB more per process than the Python one did
-before it: that is its machine code. Forked workers share it, so a
-[pool](#a-pool-of-workers) does not grow. Network players spend nearly all of
-their memory on torch, which they [no longer load](#the-compiled-network): 73 to 76 MB now.
+Network players spent nearly all of their memory on torch, which they
+[no longer load](#the-compiled-network). What they need on top of the others is numpy, the
+weights and the features of the cards. Games are as fast as at 15deea6, and those of
+snapshot players 1.5x faster.
 
 Without a build, the same code runs on the Python engine: 1.7x to 3.6x faster
 than the original, and 1.1x to 1.3x faster than before.
@@ -116,18 +120,41 @@ A game takes 12 KB of Python memory between two moves, and 6.5 KB once it has
 waited for two seconds, instead of 285 KB. While it is played it has its objects and its
 block, which is 139 KB.
 
-### A pool of workers
+### Experiments with a pool of workers
 
-A small ladder run with 12 workers, each version alone on the whole machine.
-Memory is the total for all processes; shared pages count once (PSS).
+Small runs with 12 workers, each version alone on the whole machine: the
+original, 15deea6 (`main` before [pools shared more](#what-a-pool-shares)), and now. Memory is
+the highest total for all processes; shared pages count once (PSS). Every version played the
+same games.
 
-| Pool | Time, original | Before | Now | Faster than original | Total memory, original | Before | Now | Smaller than original |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| random and snapshot, 6000 games | 56 s | 28 s | 17 s | **3.4x** | 716 MB | 257 MB | 242 MB | **3.0x** |
-| ISMCTS10 and snapshot, 320 games | 239 s | 91 s | 48 s | **4.9x** | 876 MB | 267 MB | 262 MB | **3.3x** |
-| network and snapshot, 3000 games | 58 s | 34 s | 27 s | **2.1x** | 4729 MB | 965 MB | 933 MB | **5.1x** |
+| Run | Memory, original | 15deea6 | Now | Smaller than original | Time, original | 15deea6 | Now |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Ladder, random and snapshot, 6000 games | 719 MB | 323 MB | 70 MB | **10.3x** | 60 s | 5.0 s | 4.9 s |
+| Ladder, ISMCTS10 and snapshot, 320 games | 935 MB | 294 MB | 87 MB | **10.7x** | 539 s | 11.1 s | 11.4 s |
+| Ladder, network and snapshot, 2000 games | 4718 MB | 296 MB | 94 MB | **50x** | 40 s | 4.0 s | 4.5 s |
+| Training, `phase_td` | 700 MB | 345 MB | 100 MB | **7.0x** | 128 s | 15 s | 15 s |
+| Training data, `phase_distill --stages data` | 866 MB | 301 MB | 119 MB | **7.3x** | 524 s | 30 s | 30 s |
 
-A worker has 15 to 23 MB to itself, instead of 51 to 360 MB.
+A worker has 3 to 6 MB to itself, instead of 47 to 360 MB. All of them together share
+34 MB, and 41 MB in a training run, which needs numpy.
+
+### What a pool shares
+
+A forked worker has the memory of its parent, page by page (4 KB), until it writes to a
+page. Python writes to what it only reads: every object has a count of its references. So
+each worker soon had a copy of its own of nearly everything. `game_pool` now prepares the
+parent before it forks:
+
+1. It loads cards, scripts and weights, and plays a few short games. What the engine works
+   out once per card is then there for all workers. No game depends on that.
+2. All that the modules hold is marked as living for ever, which is Python's own way not to count
+   references. The garbage collector leaves it alone too.
+3. Free pieces between these objects are taken, and lists of free objects emptied, so that
+   the objects of a game get pages of their own.
+4. Machine code that only the start needed goes back to the system.
+
+Lua's collector looks at young objects only for the same reason, and each game begins with
+freeing the one before. Without the compiled engine only part of this happens.
 
 ## How to measure
 
@@ -192,7 +219,13 @@ that it left the live game unchanged.
 - **Use `game_pool`.** `learning/pool.py` loads the card database, the scripts,
   the starter decks and (through `preload`) any network once in the parent,
   then forks. Every runner in `learning/` uses it. A new runner should too: a
-  plain `ProcessPoolExecutor` loads everything again in each worker.
+  plain `ProcessPoolExecutor` loads everything again in each worker. Pass
+  `preload=[load_numpy]` (`learning/lazy.py`) if the workers learn.
+- **Do not keep futures that are done.** A future holds its result. Take it out of your
+  table with `futures.pop(future)`, as the runners do.
+- **Import heavy modules where they are used**, not at the top of a module that games
+  need: `from .lazy import np` for numpy, and torch, PettingZoo and gymnasium inside the
+  function. A test checks that a game of random, snapshot or ISMCTS players loads none of them.
 - **Search players that only need the move** can set `early_stop=True` on
   `ISMCTSPolicy`, as the ladder does. The chosen move is the same; the
   recorded visit counts are not, so it stays off by default.
@@ -496,7 +529,7 @@ Two limits remain for any server:
 - the Lua runtime is one per process and not thread-safe, so only one game of a process
   can be played at a time (a registry takes care of that). Use processes for more cores;
 - automatic Lua garbage collection is off (a workaround for lupa 2.8, see
-  `engine/scripting.py`). Garbage is collected when a game is created and 128 KB
+  `engine/scripting.py`). Garbage is collected when a game is created and 16 KB
   of it are there. A server that goes for hours without creating one should call
   `get_registry().full_gc()` now and then (under 1 ms).
 
@@ -518,6 +551,9 @@ Two limits remain for any server:
 | A guided search asks for the positions of several root actions at once | `learning/guided.py` |
 | Batched games are greenlets, and play while the GPU works | `learning/batching.py`, `learning/network.py` |
 | Deck files are read without pandas; workers are forked from one loaded parent | `simulation/decks.py`, `learning/pool.py` |
+| Workers go on sharing what the parent loaded ([how](#what-a-pool-shares)) | `engine/memory.py`, `engine/_native.pyx`, `learning/pool.py` |
+| Games without a network that is trained load no numpy, gymnasium or PettingZoo; numpy's one product comes straight from its library | `learning/scores.py`, `learning/lazy.py`, `envs/pettingzoo.py` (`GameEnv`) |
+| A card becomes an object when somebody asks for it; the other 4,000 stay packed, and so do the texts of the scripts | `engine/cards.py` (`PackedCards`), `engine/scripting.py` |
 | Permanents use slots; environment spaces are built only when read | `engine/state.py`, `envs/pettingzoo.py` |
 | A script that offers a single kind of target is asked on the real game, up to that offer; only the rest still run on a copy (1,600 copies became 72 in 80 random games) | `engine/rules.py` (`declare_targets`), `engine/abilities.py` (`ChoiceProbe`) |
 | A search steps its copies without PettingZoo's bookkeeping | `envs/pettingzoo.py` (`advance`) |
@@ -561,10 +597,14 @@ Every kind of game is there. What remains:
   format for new records.
 - **The interface** (`engine/ui.py`) plays on objects, because it calls `Game.apply`
   itself. It waits for a human most of the time.
-- **Memory.** Python with numpy and the card database takes about 50 MB before
-  the first game, so a tenth of the original 136 MB is out of reach for one
-  process. Many games per process and forked workers share it: a game that waits adds
-  6.5 to 12 KB, a worker 15 to 23 MB.
+- **Memory of one process.** A tenth of the original would be 13 to 18 MB. Python alone
+  takes 9 to 11 MB, and the engine with its cards and scripts most of the other 30 MB, so
+  this is out of reach. Many games per process and forked workers share it: a game that waits adds
+  6.5 to 12 KB, a worker 3 to 6 MB. So run one experiment with many workers, not many
+  experiments with one.
+- **Memory of training runs** that play games. With 12 workers a tenth would be 70 to 87 MB.
+  The workers share 41 MB, and each needs 4 to 6 MB for the weights and games that it
+  learns from.
 - **torch.** A process that trains, or that uses batching itself, still loads it, and it is
   nearly all of its memory. Games with the compiled network do not.
 - **Fewer simulated decisions**, with shorter rollouts or a leaf evaluator. That

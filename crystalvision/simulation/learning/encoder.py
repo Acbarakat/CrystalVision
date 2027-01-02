@@ -51,7 +51,6 @@ can be read like the dict.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import zlib
@@ -60,8 +59,9 @@ from functools import lru_cache
 from operator import attrgetter
 from typing import TYPE_CHECKING
 
-import numpy as np
+from .lazy import np
 
+from ..engine.sha import sha256
 from ..engine.abilities import ActivateAbility, has_keyword
 from ..engine.actions import Attack, Block, EndTurn, Pass, PlayCard
 from ..engine.flat.arrays import floats, pointer, shorts, signs
@@ -288,7 +288,7 @@ def spec() -> dict:
 
 def spec_hash() -> str:
     raw = json.dumps(spec(), sort_keys=True, ensure_ascii=False).encode()
-    return hashlib.sha256(raw).hexdigest()
+    return sha256(raw).hexdigest()
 
 
 # ----------------------------------------------------------------------

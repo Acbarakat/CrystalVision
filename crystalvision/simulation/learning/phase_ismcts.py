@@ -55,7 +55,7 @@ from collections import Counter
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from . import extended as ext
 from . import ismcts
@@ -65,6 +65,7 @@ from . import phase_td as td
 from .harness import sub_decisions_record, wilson
 from .policies import RandomPolicy
 from .pool import game_pool
+from .scores import vector
 
 TRACK = "separate_ismcts"
 ALGORITHM = "so_ismcts"
@@ -155,7 +156,7 @@ _WORKER: dict = {}
 
 
 def _init_worker(snapshot_w, settings) -> None:
-    _WORKER["snapshot_w"] = np.asarray(snapshot_w, dtype=np.float64)
+    _WORKER["snapshot_w"] = vector(snapshot_w)
     _WORKER["settings"] = dict(settings)
 
 
@@ -392,7 +393,7 @@ def run_frozen(args, init_w, snapshot_w) -> None:
                         )
                     ] = path
         for fut in as_completed(futures):
-            path = futures[fut]
+            path = futures.pop(fut)
             path.write_text(json.dumps(fut.result(), indent=1))
             print(f"frozen {path.name} done", flush=True)
 
@@ -499,7 +500,7 @@ def run_ismcts(args, snapshot_w) -> None:
     ) as pool:
         futures = {pool.submit(play_ismcts_game, t): t for t in todo}
         for count, fut in enumerate(as_completed(futures), start=1):
-            task = futures[fut]
+            task = futures.pop(fut)
             _append(games_path(args.out, task["condition"], task["seed"]), fut.result())
             if count % 25 == 0 or count == total:
                 rate = count / max(1e-9, time.perf_counter() - start) * 3600
@@ -772,7 +773,7 @@ def analyze(args, snapshot_w) -> dict:
                 for res in missing
             }
             for fut in as_completed(futures):
-                subsets[futures[fut]] = fut.result()
+                subsets[futures.pop(fut)] = fut.result()
         subset_path.write_text(json.dumps(subsets, indent=1, sort_keys=True))
     by_cell = {}
     for res in baselines:
@@ -1041,8 +1042,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     check_settings(_settings(args))
     args.out.mkdir(parents=True, exist_ok=True)
-    init_w, init_provenance = p1.load_phase0_init(args.init, "weights_avg")
-    snapshot_w, snapshot_provenance = g.load_snapshot(
+    init_w, init_provenance = p1.read_phase0_init(args.init, "weights_avg")
+    snapshot_w, snapshot_provenance = g.load_weights(
         args.snapshot, "weights_avg", arm=g.SNAPSHOT_ARM
     )
     args.commit = g._git_commit()

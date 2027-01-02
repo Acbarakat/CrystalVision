@@ -43,7 +43,7 @@ import time
 from argparse import ArgumentParser
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from . import extended as ext
 from . import ismcts_v2 as v2

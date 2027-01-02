@@ -33,7 +33,6 @@ touches a held-out game.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import platform
@@ -46,6 +45,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..engine.sha import sha256
 from . import distill as d
 from . import phase2g as g
 from . import phase_distill as pd
@@ -129,7 +129,7 @@ def network_path(out: Path, seed: int) -> Path:
 
 
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return sha256(Path(path).read_bytes()).hexdigest()
 
 
 def install_net0(out: Path, net0_dir: Path | None) -> None:
@@ -268,7 +268,7 @@ def run_encode(args) -> dict:
         raw = pd.data_path(args.out, block).read_bytes()
         sources[f"b{block}"] = {
             "file": pd.data_path(args.out, block).name,
-            "sha256": hashlib.sha256(raw).hexdigest(),
+            "sha256": sha256(raw).hexdigest(),
             "games": sum(1 for r in records if r["block"] == block),
             "dagger": block_plan(block)["dagger"],
             "expert_seed": block_plan(block)["expert_seed"],

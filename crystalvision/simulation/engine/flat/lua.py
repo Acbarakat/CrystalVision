@@ -25,6 +25,7 @@ Expressions::
 from __future__ import annotations
 
 import re
+from sys import intern
 from typing import Any
 
 TOKEN = re.compile(
@@ -64,8 +65,8 @@ def tokens(source: str) -> list[tuple[str, str, int]]:
     while position < len(source):
         match = TOKEN.match(source, position)
         if match is None:
-            raise NotRead(f"line {line}: {source[position:position + 20]!r}")
-        kind, text = match.lastgroup, match[0]
+            raise NotRead(f"line {line}: {source[position : position + 20]!r}")
+        kind, text = match.lastgroup, intern(match[0])
         if kind != "space":
             if kind == "symbol" or text in KEYWORDS:
                 kind = text

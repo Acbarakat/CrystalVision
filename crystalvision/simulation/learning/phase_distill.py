@@ -45,7 +45,6 @@ Stages (``--stages``, default all, in this order; each one resumes):
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -60,6 +59,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..engine.sha import sha256
 from . import distill as d
 from . import extended as ext
 from . import ismcts
@@ -133,7 +133,7 @@ def _run_tasks(tasks, fn, path_for, workers, snapshot_w, label, extra=None):
         futures = {pool.submit(fn, task): task for task in todo}
         for count, future in enumerate(as_completed(futures), 1):
             record = future.result()
-            d.append_jsonl(path_for(futures[future]), record)
+            d.append_jsonl(path_for(futures.pop(future)), record)
             elapsed = time.perf_counter() - start
             if count == len(todo) or elapsed - last >= 60:
                 last = elapsed
@@ -257,7 +257,7 @@ def run_encode(args) -> dict:
         raw = data_path(args.out, block).read_bytes()
         sources[f"b{block}"] = {
             "file": data_path(args.out, block).name,
-            "sha256": hashlib.sha256(raw).hexdigest(),
+            "sha256": sha256(raw).hexdigest(),
             "games": sum(1 for r in records if r["block"] == block),
         }
     manifest = d.save_dataset(

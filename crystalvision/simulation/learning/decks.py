@@ -27,12 +27,8 @@ ELEMENTS = ("Fire", "Ice", "Wind", "Earth", "Lightning", "Water")
 @lru_cache(maxsize=4)
 def _opus1_cards(database) -> tuple[Card, ...]:
     # One pass over every card; the random decks of each game ask for it.
-    return tuple(
-        sorted(
-            (card for card in database if card.code.startswith(OPUS_PREFIX)),
-            key=lambda card: card.code,
-        )
-    )
+    codes = sorted(code for code in database.cards if code.startswith(OPUS_PREFIX))
+    return tuple([database.get(code) for code in codes])
 
 
 def opus1_pool(database=None) -> list[Card]:

@@ -28,14 +28,13 @@ from __future__ import annotations
 import json
 import os
 import random
-import subprocess
 import time
 import traceback
 from argparse import ArgumentParser, BooleanOptionalAction
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import load_numpy, np
 
 from .decks import random_mono_deck, random_opus1_deck, starter_decks
 from .features import FEATURE_NAMES
@@ -72,7 +71,7 @@ def _patch_overflow_details():
 
     from ..envs import pettingzoo as pz
 
-    original = pz.FFTCGAECEnv._decision_actions
+    original = pz.GameEnv._decision_actions
     if getattr(original, "_extended", False):
         return
 
@@ -98,7 +97,7 @@ def _patch_overflow_details():
             ) from error
 
     wrapped._extended = True
-    pz.FFTCGAECEnv._decision_actions = wrapped
+    pz.GameEnv._decision_actions = wrapped
 
 
 def _setup():
@@ -106,7 +105,9 @@ def _setup():
     _patch_overflow_details()
     if _STARTERS is None:
         from ..engine.cards import load_card_database
+        from ..engine.memory import forget_start
 
+        forget_start()  # the code that imports ran
         _DATABASE = load_card_database()
         _STARTERS = starter_decks(_DATABASE)
 
@@ -313,6 +314,8 @@ def _rng_state_from_json(data) -> tuple:
 
 def _git_commit() -> dict:
     """Commit of the code that ran, and whether tracked files differed."""
+    import subprocess
+
     here = Path(__file__).parent
     try:
         commit = subprocess.run(
@@ -802,7 +805,7 @@ def main(argv=None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     opp_seeds = tuple(range(args.opponent_seeds))
     results = []
-    with game_pool(args.workers) as pool:
+    with game_pool(args.workers, preload=[load_numpy]) as pool:
         futures = {
             pool.submit(
                 job,
@@ -829,7 +832,7 @@ def main(argv=None) -> int:
             if not (args.resume and (args.out / f"{cond}-seed{seed}.json").exists())
         }
         for future in as_completed(futures):
-            cond, seed = futures[future]
+            cond, seed = futures.pop(future)
             try:
                 res = future.result()
             except Exception as error:  # noqa: BLE001 - keep the other jobs

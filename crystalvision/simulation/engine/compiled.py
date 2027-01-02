@@ -23,15 +23,14 @@ a C compiler; running does not.
 
 from __future__ import annotations
 
-import hashlib
-import importlib.abc
 import importlib.machinery
 import importlib.util
 import os
 import platform
 import sys
-import sysconfig
 from pathlib import Path
+
+from .sha import sha256
 
 ENGINE_DIR = Path(__file__).resolve().parent
 #: ``crystalvision/simulation``: module names below are relative to it
@@ -94,7 +93,13 @@ DIRECTIVES = {
     # None where a card should be is an exception, as in Python, not a crash.
     "nonecheck": True,
 }
-C_FLAGS = ("-O2", "-fno-strict-aliasing", "-w")
+C_FLAGS = (
+    *("-O2", "-fno-strict-aliasing", "-w"),
+    # No reference counts for constants, so that forked processes share their pages
+    "-DCYTHON_IMMORTAL_CONSTANTS=1",
+    # (Cython calls that number by the name it got in Python 3.14)
+    "-D_Py_IMMORTAL_INITIAL_REFCNT=_Py_IMMORTAL_REFCNT",
+)
 #: More of them for single modules, which ``--tune`` then leaves as they are
 MODULE_FLAGS = {
     "learning._forward": (
@@ -103,7 +108,7 @@ MODULE_FLAGS = {
         *("-ffp-contract=off", "-fno-math-errno"),
     )
 }
-_SUFFIX = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
+_SUFFIX = importlib.machinery.EXTENSION_SUFFIXES[0]
 
 
 def _path(name: str, suffix: str) -> Path:
@@ -122,7 +127,7 @@ def source_files() -> list[Path]:
 def digest() -> str:
     """Identifies a build: sources, options and the Python it is for."""
     flags = C_FLAGS, sorted(MODULE_FLAGS.items())
-    sha = hashlib.sha256(
+    sha = sha256(
         repr((BUILD_VERSION, sorted(DIRECTIVES.items()), flags, _SUFFIX)).encode()
     )
     for path in source_files():
@@ -164,8 +169,9 @@ class _CompiledLoader(importlib.machinery.ExtensionFileLoader):
         super().exec_module(module)
 
 
-class _CompiledFinder(importlib.abc.MetaPathFinder):
-    """Finds the engine's compiled modules instead of their sources."""
+class _CompiledFinder:
+    """Finds the engine's compiled modules instead of their sources (an
+    ``importlib.abc.MetaPathFinder``, a module that costs 3 MB)."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory

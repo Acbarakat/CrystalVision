@@ -11,7 +11,6 @@ paired schedule (game seed, decks, first player, policy seeds)::
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -19,6 +18,7 @@ import time
 from argparse import ArgumentParser
 from pathlib import Path
 
+from ..engine.sha import sha256
 from . import extended as ext
 from . import phase2g as g
 from .harness import wilson
@@ -68,7 +68,7 @@ def play_cell(task: dict) -> dict:
     policy, condition, arm = task["policy"], task["condition"], task["arm"]
     snapshot = None
     if policy == "snapshot":
-        snapshot, _ = g.load_snapshot(SNAPSHOT, "weights_avg", arm=g.SNAPSHOT_ARM)
+        snapshot, _ = g.load_weights(SNAPSHOT, "weights_avg", arm=g.SNAPSHOT_ARM)
     spec_key = ARMS[arm]
     games = []
     for index in range(task["start"], task["stop"]):
@@ -145,7 +145,7 @@ def run(
                 )
     raw = {
         "protocol": PROTOCOL,
-        "protocol_doc_sha256": hashlib.sha256(
+        "protocol_doc_sha256": sha256(
             (
                 Path(__file__).parents[3] / "docs" / "phase-subdecisions-protocol.md"
             ).read_bytes()

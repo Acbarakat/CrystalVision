@@ -33,7 +33,7 @@ from argparse import ArgumentParser, BooleanOptionalAction
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from . import extended as ext
 from . import phase1 as p1
@@ -757,7 +757,7 @@ def main(argv=None) -> int:
                                 )
                             ] = (name, cond, arm, train_opp, algorithm, seed)
         for fut in as_completed(futures):
-            name, cond, arm, train_opp, algorithm, seed = futures[fut]
+            name, cond, arm, train_opp, algorithm, seed = futures.pop(fut)
             try:
                 res = fut.result()
             except Exception as error:  # noqa: BLE001

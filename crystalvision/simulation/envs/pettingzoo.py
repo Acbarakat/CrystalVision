@@ -53,12 +53,6 @@ from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from typing import Sequence
 
-import gymnasium
-import numpy as np
-from gymnasium import spaces
-from pettingzoo import AECEnv
-from pettingzoo.utils.agent_selector import AgentSelector
-
 import random
 from dataclasses import dataclass
 
@@ -333,7 +327,7 @@ class SeededSelectors:
         return heuristics.SeatPayments(agents)
 
 
-_PHASES = tuple(Phase)
+INFO_SET_PHASES = tuple(Phase)
 INFO_SET_FEATURES = (
     "my_hand",
     "my_hand_forwards",
@@ -367,7 +361,7 @@ INFO_SET_FEATURES = (
     "went_first",
     "stack_size",
     "in_attack_step",
-    *(f"phase_{phase.value}" for phase in _PHASES),
+    *(f"phase_{phase.value}" for phase in INFO_SET_PHASES),
 )
 INFO_SET_SIZE = len(INFO_SET_FEATURES)
 
@@ -394,66 +388,6 @@ def opponent_hand_known(game: Game, seat: int, reveal_mode: str) -> list[Card]:
         known = hand.known_to(seat) if hasattr(hand, "known_to") else frozenset()
         return [card for card in hand if id(card) in known]
     return []
-
-
-def info_set_observation(
-    game: Game, seat: int, reveal_mode: str = DEFAULT_REVEAL_MODE
-) -> np.ndarray:
-    """Information-set features for ``seat`` (names: ``INFO_SET_FEATURES``).
-
-    A pure function of the game state: it reads only the seat's own hand,
-    public zones and counts, and the opponent hand knowledge allowed by
-    ``reveal_mode``. It never reads deck order or unseen opponent cards.
-    """
-    state = game.state
-    mine = state.players[seat]
-    theirs = state.players[1 - seat]
-    hand = list(mine.hand)
-    known = opponent_hand_known(game, seat, reveal_mode)
-
-    def count(cards, card_type):
-        return float(sum(1 for card in cards if card.card_type == card_type))
-
-    def power(player):
-        return float(sum(game.power_of(forward) for forward in player.forwards))
-
-    phase = [float(state.phase is value) for value in _PHASES]
-    values = [
-        float(len(hand)),
-        count(hand, "Forward"),
-        count(hand, "Backup"),
-        count(hand, "Summon"),
-        count(hand, "Monster"),
-        float(np.mean([card.cost for card in hand])) if hand else 0.0,
-        float(len(mine.deck)),
-        float(mine.damage),
-        float(len(mine.break_zone)),
-        float(len(mine.forwards)),
-        float(len(mine.active_forwards())),
-        power(mine),
-        float(len(mine.backups)),
-        float(len(mine.active_backups())),
-        float(len(mine.monsters)),
-        float(len(theirs.hand)),
-        float(len(known)),
-        count(known, "Forward"),
-        float(len(theirs.deck)),
-        float(theirs.damage),
-        float(len(theirs.break_zone)),
-        float(len(theirs.forwards)),
-        float(len(theirs.active_forwards())),
-        power(theirs),
-        float(len(theirs.backups)),
-        float(len(theirs.active_backups())),
-        float(len(theirs.monsters)),
-        float(state.turn),
-        float(state.turn_player == seat),
-        float(first_player_of(game) == seat),
-        float(len(state.stack)),
-        float(state.step is not None),
-        *phase,
-    ]
-    return np.asarray(values, dtype=np.float32)
 
 
 def _seat(value, label: str) -> int:
@@ -531,15 +465,10 @@ def _shared_names(names: tuple[str, ...]) -> tuple[str, ...]:
     return names
 
 
-class FFTCGAECEnv(AECEnv):
-    """Two-player FFTCG environment for PettingZoo's AEC API."""
-
-    metadata = {
-        "render_modes": ["human", "rgb_array"],
-        "name": "fftcg_v0",
-        "is_parallelizable": False,
-        "render_fps": 2,
-    }
+class GameEnv:
+    """A two-player FFTCG game to play action by action, as learning code, searches and
+    servers do. ``FFTCGAECEnv`` (``aec.py``) adds what PettingZoo's AEC API asks for on
+    top of that. Here it would cost every process 13 MB for PettingZoo and Gymnasium."""
 
     #: False: nobody reads what a policy thinks of a move (``last_q``), so it need
     #: not value the only legal one (``learning/harness.py`` without a logger).
@@ -563,7 +492,6 @@ class FFTCGAECEnv(AECEnv):
         payment_agent=None,
         mulligan_agent=None,
     ) -> None:
-        super().__init__()
         if action_mode not in ACTION_MODES:
             raise ValueError(f"action_mode must be one of {ACTION_MODES}")
         if observation not in OBSERVATION_TYPES:
@@ -616,14 +544,9 @@ class FFTCGAECEnv(AECEnv):
 
         self.possible_agents = list(PLAYERS)
         self.agents = list(PLAYERS)
-        # Built on first use: self-play and search never read them.
-        self._action_spaces: dict | None = None
-        self._observation_spaces: dict | None = None
-
         self._game: Game | None = None
         self._choices: list | None = []
-        self._agent_selector = AgentSelector(self.agents)
-        self.agent_selection = self._agent_selector.reset()
+        self.agent_selection = self.agents[0]
         self.rewards = {agent: 0 for agent in self.agents}
         self._cumulative_rewards = {agent: 0 for agent in self.agents}
         self.terminations = {agent: False for agent in self.agents}
@@ -774,7 +697,7 @@ class FFTCGAECEnv(AECEnv):
         game, actions = self.game, self._actions
         return {**self.__dict__, "_choices": actions, "_game": game}
 
-    def clone_for(self, memo: dict) -> FFTCGAECEnv:
+    def clone_for(self, memo: dict) -> GameEnv:
         """The same for ``clone``."""
         if self._game is not None and not self.over:
             self._actions  # pylint: disable=pointless-statement
@@ -845,84 +768,6 @@ class FFTCGAECEnv(AECEnv):
 
     # ------------------------------------------------------------------
     @property
-    def action_spaces(self) -> dict:
-        """Action space of every agent."""
-        if self._action_spaces is None:
-            self._action_spaces = {
-                agent: spaces.Discrete(MAX_ACTIONS) for agent in self.possible_agents
-            }
-        return self._action_spaces
-
-    @action_spaces.setter
-    def action_spaces(self, value: dict) -> None:
-        self._action_spaces = value
-
-    @property
-    def observation_spaces(self) -> dict:
-        """Observation space of every agent."""
-        if self._observation_spaces is None:
-            size = INFO_SET_SIZE if self.observation_type == "info_set" else OBS_SIZE
-            self._observation_spaces = {
-                agent: spaces.Dict(
-                    {
-                        "observation": spaces.Box(
-                            low=-1e6, high=1e6, shape=(size,), dtype=np.float32
-                        ),
-                        "action_mask": spaces.Box(
-                            low=0, high=1, shape=(MAX_ACTIONS,), dtype=np.int8
-                        ),
-                    }
-                )
-                for agent in self.possible_agents
-            }
-        return self._observation_spaces
-
-    @observation_spaces.setter
-    def observation_spaces(self, value: dict) -> None:
-        self._observation_spaces = value
-
-    def observation_space(self, agent):
-        return self.observation_spaces[agent]
-
-    def action_space(self, agent):
-        return self.action_spaces[agent]
-
-    def observe(self, agent):
-        assert self.game is not None
-        state = self.game.state
-        me = self.possible_agents.index(agent)
-        mine = state.players[me]
-        theirs = state.players[1 - me]
-
-        mask = np.zeros(MAX_ACTIONS, dtype=np.int8)
-        if agent == self.agent_selection:
-            mask[: len(self._actions)] = 1
-
-        if self.observation_type == "info_set":
-            observation = info_set_observation(self.game, me, self.reveal_modes[me])
-            return {"observation": observation, "action_mask": mask}
-
-        observation = np.array(
-            [
-                float(len(mine.hand)),
-                float(len(mine.deck)),
-                float(mine.damage),
-                float(len(mine.forwards)),
-                float(len(mine.backups)),
-                float(sum(self.game.power_of(forward) for forward in mine.forwards)),
-                float(len(theirs.hand)),
-                float(len(theirs.deck)),
-                float(theirs.damage),
-                float(len(theirs.forwards)),
-                float(len(theirs.backups)),
-                float(sum(self.game.power_of(forward) for forward in theirs.forwards)),
-            ],
-            dtype=np.float32,
-        )
-
-        return {"observation": observation, "action_mask": mask}
-
-    @property
     def legal_actions(self) -> list:
         """The actions behind the current action mask, in index order."""
         return list(self._actions)
@@ -970,8 +815,6 @@ class FFTCGAECEnv(AECEnv):
         self.truncations = {agent: False for agent in self.agents}
         self.infos = {agent: {} for agent in self.agents}
 
-        self._agent_selector = AgentSelector(self.agents)
-        self._agent_selector.reset()
         self.agent_selection = self.possible_agents[self.game.decision_player]
         self._actions = self._decision_actions()
 
@@ -1004,12 +847,11 @@ class FFTCGAECEnv(AECEnv):
             self.terminations,
             self.truncations,
             self.infos,
-            self._agent_selector,
         ):
             replaced[id(shared)] = shared
         return replaced
 
-    def copy_to_simulate(self) -> FFTCGAECEnv:
+    def copy_to_simulate(self) -> GameEnv:
         """A copy after :meth:`simulate`, for a search. It has to come to its end before
         anybody plays on here. If this game is played on its block, that is all that is
         copied: the copy gets objects when it needs them."""
@@ -1037,7 +879,7 @@ class FFTCGAECEnv(AECEnv):
         """Whether this copy (:meth:`copy_to_simulate`) can :meth:`start_again`."""
         return self._block_play is not None and self._block_play.has_no_objects()
 
-    def start_again(self, env: FFTCGAECEnv) -> bool:
+    def start_again(self, env: GameEnv) -> bool:
         """Be a new copy of ``env``, as ``env.copy_to_simulate()`` made this one, for a
         tenth of the time. False if that cannot be."""
         player, like = self._block_play, env._block_play
@@ -1192,7 +1034,7 @@ class FFTCGAECEnv(AECEnv):
             self.terminations[self.agent_selection]
             or self.truncations[self.agent_selection]
         ):
-            return self._was_dead_step(action)
+            raise ValueError("the game is over")
 
         applied = self.advance(action)
         if applied:
@@ -1207,7 +1049,8 @@ class FFTCGAECEnv(AECEnv):
                 self.terminations = {agent: True for agent in self.agents}
             else:
                 self.agent_selection = self.possible_agents[self.decision_player]
-        self._accumulate_rewards()
+        for agent, reward in self.rewards.items():
+            self._cumulative_rewards[agent] += reward
 
         if applied and self.render_mode == "human":
             self.render()
@@ -1323,6 +1166,8 @@ class FFTCGAECEnv(AECEnv):
     # ------------------------------------------------------------------
     def render(self):
         if self.render_mode is None:
+            import gymnasium
+
             gymnasium.logger.warn(
                 "You are calling render() without specifying any render mode."
             )
@@ -1351,22 +1196,13 @@ class FFTCGAECEnv(AECEnv):
             self.renderer = None
 
 
-def env(
-    decks: Sequence[Sequence[Card]],
-    render_mode: str | None = None,
-    seed: int | None = None,
-    rules: GameRules | None = None,
-    reveal_all: bool | Iterable | Mapping = False,
-    viewer: int | str | None = None,
-    **options,
-) -> FFTCGAECEnv:
-    """Build the env; ``options`` are the keyword-only harness options."""
-    return FFTCGAECEnv(
-        decks,
-        render_mode=render_mode,
-        seed=seed,
-        rules=rules,
-        reveal_all=reveal_all,
-        viewer=viewer,
-        **options,
-    )
+#: What needs PettingZoo, Gymnasium or NumPy is loaded when somebody asks for it.
+_IN_AEC = frozenset(("FFTCGAECEnv", "env", "info_set_observation"))
+
+
+def __getattr__(name: str):
+    if name in _IN_AEC:
+        from . import aec
+
+        return getattr(aec, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

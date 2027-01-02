@@ -42,7 +42,6 @@ Stage 1 task and its record are unchanged:
 from __future__ import annotations
 
 import gzip
-import hashlib
 import json
 import os
 import resource
@@ -159,10 +158,12 @@ def tasks_for(
 # Generation
 # ----------------------------------------------------------------------
 def make_env(task: dict, decks, pair):
-    from ..envs.pettingzoo import FFTCGAECEnv, SeededSelectors
+    from ..engine.memory import free_finished_games
+    from ..envs.pettingzoo import GameEnv, SeededSelectors
 
+    free_finished_games()
     seed = task["game_seed"]
-    env = FFTCGAECEnv(
+    env = GameEnv(
         [decks[pair[0]], decks[pair[1]]],
         seed=seed,
         reveal_all={0: "forget", 1: "forget"},
@@ -538,6 +539,8 @@ def save_dataset(data: dict, path, meta: dict | None = None) -> dict:
     path = Path(path).with_suffix(".npz")
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, **data)
+    import hashlib  # much data: OpenSSL is faster than engine/sha.py
+
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     manifest = {
         "format": DATASET_FORMAT,
@@ -558,6 +561,8 @@ def save_dataset(data: dict, path, meta: dict | None = None) -> dict:
 def load_dataset(path) -> tuple[dict, dict]:
     path = Path(path).with_suffix(".npz")
     manifest = json.loads(path.with_suffix(".manifest.json").read_text())
+    import hashlib
+
     if hashlib.sha256(path.read_bytes()).hexdigest() != manifest["sha256"]:
         raise ValueError(f"{path} does not match its manifest sha256")
     if manifest["encoder"]["spec_sha256"] != enc.spec_hash():

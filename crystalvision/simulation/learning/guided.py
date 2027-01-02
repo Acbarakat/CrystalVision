@@ -38,7 +38,7 @@ import math
 import random
 import time
 
-import numpy as np
+from .lazy import np
 
 from . import encoder as enc
 from ..engine.clone import summary
@@ -87,9 +87,9 @@ def _fastest_softmax():
         from ._forward import softmax
     except ImportError:  # the Python engine, or a CPU that it is not made for
         return _softmax
-    rng = np.random.default_rng(128)
+    rng = random.Random(128)
     for n in range(1, 129):
-        logits = (0.1 * n * rng.standard_normal(n)).astype(np.float32)
+        logits = np.array([0.1 * n * rng.gauss() for _ in range(n)], np.float32)
         if softmax(logits) != _softmax(logits):
             return _softmax
     return softmax

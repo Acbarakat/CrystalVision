@@ -31,9 +31,9 @@ import math
 import random
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
-from .features import FEATURE_NAMES, FEATURE_SIZE, decision_features
+from .features import FEATURE_NAMES, FEATURE_SIZE, decision_features, feature_rows
 
 
 def best_indices(values: list[float]) -> list[int]:
@@ -100,6 +100,9 @@ class LinearQAgent:
         self._episode: list[np.ndarray] = []
         self.last_features: np.ndarray | None = None
         self.last_q: float | None = None
+
+    #: ``decision_features`` without numpy
+    rows = staticmethod(feature_rows)
 
     # ------------------------------------------------------------------
     def decision_features(self, env, seat: int) -> np.ndarray:

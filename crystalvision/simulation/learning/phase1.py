@@ -32,13 +32,13 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import time
 from argparse import ArgumentParser
+from array import array
 from concurrent.futures import as_completed
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
 
 from ..envs.pettingzoo import opponent_hand_known
 from . import extended as ext
@@ -49,6 +49,7 @@ from .phase1_features import (
     ATTACK_ACTIONS,
     PHASE1_FEATURE_SIZE,
     decision_phis,
+    phi_rows,
     phase1_feature_names,
 )
 from .policies import RandomPolicy
@@ -131,6 +132,7 @@ class Phase1LinearQAgent(CardTrackingMixin, LinearQAgent):
     """
 
     name = "linear_q_phase1"
+    rows = staticmethod(phi_rows)
 
     @classmethod
     def feature_names(cls) -> tuple[str, ...]:
@@ -155,8 +157,9 @@ def _json_default(o):
     raise TypeError(f"not JSON serializable: {type(o).__name__}")
 
 
-def load_phase0_init(path, vector: str = "weights_avg"):
-    """``(21 weights, provenance)`` from a Phase 0 weights or result JSON.
+def read_phase0_init(path, vector: str = "weights_avg"):
+    """``(21 weights, provenance)`` from a Phase 0 weights or result JSON, the weights
+    as an ``array.array``.
 
     ``vector`` is ``"weights_avg"`` (the evaluated EMA) or ``"weights"``
     (raw ``w``). A file without the requested vector is an error rather
@@ -173,10 +176,16 @@ def load_phase0_init(path, vector: str = "weights_avg"):
             f"{path} has no {vector!r}; pass --init-vector weights to start "
             "from its raw w"
         )
-    weights = np.array([named[n] for n in FEATURE_NAMES], dtype=np.float64)
+    weights = array("d", [named[n] for n in FEATURE_NAMES])
     provenance = {"path": str(path), "vector": vector}
     provenance.update({k: data[k] for k in _PROVENANCE_KEYS if k in data})
     return weights, provenance
+
+
+def load_phase0_init(path, vector: str = "weights_avg"):
+    """:func:`read_phase0_init` with the weights as a numpy array, for learners."""
+    weights, provenance = read_phase0_init(path, vector)
+    return np.array(weights), provenance
 
 
 def make_learner(arm, seed, phase0_w, args):
@@ -555,6 +564,7 @@ def job(condition, arm, seed, phase0_w, args_dict):
 
 def _git_commit() -> str | None:
     """HEAD, with ``-dirty`` when tracked files have uncommitted changes."""
+    import subprocess
 
     def git(*cmd):
         return subprocess.run(
@@ -651,7 +661,7 @@ def main(argv=None) -> int:
             )
         }
         for fut in as_completed(futures):
-            cond, arm, seed = futures[fut]
+            cond, arm, seed = futures.pop(fut)
             try:
                 res = fut.result()
             except Exception as error:  # noqa: BLE001

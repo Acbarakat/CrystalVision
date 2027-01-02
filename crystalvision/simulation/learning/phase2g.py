@@ -22,17 +22,22 @@ snapshot (primary) and against random (secondary).
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import math
 import os
+import random
 import time
+from array import array
 from argparse import ArgumentParser, BooleanOptionalAction
 from concurrent.futures import as_completed
+from functools import cached_property
 from pathlib import Path
 
-import numpy as np
+from .lazy import np
+from .linear_q import best_indices
+from .scores import scores, vector
 
+from ..engine.sha import sha256
 from . import extended as ext
 from . import phase1 as p1
 from .harness import sub_decisions_record, wilson
@@ -64,31 +69,37 @@ PROTOCOL = {
 
 
 def load_snapshot(path, vector: str = "weights_avg", arm: str = SNAPSHOT_ARM):
-    """``(weights, provenance)`` of a committed checkpoint's chosen vector.
+    """``(weights, provenance)`` of a committed checkpoint's chosen vector."""
+    weights, provenance = load_weights(path, vector, arm)
+    return np.array(weights), provenance
 
-    ``vector`` is ``"weights_avg"`` (the checkpoint-selected policy the
+
+def load_weights(path, which: str = "weights_avg", arm: str = SNAPSHOT_ARM):
+    """:func:`load_snapshot` without numpy: the weights are an ``array``.
+
+    ``which`` is ``"weights_avg"`` (the checkpoint-selected policy the
     file scored with) or ``"weights"`` (raw ``w``). A file without the
     requested vector, or with a different feature schema for ``arm``,
     raises rather than falling back.
     """
-    if vector not in INIT_VECTORS:
+    if which not in INIT_VECTORS:
         raise ValueError(f"vector must be one of {INIT_VECTORS}")
     raw = Path(path).read_bytes()
     data = json.loads(raw)
     names = p1.AGENTS[arm].feature_names()
     if tuple(data.get("features", ())) != tuple(names):
         raise ValueError(f"{path} does not use the {arm} feature schema")
-    named = data.get(vector)
+    named = data.get(which)
     if named is None:
-        raise ValueError(f"{path} has no {vector!r} vector to snapshot")
-    weights = np.array([named[n] for n in names], dtype=np.float64)
-    if not np.all(np.isfinite(weights)):
-        raise ValueError(f"{path} {vector!r} contains non-finite weights")
+        raise ValueError(f"{path} has no {which!r} vector to snapshot")
+    weights = vector(named[n] for n in names)
+    if not all(map(math.isfinite, weights)):
+        raise ValueError(f"{path} {which!r} contains non-finite weights")
     provenance = {
         "path": str(path),
-        "vector": vector,
+        "vector": which,
         "arm": arm,
-        "sha256": hashlib.sha256(raw).hexdigest(),
+        "sha256": sha256(raw).hexdigest(),
         "source": data.get("source"),
         "condition": data.get("condition"),
         "seed": data.get("seed"),
@@ -110,61 +121,51 @@ def load_snapshot(path, vector: str = "weights_avg", arm: str = SNAPSHOT_ARM):
 class FrozenSnapshotPolicy:
     """A frozen greedy checkpoint policy used as an opponent.
 
-    The underlying agent is built once from a copy of ``weights`` with
-    ``training=False``; outcomes are ignored, so no game can train or
-    mutate it. A fresh instance per game gives a fresh tie-break RNG,
-    mirroring ``RandomPolicy(game_seed)`` and :func:`phase1.frozen`.
+    It plays what :func:`phase1.frozen` does with the same weights and seed, which is
+    what ``agent`` is, but does not need numpy (``scores.py``). It has a copy of
+    ``weights`` and ignores outcomes, so no game can train or mutate it. A fresh
+    instance per game gives a fresh tie-break RNG, mirroring
+    ``RandomPolicy(game_seed)`` and :func:`phase1.frozen`.
     """
 
     name = "snapshot"
 
     def __init__(self, weights, seed=None, arm: str = SNAPSHOT_ARM) -> None:
-        self._weights = np.array(weights, dtype=np.float64, copy=True)
-        self._weights.flags.writeable = False
+        self._weights = array("d", weights)  # a copy
+        self._seed = seed
+        self._rng = random.Random(seed)
+        self._rows = p1.AGENTS[arm].rows
         self.arm = arm
-        self._agent = p1.frozen(arm, self._weights, seed)
-        if self._agent.training:
-            raise ValueError("snapshot opponent must not train")
+        self.last_q: float | None = None
 
     @property
     def weights(self) -> np.ndarray:
-        return self._weights.copy()
+        return np.array(self._weights)
 
-    @property
+    @cached_property
     def agent(self):
-        return self._agent
+        """A learner's agent with these weights, as it is before its first game."""
+        return p1.frozen(self.arm, self.weights, self._seed)
 
     @property
     def training(self) -> bool:
         return False
 
-    @property
-    def last_q(self):
-        return self._agent.last_q
-
-    @last_q.setter
-    def last_q(self, value) -> None:
-        self._agent.last_q = value
-
-    @property
-    def last_features(self):
-        return self._agent.last_features
-
-    @last_features.setter
-    def last_features(self, value) -> None:
-        self._agent.last_features = value
-
-    @property
-    def _episode(self):
-        return self._agent._episode
-
-    @_episode.setter
-    def _episode(self, value) -> None:
-        self._agent._episode = value
-
     def choose_index(self, env, seat: int) -> int:
-        # Not ``choose_index``: that also counts cards for a learner's report.
-        return self._agent._choose(env, seat)
+        count = env.count_actions()
+        if count == 1 and not env.logged:
+            self.last_q = None
+            return 0
+        values = scores(self._rows(env, seat), self._weights)
+        if count == 1:
+            self.last_q = values[0]
+            return 0
+        if not all(map(math.isfinite, values)):
+            raise FloatingPointError(f"Non-finite Q-values: {values}")
+        best = best_indices(values)
+        index = best[self._rng.randrange(len(best))]
+        self.last_q = values[index]
+        return index
 
     def observe_outcome(self, *_args, **_kwargs) -> None:
         # A frozen opponent never learns from the game outcome.
@@ -1005,7 +1006,7 @@ def main(argv=None) -> int:
             )
         }
         for fut in as_completed(futures):
-            cond, arm, train_opp, seed = futures[fut]
+            cond, arm, train_opp, seed = futures.pop(fut)
             try:
                 res = fut.result()
             except Exception as error:  # noqa: BLE001

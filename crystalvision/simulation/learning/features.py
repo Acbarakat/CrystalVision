@@ -12,7 +12,8 @@ from __future__ import annotations
 from array import array
 from typing import TYPE_CHECKING
 
-import numpy as np
+from .lazy import np
+from .scores import zeros
 
 from ..engine.abilities import ActivateAbility
 from ..engine.actions import (
@@ -201,11 +202,20 @@ def fill_rows(out, facts: array) -> None:
 
 def decision_features(env, seat: int) -> np.ndarray:
     """phi(s, a) of every current action of ``env``, one per row."""
+    return np.asarray(feature_rows(env, seat))
+
+
+def feature_rows(env, seat: int) -> memoryview:
+    """:func:`decision_features` without numpy."""
     facts = env.facts(seat)
     if facts is None:
-        rows = action_rows(env.game, seat, env.legal_actions)
-        return np.array(rows, dtype=np.float64)
-    out = np.zeros((facts[X_NCHOICES], FEATURE_SIZE), dtype=np.float64)
+        found = action_rows(env.game, seat, env.legal_actions)
+        out = zeros(len(found), FEATURE_SIZE)
+        for row, values in enumerate(found):
+            for column, value in enumerate(values):
+                out[row, column] = value
+        return out
+    out = zeros(facts[X_NCHOICES], FEATURE_SIZE)
     fill_rows(out, facts)
     return out
 

@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
+from zlib import compress, decompress
 
 # Pin the Lua runtime to 5.4 (``lupa.lua54``): the scripts need nothing
 # newer, and ``lupa.LuaRuntime`` would pick the newest bundled Lua (5.5 in
@@ -47,15 +49,30 @@ log = logging.getLogger(__name__)
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / "cards"
 
 #: How much garbage the card-script runtime may keep when a game or a search asks
-#: for a collection. A collection takes half a millisecond, a short game 15.
-GARBAGE_KB = 128
+#: for a collection: that of about 10 short games, whose cards and players it keeps
+#: alive too. A collection takes 0.02 to 0.2 milliseconds, a short game 5.
+GARBAGE_KB = 16
+#: Collections look at young objects only and leave the loaded scripts alone. That is
+#: faster, and forked processes go on sharing the scripts: marking them would give each
+#: process its own copy, 4 MB. Objects that lived through two collections and died later
+#: wait until all of Lua has doubled.
 _FULL_GC = """
 (function()
-  local kept = collectgarbage("count")
+  collectgarbage("generational")
+  local kept, limit
+  local function all()
+    collectgarbage("collect")
+    kept = collectgarbage("count")
+    limit = 2 * kept
+  end
+  all()
   return function(garbage)
-    if collectgarbage("count") - kept >= garbage then
-      collectgarbage("collect")
+    if not garbage then
+      all()
+    elseif collectgarbage("count") - kept >= garbage then
+      collectgarbage("step", 0)
       kept = collectgarbage("count")
+      if kept > limit then all() end
     end
   end
 end)()
@@ -328,31 +345,37 @@ class CardScript(ScriptCache):
     # A script filed under a reprint code that replaces the canonical
     # card's script for that printing only (issue #68; see LuaCardRegistry).
     printing_override: bool = False
-    # The Lua text, for the programs of the block engine (``flat/programs.py``)
-    source: str = ""
+    packed: bytes = b""  # see ``source``
 
     def __post_init__(self) -> None:
         if self.handlers is None:
             object.__setattr__(self, "handlers", {})
-        # Python-side cache of ``data`` reads; see ``value``.
-        object.__setattr__(self, "_values", {})
-        object.__setattr__(self, "_specs", {})
+        # ``data`` in Python, all of it: nothing is added during games, when forked
+        # processes share the scripts.
+        values = {} if self.data is None else self.data.items()
+        values = {_shared(key): _shared(value) for key, value in values}
+        specs = {
+            key: lua_to_python(value)
+            for key, value in values.items()
+            if hasattr(value, "items")
+        }
+        object.__setattr__(self, "_values", values)
+        object.__setattr__(self, "_specs", specs)
+
+    @property
+    def source(self) -> str:
+        """The Lua text, for the programs of the block engine (``flat/programs.py``)."""
+        return decompress(self.packed).decode() if self.packed else ""
 
     def value(self, key: str) -> Any:
-        """``data[key]``, read from Lua once and then cached on this script.
+        """``data[key]``, read from Lua when the script was loaded.
 
         Each ``data[key]`` read is a Lua round trip. Card scripts never
         modify their own tables after loading, and a reload builds new
-        ``CardScript`` objects, so the cache cannot go stale. Returns ``None``
+        ``CardScript`` objects, so this cannot go stale. Returns ``None``
         for a missing key or a script without data.
         """
-        values = self._values
-        try:
-            return values[key]
-        except KeyError:
-            value = self.data[key] if self.data is not None else None
-            values[key] = value
-            return value
+        return self._values.get(key)
 
     def spec(self, key: str) -> Any:
         """``data[key]`` converted once with :func:`lua_to_python`.
@@ -360,16 +383,21 @@ class CardScript(ScriptCache):
         For declarative tables (specs, conditions, rows) read by the engine
         on every check; Lua functions inside them pass through unchanged.
         """
-        specs = self._specs
-        try:
-            return specs[key]
-        except KeyError:
-            value = specs[key] = lua_to_python(self.value(key))
-            return value
+        found = self._specs.get(key)
+        return self._values.get(key) if found is None else found
+
+
+def _text(value: Any) -> str:
+    """``str(value)``: one object for all equal texts, of which Lua makes many."""
+    return sys.intern(str(value))
+
+
+def _shared(value: Any) -> Any:
+    return sys.intern(value) if type(value) is str else value
 
 
 def _opt_str(value: Any) -> str | None:
-    return str(value) if value else None
+    return _text(value) if value else None
 
 
 def lua_to_python(value: Any) -> Any:
@@ -381,7 +409,7 @@ def lua_to_python(value: Any) -> Any:
     once, at load time.
     """
     if not hasattr(value, "items") or isinstance(value, dict):
-        return value
+        return _shared(value)
     items = list(value.items())
     keys = [key for key, _ in items]
     if (
@@ -390,7 +418,7 @@ def lua_to_python(value: Any) -> Any:
         and sorted(keys) == list(range(1, len(keys) + 1))
     ):
         return [lua_to_python(item) for _, item in sorted(items)]
-    return {str(key): lua_to_python(item) for key, item in items}
+    return {_text(key): lua_to_python(item) for key, item in items}
 
 
 def _str_tuple(value: Any) -> tuple[str, ...]:
@@ -398,8 +426,8 @@ def _str_tuple(value: Any) -> tuple[str, ...]:
     if value is None or value is False:
         return ()
     if isinstance(value, str):
-        return (value,)
-    return tuple(str(item) for item in value.values())
+        return (_text(value),)
+    return tuple(_text(item) for item in value.values())
 
 
 def _opt_int(value: Any) -> int | None:
@@ -454,13 +482,13 @@ class LuaCardRegistry:
         # then releases the new wrapper's slot and Python reference. A script
         # then gets another live object, or a wrapper whose object was freed.
         # This happens on Lua 5.4 too, only less often than on 5.5. With the
-        # automatic GC stopped, the only collections are full ones (full_gc,
-        # once per game from Game.__init__). A full collection clears the dead
-        # wrappers and runs all their __gc inside one call, so no push can
-        # land in between (unless a finalizer pushes during it; nothing here
-        # does). The GC is stopped before any script loads, when no wrapper
-        # can be dead yet. Never use self._runtime.nogc(): leaving it restarts
-        # the GC.
+        # automatic GC stopped, the only collections are whole ones (full_gc,
+        # once per game from Game.__init__; of the young objects, or of all).
+        # Such a collection clears the dead wrappers and runs all their __gc
+        # inside one call, so no push can land in between (unless a finalizer
+        # pushes during it; nothing here does). The GC is stopped before any
+        # script loads, when no wrapper can be dead yet. Never use
+        # self._runtime.nogc(): leaving it restarts the GC.
         #
         # NOTE remedy-1 future resolution: this stopgap can be REMOVED when
         # `lupa>=2.9` containing upstream `0b06b96` is released + tested.
@@ -475,16 +503,23 @@ class LuaCardRegistry:
         self._scripts: dict[str, CardScript] = {}
         self.reload()
 
-    def full_gc(self) -> None:
-        """Run one full garbage collection on the card-script Lua runtime, once
-        there is enough garbage (``GARBAGE_KB``) for it to be worth the time.
+    def settle(self) -> None:
+        """Free all garbage. What is left is old from here on (see ``_FULL_GC``)."""
+        self._full_gc(None)  # runs the finalizers
+        self._full_gc(None)  # frees what they had kept
+
+    def full_gc(self, garbage: int = GARBAGE_KB) -> None:
+        """Run one whole garbage collection on the card-script Lua runtime, once
+        there is enough ``garbage`` (in KB) for it to be worth the time.
+        It looks at the objects made since the last ones, and at all objects
+        only when Lua's memory has doubled.
 
         ``Game.__init__`` calls this once per game, before the game runs any
         script. The runtime's automatic GC is stopped (lupa <= 2.8
         workaround; see ``__init__``). Until this runs, the Lua garbage stays
         in memory: dead wrappers, and the Python objects they keep alive.
         """
-        self._full_gc(GARBAGE_KB)
+        self._full_gc(garbage)
 
     def __len__(self) -> int:
         """Number of script files loaded (reprint aliases not counted)."""
@@ -600,6 +635,7 @@ class LuaCardRegistry:
                 value = script.value(key)
                 if value:
                     table[code] = frozenset(str(item) for _, item in value.items())
+        self.settle()
 
     def load_script(self, path: Path) -> CardScript:
         source = path.read_text(encoding="utf-8").replace("\x00", "")
@@ -611,9 +647,9 @@ class LuaCardRegistry:
         if result is None:
             result = {}
 
-        code = str(result["code"] or path.stem)
+        code = _text(result["code"] or path.stem)
         keywords = frozenset(
-            str(keyword) for keyword in (result["keywords"] or {}).values()
+            _text(keyword) for keyword in (result["keywords"] or {}).values()
         )
         handlers = {
             event_name: result[lua_key]
@@ -634,7 +670,8 @@ class LuaCardRegistry:
                         ),
                         card_code=code,
                         cp_cost=tuple(
-                            str(cp) for cp in (activated_data["cp_cost"] or {}).values()
+                            _text(cp)
+                            for cp in (activated_data["cp_cost"] or {}).values()
                         ),
                         dull_source=bool(activated_data["dull_source"]),
                         discard_source=bool(activated_data["discard_source"]),
@@ -643,7 +680,7 @@ class LuaCardRegistry:
                         sacrifice_backup=bool(activated_data["sacrifice_backup"]),
                         discard_cost=bool(activated_data["discard_cost"]),
                         discard_cost_name=(
-                            str(activated_data["discard_cost"])
+                            _text(activated_data["discard_cost"])
                             if isinstance(activated_data["discard_cost"], str)
                             else None
                         ),
@@ -651,7 +688,7 @@ class LuaCardRegistry:
                         remove_source=bool(activated_data["remove_source"]),
                         sacrifice_forward=bool(activated_data["sacrifice_forward"]),
                         dull_character_name=(
-                            str(activated_data["dull_character"])
+                            _text(activated_data["dull_character"])
                             if activated_data["dull_character"]
                             else None
                         ),
@@ -660,7 +697,7 @@ class LuaCardRegistry:
                         ),
                         turn_only=bool(activated_data["turn_only"]),
                         window=(
-                            str(activated_data["window"])
+                            _text(activated_data["window"])
                             if activated_data["window"]
                             else None
                         ),
@@ -688,7 +725,7 @@ class LuaCardRegistry:
             for _, grant in static_data.items():
                 static_grants.append(
                     StaticGrant(
-                        keyword=str(grant["keyword"]),
+                        keyword=_text(grant["keyword"]),
                         card_name=_opt_str(grant["card_name"]),
                         max_cost=_opt_int(grant["max_cost"]),
                         job=_opt_str(grant["job"]),
@@ -726,7 +763,7 @@ class LuaCardRegistry:
                 )
 
         gained_elements = tuple(
-            str(element) for element in (result["gained_elements"] or {}).values()
+            _text(element) for element in (result["gained_elements"] or {}).values()
         )
         replace_break_zone_with_removal = bool(
             result["replace_break_zone_with_removal"]
@@ -744,7 +781,9 @@ class LuaCardRegistry:
                     )
                 )
 
-        also_named = tuple(str(name) for name in (result["also_named"] or {}).values())
+        also_named = tuple(
+            _text(name) for name in (result["also_named"] or {}).values()
+        )
         printing_override = bool(result["printing_override"])
 
         return CardScript(
@@ -763,7 +802,7 @@ class LuaCardRegistry:
             choice_lines=choice_lines(source),
             also_named=also_named,
             printing_override=printing_override,
-            source=source,
+            packed=compress(source.encode(), 9),
         )
 
     def get(self, code: str) -> CardScript | None:

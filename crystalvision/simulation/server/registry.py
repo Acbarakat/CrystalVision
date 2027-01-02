@@ -14,7 +14,7 @@ policy of this process, for which :meth:`GameRegistry.play` moves. Every move is
 exactly as in a game of its own: the same seeds and moves give the same game, whatever
 the other games do meanwhile.
 
-Between two moves a game takes a few KB (``FFTCGAECEnv.rest``). Only the ``awake`` games
+Between two moves a game takes a few KB (``GameEnv.rest``). Only the ``awake`` games
 that were used last keep their objects, so that a game that is played quickly does not
 have to make them again and again. One that waits for ``sleep`` seconds takes even less,
 and 0.1 ms more to go on.
@@ -44,7 +44,7 @@ from ..engine.actions import Payment, PlayCard
 from ..engine.cards import Card, deck_cards
 from ..engine.flat.rest import again, drawn
 from ..engine.rules import Game, GameRules
-from ..envs.pettingzoo import FFTCGAECEnv, SeededSelectors
+from ..envs.pettingzoo import GameEnv, SeededSelectors
 from ..learning.policies import RandomPolicy, play_out
 
 FOREVER = 1 << 30
@@ -104,7 +104,7 @@ class _Session:
 
     __slots__ = ("spec", "env", "policies", "revision", "status", "choices", "used")
 
-    def __init__(self, spec: GameSpec, env: FFTCGAECEnv, policies: list) -> None:
+    def __init__(self, spec: GameSpec, env: GameEnv, policies: list) -> None:
         self.spec = spec
         self.env = env
         self.policies = policies
@@ -241,7 +241,7 @@ class GameRegistry:
             if len(self._sessions) >= self.limit:
                 raise ServerFull(f"There are {len(self._sessions)} games")
             played = [self._deck(deck) for deck in decks]
-            env = FFTCGAECEnv(
+            env = GameEnv(
                 played,
                 seed=seed,
                 rules=rules,
